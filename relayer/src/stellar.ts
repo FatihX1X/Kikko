@@ -17,6 +17,7 @@ import {
 // send costs about 0.002 XLM, so the cap only stops abuse.
 export const MAX_FEE_STROOPS = 30_000_000n;
 const RPC_TIMEOUT_MS = 30_000;
+const DROP_GRACE_SECONDS = 4;
 // Inclusion fee per attempt; raised when the network is congested.
 const INCLUSION_FEES = ["1000", "10000", "100000", "100000"];
 const MAX_RESTORES = 2;
@@ -219,11 +220,18 @@ export class Chain {
       if (code === "txNoAccount" || code === "txInsufficientBalance") throw new PayerError(code);
       throw new Error(`Submit failed: ${code || sent.status}`);
     }
-    return (await this.waitFor(hash, 90)) ?? { hash, ledger: 0, pending: true };
+    return (await this.waitFor(hash, 90, tx)) ?? { hash, ledger: 0, pending: true };
   }
 
-  /** Polls for a transaction; null if it is not known after `seconds`. */
-  private async waitFor(hash: string, seconds: number): Promise<SendResult | null> {
+  /**
+   * Polls for a transaction; null if it is not known after `seconds`. Given
+   * the transaction, it also notices when the network dropped it: another
+   * transaction with the same sequence number got in first (for example from
+   * a second relayer instance using the same payer), so this one can never
+   * land and is retried with a fresh sequence number.
+   */
+  private async waitFor(hash: string, seconds: number, tx?: Transaction): Promise<SendResult | null> {
+    let passedAt: number | null = null;
     for (let i = 0; i < seconds; i++) {
       let res: rpc.Api.GetTransactionResponse | null = null;
       try {
@@ -241,9 +249,24 @@ export class Chain {
       if (res?.status === rpc.Api.GetTransactionStatus.FAILED) {
         throw new RejectedError(`Transaction ${hash} failed on-chain`);
       }
+      if (tx && passedAt === null && i % 2 === 1 && (await this.sequencePassed(tx))) passedAt = i;
+      // A few seconds' grace, so a transaction that did land is seen first.
+      if (passedAt !== null && i - passedAt >= DROP_GRACE_SECONDS) {
+        throw new RetryableError("Retrying (transaction dropped)");
+      }
       await sleep(1000);
     }
     return null;
+  }
+
+  /** True once the source account has used up the transaction's sequence number. */
+  private async sequencePassed(tx: Transaction): Promise<boolean> {
+    try {
+      const account = await this.server.getAccount(tx.source);
+      return BigInt(account.sequenceNumber()) >= BigInt(tx.sequence);
+    } catch {
+      return false;
+    }
   }
 }
 

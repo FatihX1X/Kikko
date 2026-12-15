@@ -2,12 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { Keypair } from "@stellar/stellar-sdk";
+import { Account, Keypair, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import type { ActivityItem } from "@kikko/sdk";
 import { ActivityStore } from "../src/activity.js";
 import { PayerPool } from "../src/payers.js";
 import { BadRequest, decodePublicKey, parseAmount } from "../src/relayer.js";
-import { Chain, PayerError, simulationMessage, sleep } from "../src/stellar.js";
+import { Chain, PayerError, RetryableError, simulationMessage, sleep } from "../src/stellar.js";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -143,5 +143,38 @@ describe("simulation errors", () => {
     expect(simulationMessage("HostError: Error(Contract, #13)")).toMatch(/trustline/);
     expect(simulationMessage("HostError: Error(Auth, InvalidAction)\n...")).toMatch(/current key/);
     expect(simulationMessage("first line\nsecond")).toBe("first line");
+  });
+});
+
+describe("Chain.send", () => {
+  const passphrase = "Test SDF Network ; September 2015";
+
+  function setup(found: () => { status: string; ledger?: number }) {
+    const payer = Keypair.random();
+    const tx = new TransactionBuilder(new Account(payer.publicKey(), "100"), { fee: "100", networkPassphrase: passphrase })
+      .addOperation(Operation.bumpSequence({ bumpTo: "0" }))
+      .setTimeout(60)
+      .build();
+    tx.sign(payer);
+    const chain = new Chain("https://example.invalid", passphrase);
+    // The payer's sequence is already 101: another transaction took that number.
+    Object.assign(chain, {
+      server: {
+        sendTransaction: async () => ({ status: "PENDING" }),
+        getTransaction: async () => found(),
+        getAccount: async () => new Account(payer.publicKey(), "101"),
+      },
+    });
+    return { chain, tx };
+  }
+
+  it("retries a transaction the network dropped", async () => {
+    const { chain, tx } = setup(() => ({ status: "NOT_FOUND" }));
+    await expect(chain.send(tx)).rejects.toBeInstanceOf(RetryableError);
+  }, 20_000);
+
+  it("reports a transaction that landed even though the sequence moved on", async () => {
+    const { chain, tx } = setup(() => ({ status: "SUCCESS", ledger: 7 }));
+    await expect(chain.send(tx)).resolves.toMatchObject({ ledger: 7 });
   });
 });

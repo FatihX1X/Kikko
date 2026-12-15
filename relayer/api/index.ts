@@ -1,0 +1,26 @@
+// Vercel entry: serves the relayer API as a function. Locally, run
+// `npm run relayer` (src/server.ts) instead. The build step (vercel-build in
+// package.json) compiles the SDK to JavaScript for the function runtime.
+import type { IncomingMessage, ServerResponse } from "node:http";
+import deployment from "../../deployments/testnet.json" with { type: "json" };
+import { createApp } from "../src/app.js";
+import { loadRelayerKey } from "../src/config.js";
+import { Relayer } from "../src/relayer.js";
+
+const relayer = new Relayer(deployment, loadRelayerKey(), {
+  payers: Number(process.env.RELAYER_PAYERS ?? 4),
+  // Only /tmp is writable in a function.
+  activityFile: process.env.ACTIVITY_FILE ?? "/tmp/activity.json",
+});
+
+// Log and keep serving: a background job failing must not take the API down.
+process.on("unhandledRejection", (e) => console.error("[relayer] unhandled rejection:", e));
+
+const app = createApp(relayer);
+// Funds the payers once per instance; the background jobs then run while it stays warm.
+const ready = relayer.start().catch((e) => console.error("[relayer] start failed:", e));
+
+export default async function handler(req: IncomingMessage, res: ServerResponse) {
+  await ready;
+  app(req, res);
+}

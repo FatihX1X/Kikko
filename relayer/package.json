@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "node --env-file-if-exists=.env --import tsx src/server.ts",
     "start": "node --env-file-if-exists=.env --import tsx src/server.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "vercel-build": "esbuild ../packages/sdk/src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=../packages/sdk/dist/index.js && cd ../packages/sdk && npm pkg delete exports && npm pkg set main=dist/index.js"
   },
   "dependencies": {
     "@kikko/sdk": "0.1.0",
