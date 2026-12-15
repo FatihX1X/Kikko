@@ -53,3 +53,20 @@ export function prettySummary(s: InvocationSummary): string {
   return JSON.stringify(s, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2);
 }
 
+/** Seconds per ledger, roughly. */
+export const LEDGER_SECONDS = 5;
+
+/** A signer or agent id (hex sha256) as `ABCD-EF01-2345-6789`. */
+export function formatId(hex: string): string {
+  const h = hex.toLowerCase().replace(/[^0-9a-f]/g, "").slice(0, 16);
+  return (h.match(/.{1,4}/g) ?? []).join("-").toUpperCase();
+}
+
+/** Estimated date of a ledger, from a ledger number known to be current. */
+export function ledgerToDate(ledger: number, latestLedger: number, now = Date.now()): Date {
+  return new Date(now + (ledger - latestLedger) * LEDGER_SECONDS * 1000);
+}
+
+export function formatDate(d: Date): string {
+  return d.toLocaleDateString("en", { year: "numeric", month: "short", day: "numeric" });
+}

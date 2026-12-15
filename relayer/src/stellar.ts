@@ -83,7 +83,7 @@ export class Chain {
     } catch (e) {
       throw rpcError(e);
     }
-    if (rpc.Api.isSimulationError(sim)) throw new RejectedError(simulationMessage(sim.error));
+    if (rpc.Api.isSimulationError(sim)) throw new RejectedError(simulationMessage(sim.error, sim.events));
     return sim as rpc.Api.SimulateTransactionSuccessResponse;
   }
 
@@ -287,9 +287,47 @@ const TOKEN_ERRORS: Record<string, string> = {
   "13": "The recipient has no trustline for this asset",
 };
 
-export function simulationMessage(error: string): string {
+// Kikko contract errors (vault 101+). Their
+// ranges do not overlap the token errors above.
+const KIKKO_ERRORS: Record<string, string> = {
+  "101": "The vault rejected the signature",
+  "102": "This agent key is not known to the vault (it may have been removed)",
+  "103": "This agent key has expired",
+  "104": "This would go over the agent key's spending limit for the current period",
+  "105": "Agent keys can only send tokens",
+  "106": "This agent key may not send this token",
+  "107": "This agent key may not send to this recipient",
+  "108": "Invalid agent limits: check the tokens, amounts, period and end date",
+  "109": "This agent key is already added",
+  "110": "This vault already has the maximum number of agent keys",
+  "111": "The owner key cannot be used as an agent key",
+};
+
+/**
+ * Contract error codes in a failed simulation's diagnostic events. A refused
+ * account check only says `Error(Auth, InvalidAction)`; the account's own
+ * reason (e.g. an agent over its limit) is only in these events, where an
+ * error value reads `{ error: { contract: 104 } }`.
+ */
+export function eventErrorCodes(events: unknown): string[] {
+  let text: string;
+  try {
+    text = JSON.stringify(Array.isArray(events) ? events : [], (_, v) => (typeof v === "bigint" ? v.toString() : v));
+  } catch {
+    return [];
+  }
+  return Array.from(text.matchAll(/"error":\{"contract":"?(\d+)"?\}/g), (m) => m[1]);
+}
+
+export function simulationMessage(error: string, events?: unknown): string {
   // Simulation errors carry a long diagnostic dump; the first line is the useful part.
   const first = error.split("\n")[0];
+  // A failed account check is reported as an auth error, with the account's
+  // own error code in the diagnostics.
+  const codes = [...eventErrorCodes(events), ...Array.from(error.matchAll(/Error\(Contract, #(\d+)\)/g), (m) => m[1])];
+  for (const code of codes) {
+    if (KIKKO_ERRORS[code]) return KIKKO_ERRORS[code];
+  }
   if (/Error\(Auth, InvalidAction\)/.test(error)) {
     return "The vault rejected the signature: it was not made with this vault's current key";
   }

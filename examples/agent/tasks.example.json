@@ -1,0 +1,5 @@
+[
+  { "service": "Weather data, 24 hours", "price": "1.5", "token": "XLM" },
+  { "service": "Code review by a hosted model", "price": "5", "token": "XLM" },
+  { "service": "Cloud storage, 10 GB for a month", "price": "2", "token": "XLM" }
+]

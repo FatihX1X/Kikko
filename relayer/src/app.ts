@@ -95,6 +95,7 @@ export function createApp(relayer: Relayer) {
     handle(async (req) => ({ address: await relayer.lookup(String(req.params.keyHash)) })),
   );
   app.post("/api/deploy", deployLimit, handle((req) => relayer.deploy(req.body?.publicKey)));
+  app.get("/api/agents/:vault", readLimit, handle((req) => relayer.agents(String(req.params.vault))));
   app.post("/api/prepare", readLimit, handle((req) => relayer.prepare(req.body?.action)));
   app.post(
     "/api/submit",

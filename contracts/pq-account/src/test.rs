@@ -2,14 +2,15 @@ extern crate std;
 
 use ml_dsa::{ExpandedSigningKey, MlDsa65};
 use soroban_sdk::{
+    auth::{Context, ContractContext},
     contract, contractimpl,
-    testutils::{BytesN as _, Events as _},
-    vec, Address, BytesN, Env, Error, IntoVal, Val,
+    testutils::{Address as _, BytesN as _, Events as _, Ledger as _},
+    vec, Address, BytesN, Env, Error, IntoVal, Symbol, Val, Vec,
 };
 
 use crate::{
-    key_hash, AccountError, PqAccount, PqAccountArgs, PqAccountClient, CONTEXT, PUBLIC_KEY_LEN,
-    SIGNATURE_LEN,
+    key_hash, AccountError, AgentLimit, AgentSignature, PqAccount, PqAccountArgs,
+    PqAccountClient, AGENT_CONTEXT, CONTEXT, MAX_AGENTS, PUBLIC_KEY_LEN, SIGNATURE_LEN,
 };
 
 // Stands in for the factory: records the last reindex call.
@@ -233,4 +234,327 @@ fn rotate_key_requires_auth() {
     let env = Env::default();
     let (_, account) = setup(&env, &keypair(0));
     PqAccountClient::new(&env, &account).rotate_key(&public_key(&env, &keypair(1)));
+}
+
+// ---------------------------------------------------------------- agents
+
+fn raw_signature(
+    env: &Env,
+    signer: &ExpandedSigningKey<MlDsa65>,
+    payload: &BytesN<32>,
+    context: &[u8],
+) -> BytesN<SIGNATURE_LEN> {
+    let signature = signer
+        .sign_deterministic(payload.to_array().as_slice(), context)
+        .unwrap();
+    BytesN::from_array(env, &signature.encode().into())
+}
+
+fn agent_sign(
+    env: &Env,
+    agent: &ExpandedSigningKey<MlDsa65>,
+    payload: &BytesN<32>,
+    context: &[u8],
+) -> Val {
+    AgentSignature {
+        agent: key_hash(env, &public_key(env, agent)),
+        signature: raw_signature(env, agent, payload, context),
+    }
+    .into_val(env)
+}
+
+fn call(env: &Env, contract: &Address, name: &str, args: Vec<Val>) -> Context {
+    Context::Contract(ContractContext {
+        contract: contract.clone(),
+        fn_name: Symbol::new(env, name),
+        args,
+    })
+}
+
+fn transfer(env: &Env, token: &Address, from: &Address, to: &Address, amount: i128) -> Context {
+    call(
+        env,
+        token,
+        "transfer",
+        vec![env, from.into_val(env), to.into_val(env), amount.into_val(env)],
+    )
+}
+
+struct AgentSetup {
+    env: Env,
+    account: Address,
+    client: PqAccountClient<'static>,
+    agent: ExpandedSigningKey<MlDsa65>,
+    token: Address,
+    other_token: Address,
+}
+
+/// A vault with one agent allowed 100 units of `token` per 100 ledgers,
+/// valid for 1000 ledgers.
+fn agent_setup(recipients: &[Address]) -> AgentSetup {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(1_000);
+    let (_, account) = setup(&env, &keypair(0));
+    let client = PqAccountClient::new(&env, &account);
+    let token = Address::generate(&env);
+    let other_token = Address::generate(&env);
+    let agent = keypair(20);
+    let mut list = Vec::new(&env);
+    for r in recipients {
+        list.push_back(r.clone());
+    }
+    client.add_agent(
+        &public_key(&env, &agent),
+        &vec![&env, AgentLimit { token: token.clone(), amount: 100 }],
+        &list,
+        &100,
+        &2_000,
+    );
+    AgentSetup { env, account, client, agent, token, other_token }
+}
+
+/// Runs the vault's `__check_auth` for `contexts`, signed by the agent.
+fn check(s: &AgentSetup, contexts: Vec<Context>) -> Result<(), Result<AccountError, soroban_sdk::InvokeError>> {
+    let payload = BytesN::random(&s.env);
+    let signature = agent_sign(&s.env, &s.agent, &payload, AGENT_CONTEXT);
+    s.env.try_invoke_contract_check_auth::<AccountError>(&s.account, &payload, signature, &contexts)
+}
+
+#[test]
+fn agent_spends_within_its_limit_and_the_period_resets() {
+    let s = agent_setup(&[]);
+    let to = Address::generate(&s.env);
+    let id = key_hash(&s.env, &public_key(&s.env, &s.agent));
+    assert_eq!(s.client.agents(), vec![&s.env, id.clone()]);
+
+    assert_eq!(check(&s, vec![&s.env, transfer(&s.env, &s.token, &s.account, &to, 60)]), Ok(()));
+    assert_eq!(
+        check(&s, vec![&s.env, transfer(&s.env, &s.token, &s.account, &to, 50)]),
+        Err(Ok(AccountError::AgentLimitExceeded))
+    );
+    // Two transfers in one authorization count together.
+    assert_eq!(
+        check(
+            &s,
+            vec![
+                &s.env,
+                transfer(&s.env, &s.token, &s.account, &to, 30),
+                transfer(&s.env, &s.token, &s.account, &to, 20),
+            ]
+        ),
+        Err(Ok(AccountError::AgentLimitExceeded))
+    );
+    assert_eq!(check(&s, vec![&s.env, transfer(&s.env, &s.token, &s.account, &to, 40)]), Ok(()));
+    assert_eq!(s.client.agent(&id).unwrap().spent, vec![&s.env, 100i128]);
+
+    // A new period starts 100 ledgers after the first spend.
+    s.env.ledger().set_sequence_number(1_100);
+    assert_eq!(s.client.agent(&id).unwrap().spent, vec![&s.env, 0i128]);
+    assert_eq!(check(&s, vec![&s.env, transfer(&s.env, &s.token, &s.account, &to, 100)]), Ok(()));
+}
+
+#[test]
+fn agent_can_only_transfer_allowed_tokens_from_this_vault() {
+    let s = agent_setup(&[]);
+    let to = Address::generate(&s.env);
+    let stranger = Address::generate(&s.env);
+    assert_eq!(
+        check(&s, vec![&s.env, transfer(&s.env, &s.other_token, &s.account, &to, 1)]),
+        Err(Ok(AccountError::AgentTokenNotAllowed))
+    );
+    assert_eq!(
+        check(&s, vec![&s.env, transfer(&s.env, &s.token, &stranger, &to, 1)]),
+        Err(Ok(AccountError::AgentActionNotAllowed))
+    );
+    for name in ["rotate_key", "add_agent", "revoke_agent", "approve", "burn"] {
+        let args = vec![&s.env, s.account.into_val(&s.env), to.into_val(&s.env), 1i128.into_val(&s.env)];
+        let target = if name == "approve" || name == "burn" { &s.token } else { &s.account };
+        assert_eq!(
+            check(&s, vec![&s.env, call(&s.env, target, name, args)]),
+            Err(Ok(AccountError::AgentActionNotAllowed)),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        check(&s, vec![&s.env, transfer(&s.env, &s.token, &s.account, &to, 0)]),
+        Err(Ok(AccountError::AgentActionNotAllowed))
+    );
+}
+
+#[test]
+fn agent_recipient_list_is_enforced() {
+    let env_probe = Env::default();
+    let allowed = Address::generate(&env_probe);
+    let s = agent_setup(core::slice::from_ref(&allowed));
+    let other = Address::generate(&s.env);
+    assert_eq!(check(&s, vec![&s.env, transfer(&s.env, &s.token, &s.account, &allowed, 5)]), Ok(()));
+    assert_eq!(
+        check(&s, vec![&s.env, transfer(&s.env, &s.token, &s.account, &other, 5)]),
+        Err(Ok(AccountError::AgentRecipientNotAllowed))
+    );
+}
+
+#[test]
+fn agent_expires() {
+    let s = agent_setup(&[]);
+    let to = Address::generate(&s.env);
+    s.env.ledger().set_sequence_number(2_000);
+    assert_eq!(check(&s, vec![&s.env, transfer(&s.env, &s.token, &s.account, &to, 1)]), Ok(()));
+    s.env.ledger().set_sequence_number(2_001);
+    assert_eq!(
+        check(&s, vec![&s.env, transfer(&s.env, &s.token, &s.account, &to, 1)]),
+        Err(Ok(AccountError::AgentExpired))
+    );
+}
+
+#[test]
+fn agent_signature_must_be_made_by_the_agent_with_the_agent_context() {
+    let s = agent_setup(&[]);
+    let to = Address::generate(&s.env);
+    let ctx = vec![&s.env, transfer(&s.env, &s.token, &s.account, &to, 1)];
+    let payload = BytesN::random(&s.env);
+    let id = key_hash(&s.env, &public_key(&s.env, &s.agent));
+
+    // Signed with the owner context string instead of the agent one.
+    assert_eq!(
+        s.env.try_invoke_contract_check_auth::<Error>(&s.account, &payload, agent_sign(&s.env, &s.agent, &payload, CONTEXT), &ctx),
+        Err(Ok(invalid_signature()))
+    );
+    // Another key claiming the agent's id.
+    let forged: Val = AgentSignature { agent: id, signature: raw_signature(&s.env, &keypair(21), &payload, AGENT_CONTEXT) }.into_val(&s.env);
+    assert_eq!(
+        s.env.try_invoke_contract_check_auth::<Error>(&s.account, &payload, forged, &ctx),
+        Err(Ok(invalid_signature()))
+    );
+    // An unknown agent id.
+    assert_eq!(
+        s.env.try_invoke_contract_check_auth::<AccountError>(&s.account, &payload, agent_sign(&s.env, &keypair(22), &payload, AGENT_CONTEXT), &ctx),
+        Err(Ok(AccountError::UnknownAgent))
+    );
+    // The owner key cannot pose as an agent, and an agent key is not an owner key.
+    assert_eq!(
+        s.env.try_invoke_contract_check_auth::<Error>(&s.account, &payload, sign(&s.env, &s.agent, &payload, AGENT_CONTEXT), &ctx),
+        Err(Ok(invalid_signature()))
+    );
+    // Something that is neither kind of signature.
+    assert_eq!(
+        s.env.try_invoke_contract_check_auth::<AccountError>(&s.account, &payload, 7u32.into_val(&s.env), &ctx),
+        Err(Ok(AccountError::BadSignature))
+    );
+}
+
+#[test]
+fn revoked_agent_is_refused() {
+    let s = agent_setup(&[]);
+    let to = Address::generate(&s.env);
+    let id = key_hash(&s.env, &public_key(&s.env, &s.agent));
+    s.client.revoke_agent(&id);
+    assert_eq!(s.client.agents(), Vec::new(&s.env));
+    assert_eq!(s.client.agent(&id), None);
+    assert_eq!(
+        check(&s, vec![&s.env, transfer(&s.env, &s.token, &s.account, &to, 1)]),
+        Err(Ok(AccountError::UnknownAgent))
+    );
+    assert_eq!(s.client.try_revoke_agent(&id), Err(Ok(AccountError::UnknownAgent)));
+}
+
+#[test]
+fn add_agent_validates_the_policy() {
+    let s = agent_setup(&[]);
+    let env = &s.env;
+    let limit = |amount: i128| vec![env, AgentLimit { token: s.token.clone(), amount }];
+    let none: Vec<Address> = Vec::new(env);
+    let pk = public_key(env, &keypair(30));
+
+    assert_eq!(s.client.try_add_agent(&public_key(env, &keypair(0)), &limit(1), &none, &10, &1_500), Err(Ok(AccountError::AgentIsOwner)));
+    assert_eq!(s.client.try_add_agent(&public_key(env, &s.agent), &limit(1), &none, &10, &1_500), Err(Ok(AccountError::AgentExists)));
+    assert_eq!(s.client.try_add_agent(&pk, &limit(0), &none, &10, &1_500), Err(Ok(AccountError::InvalidAgentPolicy)));
+    assert_eq!(s.client.try_add_agent(&pk, &Vec::new(env), &none, &10, &1_500), Err(Ok(AccountError::InvalidAgentPolicy)));
+    assert_eq!(s.client.try_add_agent(&pk, &limit(1), &none, &0, &1_500), Err(Ok(AccountError::InvalidAgentPolicy)));
+    assert_eq!(s.client.try_add_agent(&pk, &limit(1), &none, &10, &1_000), Err(Ok(AccountError::InvalidAgentPolicy)));
+    assert_eq!(s.client.try_add_agent(&pk, &limit(1), &none, &10, &(1_000 + crate::MAX_AGENT_LIFETIME + 1)), Err(Ok(AccountError::InvalidAgentPolicy)));
+    let twice = vec![env, AgentLimit { token: s.token.clone(), amount: 1 }, AgentLimit { token: s.token.clone(), amount: 2 }];
+    assert_eq!(s.client.try_add_agent(&pk, &twice, &none, &10, &1_500), Err(Ok(AccountError::InvalidAgentPolicy)));
+
+    for i in 1..MAX_AGENTS {
+        s.client.add_agent(&public_key(env, &keypair(40 + i as u8)), &limit(1), &none, &10, &1_500);
+    }
+    assert_eq!(s.client.try_add_agent(&pk, &limit(1), &none, &10, &1_500), Err(Ok(AccountError::TooManyAgents)));
+
+    // An agent key cannot become the owner key.
+    assert_eq!(s.client.try_rotate_key(&public_key(env, &s.agent)), Err(Ok(AccountError::AgentIsOwner)));
+}
+
+#[test]
+fn owner_signature_still_works_with_agents() {
+    let s = agent_setup(&[]);
+    let payload = BytesN::random(&s.env);
+    let to = Address::generate(&s.env);
+    // The owner is not bound by agent limits.
+    assert_eq!(
+        s.env.try_invoke_contract_check_auth::<Error>(
+            &s.account,
+            &payload,
+            sign(&s.env, &keypair(0), &payload, CONTEXT),
+            &vec![&s.env, transfer(&s.env, &s.token, &s.account, &to, 1_000_000)],
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+#[should_panic]
+fn add_agent_requires_the_owner() {
+    let env = Env::default();
+    let (_, account) = setup(&env, &keypair(0));
+    let token = Address::generate(&env);
+    PqAccountClient::new(&env, &account).add_agent(
+        &public_key(&env, &keypair(20)),
+        &vec![&env, AgentLimit { token, amount: 1 }],
+        &Vec::new(&env),
+        &10,
+        &100,
+    );
+}
+
+// `agent_signature.txt` is produced by the wallet code, including the
+// encoding of the `AgentSignature` value, and must work here unchanged.
+#[test]
+fn wallet_agent_signature_verifies() {
+    use soroban_sdk::{xdr::{Limits, ReadXdr, ScVal}, TryFromVal};
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(1_000);
+    let mut lines = include_str!("fixtures/agent_signature.txt").lines();
+    let owner = from_hex(lines.next().unwrap());
+    let agent = from_hex(lines.next().unwrap());
+    let payload = from_hex(lines.next().unwrap());
+    let signature = ScVal::from_xdr_base64(lines.next().unwrap(), Limits::none()).unwrap();
+
+    let owner = BytesN::<PUBLIC_KEY_LEN>::from_array(&env, &owner.try_into().unwrap());
+    let agent = BytesN::<PUBLIC_KEY_LEN>::from_array(&env, &agent.try_into().unwrap());
+    let factory = env.register(MockFactory, ());
+    let account = env.register(PqAccount, PqAccountArgs::__constructor(&factory, &owner));
+    let token = Address::generate(&env);
+    PqAccountClient::new(&env, &account).add_agent(
+        &agent,
+        &vec![&env, AgentLimit { token: token.clone(), amount: 100 }],
+        &Vec::new(&env),
+        &100,
+        &2_000,
+    );
+
+    let payload = BytesN::<32>::from_array(&env, &payload.try_into().unwrap());
+    let signature = Val::try_from_val(&env, &signature).unwrap();
+    let to = Address::generate(&env);
+    assert_eq!(
+        env.try_invoke_contract_check_auth::<AccountError>(
+            &account,
+            &payload,
+            signature,
+            &vec![&env, transfer(&env, &token, &account, &to, 40)],
+        ),
+        Ok(())
+    );
 }

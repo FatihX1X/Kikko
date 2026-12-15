@@ -1,6 +1,7 @@
 // End-to-end check against testnet and a running relayer:
 //   create vault -> migrate from a classic account -> gasless send ->
-//   rotate key -> old key rejected -> recover with new phrase -> send again.
+//   rotate key -> old key rejected -> recover with new phrase -> send again,
+// then, when the deployment has them: agent keys.
 // Usage: npm run relayer   (in another terminal)
 //        npm run e2e
 import {
@@ -15,13 +16,20 @@ import {
 } from "@stellar/stellar-sdk";
 import {
   fromStroops,
+  generateAgentSeed,
   generateMnemonic,
+  keyHash,
   keypairFromMnemonic,
+  keypairFromSeed,
   RelayerClient,
   decodeAuthEntry,
   signAuthEntry,
   toBase64,
+  toHex,
   toStroops,
+  type Action,
+  type PqKeypair,
+  type RelayerInfo,
 } from "@kikko/sdk";
 
 const RELAYER = process.env.RELAYER_URL ?? "http://localhost:8787";
@@ -264,7 +272,59 @@ async function main() {
   acct = await client.account(vault);
   console.log(`tx ${last.hash}; vault now ${fromStroops(acct.balances.XLM)} XLM`);
 
+  await newFeatures(info, vault, key2, recipient);
+
   console.log(`\n✅ all checks passed. Vault: ${info.explorer}/contract/${vault}`);
+}
+
+async function newFeatures(info: RelayerInfo, vault: string, owner: PqKeypair, recipient: string) {
+  const features = info.features ?? { agents: false };
+  const xlm = async (address: string) => BigInt((await client.account(address)).balances.XLM);
+  const own = (action: Action) => client.execute(action, vault, owner, info.networkPassphrase);
+
+  if (features.agents) {
+    step("agent key: 20 XLM per day, valid for one day");
+    const agent = keypairFromSeed(generateAgentSeed());
+    const { latestLedger } = await client.agents(vault);
+    await own({
+      type: "addAgent",
+      account: vault,
+      publicKey: toBase64(agent.publicKey),
+      limits: [{ token: "XLM", amount: toStroops("20") }],
+      recipients: [],
+      periodLedgers: 17_280,
+      expiresLedger: latestLedger + 17_280,
+    });
+    const id = toHex(keyHash(agent.publicKey));
+    const pay = (amount: string) =>
+      client.executeAsAgent(
+        { type: "transfer", token: "XLM", from: vault, to: recipient, amount: toStroops(amount) },
+        vault,
+        agent,
+        info.networkPassphrase,
+      );
+    const before = await xlm(vault);
+    await pay("15");
+    if (before - (await xlm(vault)) !== BigInt(toStroops("15"))) throw new Error("agent payment did not land");
+    const listed = (await client.agents(vault)).agents.find((a) => a.id === id);
+    console.log(`agent ${id.slice(0, 12)} spent ${fromStroops(listed?.limits[0].spent ?? "0")} XLM`);
+    if (listed?.limits[0].spent !== toStroops("15")) throw new Error("agent spending not tracked");
+
+    step("agent key cannot go over its limit or do anything but send");
+    await expectFailure(() => pay("10"));
+    await expectFailure(() =>
+      client.executeAsAgent(
+        { type: "rotate", account: vault, newPublicKey: toBase64(agent.publicKey) },
+        vault,
+        agent,
+        info.networkPassphrase,
+      ),
+    );
+
+    step("removed agent key stops working");
+    await own({ type: "revokeAgent", account: vault, agent: id });
+    await expectFailure(() => pay("1"));
+  }
 }
 
 async function expectFailure(fn: () => Promise<unknown>) {

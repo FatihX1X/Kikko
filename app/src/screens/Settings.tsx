@@ -18,6 +18,7 @@ import {
 import { errorMessage } from "../lib/format";
 import { useMounted } from "../lib/useMounted";
 import { RELAYER_URL } from "../lib/config";
+import { AgentKeys } from "./AgentKeys";
 
 type View = "main" | "rotate";
 
@@ -58,6 +59,8 @@ function Main({ onRotate }: { onRotate: () => void }) {
             </Button>
           </div>
         </section>
+
+        {info?.features?.agents === true && <AgentKeys />}
 
         <section className="panel stack">
           <div className="panel-head">

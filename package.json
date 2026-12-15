@@ -12,13 +12,16 @@
     "test:contracts": "cd contracts && cargo test",
     "test:sdk": "npm test -w @kikko/sdk",
     "test:relayer": "npm test -w @kikko/relayer",
-    "test": "npm run test:sdk && npm run test:relayer && npm run test:app && npm run test:contracts",
+    "test": "npm run test:sdk && npm run test:relayer && npm run test:app && npm run test:agent && npm run test:contracts",
     "deploy:testnet": "node --env-file-if-exists=relayer/.env --import tsx scripts/deploy-testnet.ts",
     "e2e": "node --import tsx scripts/e2e-testnet.ts",
+    "agent": "node --env-file-if-exists=examples/agent/.env --import tsx examples/agent/agent.ts",
+    "agent:setup": "node --import tsx examples/agent/setup-demo.ts",
     "relayer": "npm run dev -w @kikko/relayer",
     "app": "npm run dev -w @kikko/app",
     "build": "npm run build -w @kikko/app",
-    "test:app": "npm test -w @kikko/app"
+    "test:app": "npm test -w @kikko/app",
+    "test:agent": "vitest run --root examples/agent"
   },
   "devDependencies": {
     "tsx": "^4.23.15",

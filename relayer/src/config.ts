@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Keypair } from "@stellar/stellar-sdk";
-import type { TokenSymbol } from "@kikko/sdk";
+import type { RelayerFeatures, TokenSymbol } from "@kikko/sdk";
 
 /** Public contract ids written by `npm run deploy:testnet`. */
 export interface Deployment {
@@ -14,6 +14,14 @@ export interface Deployment {
   accountWasmHash: string;
   tokens: Record<TokenSymbol, string>;
   usdcIssuer: string;
+  /** Optional contract features of this deployment; all off when missing. */
+  features?: Partial<RelayerFeatures>;
+}
+
+export function featuresOf(d: Deployment): RelayerFeatures {
+  return {
+    agents: d.features?.agents === true,
+  };
 }
 
 export const DEPLOYMENT_FILE = fileURLToPath(

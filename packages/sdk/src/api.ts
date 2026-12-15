@@ -17,6 +17,20 @@ export interface RelayerInfo {
   tokens: Record<TokenSymbol, string>;
   usdcIssuer: string;
   explorer: string;
+  /** Which optional contract features this deployment has. */
+  features: RelayerFeatures;
+}
+
+export interface RelayerFeatures {
+  /** Vaults support agent keys. */
+  agents: boolean;
+}
+
+/** Per-period spending cap for one token, for an agent key. */
+export interface AgentLimitInput {
+  token: TokenSymbol;
+  /** Stroops (7 decimals), integer string. */
+  amount: string;
 }
 
 export type Action =
@@ -35,7 +49,22 @@ export type Action =
       account: string;
       /** Base64 ML-DSA-65 public key. */
       newPublicKey: string;
-    };
+    }
+  | {
+      /** Give an agent key limited spending rights on a vault. */
+      type: "addAgent";
+      account: string;
+      /** Base64 ML-DSA-65 public key of the agent. */
+      publicKey: string;
+      limits: AgentLimitInput[];
+      /** Allowed recipients; empty means anyone. */
+      recipients: string[];
+      /** Length of a spending period in ledgers (about 5 s each). */
+      periodLedgers: number;
+      /** Last ledger the agent can sign in. */
+      expiresLedger: number;
+    }
+  | { type: "revokeAgent"; account: string; /** Hex agent id. */ agent: string };
 
 export interface DeployRequest {
   /** Base64 ML-DSA-65 public key. */
@@ -93,12 +122,15 @@ export interface ActivityItem {
   /**
    * in / out: a token transfer to or from the account.
    * rotate: the owner key was rotated. created: the vault was deployed.
+   * agent_added / agent_revoked: an agent key was given or taken away.
    */
   kind:
     | "in"
     | "out"
     | "rotate"
-    | "created";
+    | "created"
+    | "agent_added"
+    | "agent_revoked";
   token: TokenSymbol | null;
   /** Amount in stroops (integer string) for in / out, otherwise null. */
   amount: string | null;
@@ -119,6 +151,32 @@ export interface HealthResponse {
   factoryAlive: boolean;
   /** Number of fee-paying accounts and how many can currently pay. */
   payers: { total: number; funded: number };
+}
+
+export interface AgentLimitInfo {
+  token: TokenSymbol | null;
+  /** Token contract id. */
+  tokenContract: string;
+  /** Per-period cap and what was spent in the current period, in stroops. */
+  amount: string;
+  spent: string;
+}
+
+export interface AgentInfo {
+  /** Hex sha256 of the agent's public key. */
+  id: string;
+  limits: AgentLimitInfo[];
+  recipients: string[];
+  periodLedgers: number;
+  expiresLedger: number;
+  periodStart: number;
+  expired: boolean;
+}
+
+export interface AgentsResponse {
+  vault: string;
+  agents: AgentInfo[];
+  latestLedger: number;
 }
 
 export interface ApiError {

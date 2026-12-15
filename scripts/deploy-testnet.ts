@@ -122,6 +122,7 @@ async function main() {
     accountWasmHash: Buffer.from(accountWasmHash).toString("hex"),
     tokens,
     usdcIssuer: USDC_ISSUER,
+    features: { agents: true },
   };
   mkdirSync(dirname(DEPLOYMENT_FILE), { recursive: true });
   writeFileSync(DEPLOYMENT_FILE, JSON.stringify(deployment, null, 2) + "\n");

@@ -24,6 +24,7 @@
     "relayer/src",
     "relayer/api",
     "relayer/test",
-    "scripts"
+    "scripts",
+    "examples"
   ]
 }

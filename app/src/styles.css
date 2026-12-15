@@ -1429,3 +1429,62 @@ body {
 .dash > * {
   min-width: 0;
 }
+
+/* ---------- lists used by agent keys ---------- */
+
+.plain-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.list-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+  padding: 12px 14px;
+}
+.list-head {
+  justify-content: space-between;
+}
+.stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.right {
+  text-align: right;
+}
+.tag {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+.tag-ok {
+  color: var(--accent);
+  border-color: rgba(110, 243, 197, 0.4);
+}
+.tag-bad {
+  color: var(--danger);
+  border-color: rgba(255, 120, 120, 0.4);
+}
+.grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.segmented.wrap {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+}
+@media (max-width: 520px) {
+  .grid-2 {
+    grid-template-columns: 1fr;
+  }
+}

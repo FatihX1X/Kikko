@@ -43,6 +43,10 @@ function activityText(a: ActivityItem): string {
       return "Key rotated";
     case "created":
       return "Vault created";
+    case "agent_added":
+      return "Agent key added";
+    case "agent_revoked":
+      return "Agent key removed";
     default:
       return "Activity";
   }
@@ -56,6 +60,9 @@ function activityIcon(kind: string): IconName {
       return "send";
     case "rotate":
       return "refresh";
+    case "agent_added":
+    case "agent_revoked":
+      return "key";
     default:
       return "shield";
   }

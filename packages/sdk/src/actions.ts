@@ -1,7 +1,7 @@
 import { Address, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import type { Action, TokenSymbol } from "./api.js";
-import { decodeAuthEntry, entrySigner } from "./auth.js";
-import { fromBase64 } from "./keys.js";
+import { decodeAuthEntry, entrySigner, scStruct } from "./auth.js";
+import { fromBase64, fromHex } from "./keys.js";
 
 /** The contract ids an action refers to by name. */
 export interface ActionContext {
@@ -17,6 +17,11 @@ export interface ActionCall {
 
 const address = (a: string) => nativeToScVal(a, { type: "address" });
 const i128 = (v: string) => nativeToScVal(BigInt(v), { type: "i128" });
+const bytes32 = (hex: string) => {
+  const b = fromHex(hex.toLowerCase());
+  if (b.length !== 32) throw new Error("Expected 32 bytes");
+  return xdr.ScVal.scvBytes(b);
+};
 
 /** The Kikko vault whose authorization the action needs. */
 export function actionSigner(action: Action): string {
@@ -24,6 +29,8 @@ export function actionSigner(action: Action): string {
     case "transfer":
       return action.from;
     case "rotate":
+    case "addAgent":
+    case "revokeAgent":
       return action.account;
     default:
       throw new Error("Unsupported action");
@@ -49,6 +56,22 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
         fn: "rotate_key",
         args: [xdr.ScVal.scvBytes(fromBase64(action.newPublicKey))],
       };
+    case "addAgent":
+      return {
+        contract: action.account,
+        fn: "add_agent",
+        args: [
+          xdr.ScVal.scvBytes(fromBase64(action.publicKey)),
+          xdr.ScVal.scvVec(
+            action.limits.map((l) => scStruct({ amount: i128(l.amount), token: address(ctx.tokens[l.token]) })),
+          ),
+          xdr.ScVal.scvVec(action.recipients.map(address)),
+          xdr.ScVal.scvU32(action.periodLedgers),
+          xdr.ScVal.scvU32(action.expiresLedger),
+        ],
+      };
+    case "revokeAgent":
+      return { contract: action.account, fn: "revoke_agent", args: [bytes32(action.agent)] };
     default:
       throw new Error("Unsupported action");
   }

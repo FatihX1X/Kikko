@@ -15,6 +15,8 @@ export const PUBLIC_KEY_LEN = 1952;
 export const SIGNATURE_LEN = 3309;
 /** FIPS 204 context string the Kikko account verifies owner signatures with. */
 export const AUTH_CONTEXT = utf8ToBytes("kikko:auth:v1");
+/** Context string agent keys sign vault authorizations with. */
+export const AGENT_CONTEXT = utf8ToBytes("kikko:agent:v1");
 
 // Domain label for deriving the ML-DSA seed from the BIP-39 seed. Changing it
 // changes every key, so it is versioned.
@@ -75,7 +77,7 @@ export function verifyPayload(
   }
 }
 
-/** A keypair from 32 bytes of seed. */
+/** A keypair from 32 bytes of seed, e.g. for an agent key. */
 export function keypairFromSeed(seed: Uint8Array): PqKeypair {
   if (seed.length !== 32) throw new Error("Seed must be 32 bytes");
   return ml_dsa65.keygen(seed);

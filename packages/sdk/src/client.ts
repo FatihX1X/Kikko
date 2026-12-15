@@ -2,6 +2,7 @@ import type {
   AccountResponse,
   Action,
   ActivityResponse,
+  AgentsResponse,
   DeployResponse,
   HealthResponse,
   LookupResponse,
@@ -9,7 +10,7 @@ import type {
   RelayerInfo,
   SubmitResponse,
 } from "./api.js";
-import { prepareSignatures } from "./auth.js";
+import { prepareAgentSignatures, prepareSignatures } from "./auth.js";
 import { keyHash, toBase64, toHex, type PqKeypair } from "./keys.js";
 
 export class RelayerClient {
@@ -72,5 +73,22 @@ export class RelayerClient {
     const prep = await this.prepare(action);
     const signed = await prepareSignatures(prep, signer, keypair, networkPassphrase);
     return this.submit(action, signed);
+  }
+
+  /** Same gasless flow, signed by an agent key acting for `vault`. */
+  async executeAsAgent(
+    action: Action,
+    vault: string,
+    agent: PqKeypair,
+    networkPassphrase: string,
+  ): Promise<SubmitResponse> {
+    const prep = await this.prepare(action);
+    const signed = await prepareAgentSignatures(prep, vault, agent, networkPassphrase);
+    return this.submit(action, signed);
+  }
+
+  /** The vault's agent keys with their limits and current spending. */
+  agents(vault: string) {
+    return this.request<AgentsResponse>(`/api/agents/${vault}`);
   }
 }
