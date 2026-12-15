@@ -1,0 +1,14 @@
+{
+  "network": "testnet",
+  "networkPassphrase": "Test SDF Network ; September 2015",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "explorer": "https://stellar.expert/explorer/testnet",
+  "relayer": "GA4MSJL7H77APUSTWABB42U4S7TW5M7EGJ4FPL7OVP7JOUNQR2OD65FH",
+  "factory": "CDVG33ABTZJGVYIVM3NKIFULHVRELVRL3JQUK3EEESRRUVOXUG3VPPBV",
+  "accountWasmHash": "011abb822c2114934043b44f4cda354caba39c810ca2203d193309e2d53edf00",
+  "tokens": {
+    "XLM": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "USDC": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA"
+  },
+  "usdcIssuer": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
+}

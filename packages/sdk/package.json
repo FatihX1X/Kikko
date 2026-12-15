@@ -1,0 +1,25 @@
+{
+  "name": "@kikko/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "fixture": "tsx scripts/fixture.ts"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.0",
+    "@noble/post-quantum": "^0.8.0",
+    "@scure/bip39": "^2.5.0",
+    "@stellar/stellar-sdk": "^17.5.0",
+    "buffer": "^6.0.3"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  }
+}

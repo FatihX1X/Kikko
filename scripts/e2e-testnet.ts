@@ -1,0 +1,283 @@
+// End-to-end check against testnet and a running relayer:
+//   create vault -> migrate from a classic account -> gasless send ->
+//   rotate key -> old key rejected -> recover with new phrase -> send again.
+// Usage: npm run relayer   (in another terminal)
+//        npm run e2e
+import {
+  Asset,
+  Contract,
+  Keypair,
+  nativeToScVal,
+  Operation,
+  rpc,
+  TransactionBuilder,
+  xdr,
+} from "@stellar/stellar-sdk";
+import {
+  fromStroops,
+  generateMnemonic,
+  keypairFromMnemonic,
+  RelayerClient,
+  decodeAuthEntry,
+  signAuthEntry,
+  toBase64,
+  toStroops,
+} from "@kikko/sdk";
+
+const RELAYER = process.env.RELAYER_URL ?? "http://localhost:8787";
+const HORIZON = "https://horizon-testnet.stellar.org";
+const client = new RelayerClient(RELAYER);
+
+function step(msg: string) {
+  console.log(`\n▶ ${msg}`);
+}
+
+async function friendbot(pub: string) {
+  const res = await fetch(`https://friendbot.stellar.org/?addr=${pub}`);
+  if (!res.ok) throw new Error(`friendbot: ${res.status}`);
+}
+
+async function sendClassic(server: rpc.Server, passphrase: string, kp: Keypair, op: xdr.Operation) {
+  const source = await server.getAccount(kp.publicKey());
+  let tx = new TransactionBuilder(source, { fee: "10000", networkPassphrase: passphrase })
+    .addOperation(op)
+    .setTimeout(120)
+    .build();
+  if (op.body.type === "invokeHostFunction") tx = await server.prepareTransaction(tx);
+  tx.sign(kp);
+  const sent = await server.sendTransaction(tx);
+  if (sent.status === "ERROR") throw new Error(`send failed: ${JSON.stringify(sent.errorResult)}`);
+  for (let i = 0; i < 60; i++) {
+    const r = await server.getTransaction(sent.hash);
+    if (r.status === "SUCCESS") return sent.hash;
+    if (r.status === "FAILED") throw new Error(`tx ${sent.hash} failed`);
+    await new Promise((res) => setTimeout(res, 1000));
+  }
+  throw new Error("timeout");
+}
+
+async function tryGetUsdc(server: rpc.Server, passphrase: string, kp: Keypair, issuer: string) {
+  // Swap a little XLM for testnet USDC on the DEX, if there is liquidity.
+  const usdc = new Asset("USDC", issuer);
+  const source = await server.getAccount(kp.publicKey());
+  const tx = new TransactionBuilder(source, { fee: "10000", networkPassphrase: passphrase })
+    .addOperation(Operation.changeTrust({ asset: usdc }))
+    .addOperation(
+      Operation.pathPaymentStrictSend({
+        sendAsset: Asset.native(),
+        sendAmount: "100",
+        destination: kp.publicKey(),
+        destAsset: usdc,
+        destMin: "0.0000001",
+      }),
+    )
+    .setTimeout(120)
+    .build();
+  tx.sign(kp);
+  const res = await fetch(`${HORIZON}/transactions`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: `tx=${encodeURIComponent(tx.toXDR())}`,
+  });
+  return res.ok;
+}
+
+async function main() {
+  const info = await client.info();
+  const server = new rpc.Server(info.rpcUrl);
+  console.log(`relayer ${info.relayer}, factory ${info.factory}`);
+
+  step("create vault (gasless deploy)");
+  const phrase1 = generateMnemonic();
+  const key1 = keypairFromMnemonic(phrase1);
+  const { address: vault, created } = await client.deploy(key1.publicKey);
+  console.log(`vault ${vault} created=${created}`);
+  const again = await client.deploy(key1.publicKey);
+  if (again.address !== vault || again.created) throw new Error("deploy is not idempotent");
+
+  step("migrate XLM (and USDC if the DEX has liquidity) from a classic account");
+  const classic = Keypair.random();
+  await friendbot(classic.publicKey());
+  const gotUsdc = await tryGetUsdc(server, info.networkPassphrase, classic, info.usdcIssuer);
+  const before = await client.account(classic.publicKey());
+  console.log(`classic balances: ${fromStroops(before.balances.XLM)} XLM, ${fromStroops(before.balances.USDC)} USDC (usdc swap ok=${gotUsdc})`);
+  const tokens = [info.tokens.XLM];
+  const amounts = [toStroops("500")];
+  if (BigInt(before.balances.USDC) > 0n) {
+    tokens.push(info.tokens.USDC);
+    amounts.push(before.balances.USDC);
+  }
+  const migrate = new Contract(info.factory).call(
+    "migrate",
+    nativeToScVal(classic.publicKey(), { type: "address" }),
+    nativeToScVal(vault, { type: "address" }),
+    xdr.ScVal.scvVec(tokens.map((t) => nativeToScVal(t, { type: "address" }))),
+    xdr.ScVal.scvVec(amounts.map((a) => nativeToScVal(BigInt(a), { type: "i128" }))),
+  );
+  const migrateHash = await sendClassic(server, info.networkPassphrase, classic, migrate);
+  let acct = await client.account(vault);
+  console.log(`migrate tx ${migrateHash}`);
+  console.log(`vault balances: ${fromStroops(acct.balances.XLM)} XLM, ${fromStroops(acct.balances.USDC)} USDC`);
+  if (acct.balances.XLM !== toStroops("500")) throw new Error("migration did not arrive");
+  if (!acct.isKikko) throw new Error("vault not recognised as Kikko account");
+
+  step("gasless send: 25 XLM from the vault to a fresh account");
+  const recipient = Keypair.random().publicKey();
+  await friendbot(recipient);
+  const relayerBefore = (await client.account(info.relayer)).balances.XLM;
+  const sent = await client.execute(
+    { type: "transfer", token: "XLM", from: vault, to: recipient, amount: toStroops("25") },
+    vault,
+    key1,
+    info.networkPassphrase,
+  );
+  const relayerAfter = (await client.account(info.relayer)).balances.XLM;
+  acct = await client.account(vault);
+  console.log(`tx ${sent.hash}; vault now ${fromStroops(acct.balances.XLM)} XLM`);
+  console.log(`relayer paid ${fromStroops(BigInt(relayerBefore) - BigInt(relayerAfter))} XLM in fees`);
+  if (acct.balances.XLM !== toStroops("475")) throw new Error("vault did not pay exactly 25 XLM");
+
+  step("relayer health");
+  const health = await client.health();
+  console.log(JSON.stringify(health));
+  if (!health.ok || !health.factoryAlive || health.payers.funded < 2) throw new Error("relayer unhealthy");
+
+  step("6 sponsored sends at the same time");
+  const t0 = Date.now();
+  const parallel = await Promise.all(
+    Array.from({ length: 6 }, () =>
+      client.execute(
+        { type: "transfer", token: "XLM", from: vault, to: recipient, amount: toStroops("1") },
+        vault,
+        key1,
+        info.networkPassphrase,
+      ),
+    ),
+  );
+  acct = await client.account(vault);
+  console.log(`${parallel.length} txs in ${((Date.now() - t0) / 1000).toFixed(1)}s; vault now ${fromStroops(acct.balances.XLM)} XLM`);
+  if (new Set(parallel.map((p) => p.hash)).size !== 6) throw new Error("duplicate transactions");
+  if (acct.balances.XLM !== toStroops("469")) throw new Error("parallel sends did not all land");
+
+  step("an expired signature is refused with a clear message");
+  const prep = await client.prepare({ type: "transfer", token: "XLM", from: vault, to: recipient, amount: "1" });
+  const stale = await Promise.all(
+    prep.authEntries.map(async (b64) =>
+      (await signAuthEntry(decodeAuthEntry(b64), key1.secretKey, prep.latestLedger, info.networkPassphrase)).toXdr("base64"),
+    ),
+  );
+  await expectFailure(() =>
+    client.submit({ type: "transfer", token: "XLM", from: vault, to: recipient, amount: "1" }, stale),
+  );
+
+  step("activity history (migration comes from the factory event follower)");
+  let kinds: string[] = [];
+  for (let i = 0; i < 20; i++) {
+    const act = await client.activity(vault, 50);
+    kinds = act.items.map((it) => it.kind);
+    if (kinds.includes("created") && kinds.includes("in") && kinds.filter((k) => k === "out").length >= 7) break;
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  console.log(`activity kinds: ${kinds.join(", ")}`);
+  if (!kinds.includes("created") || !kinds.includes("in")) throw new Error("activity is missing the creation or the migration");
+
+  if (BigInt(acct.balances.USDC) > 0n) {
+    step("gasless USDC send back to the classic account (it has a USDC trustline)");
+    const usdcSent = await client.execute(
+      { type: "transfer", token: "USDC", from: vault, to: classic.publicKey(), amount: toStroops("1") },
+      vault,
+      key1,
+      info.networkPassphrase,
+    );
+    acct = await client.account(vault);
+    console.log(`tx ${usdcSent.hash}; vault now ${fromStroops(acct.balances.USDC)} USDC`);
+
+    step("USDC to an account without a trustline is refused with a clear message");
+    await expectFailure(() =>
+      client.execute(
+        { type: "transfer", token: "USDC", from: vault, to: recipient, amount: "1" },
+        vault,
+        key1,
+        info.networkPassphrase,
+      ),
+    );
+  }
+
+  step("a vault can send to another vault (contract to contract)");
+  const other = await client.deploy(keypairFromMnemonic(generateMnemonic()).publicKey);
+  await client.execute(
+    { type: "transfer", token: "XLM", from: vault, to: other.address, amount: toStroops("10") },
+    vault,
+    key1,
+    info.networkPassphrase,
+  );
+  const otherAcct = await client.account(other.address);
+  if (otherAcct.balances.XLM !== toStroops("10")) throw new Error("vault-to-vault transfer failed");
+  console.log(`second vault ${other.address} received 10 XLM`);
+
+  step("a wrong key cannot move funds");
+  const stranger = keypairFromMnemonic(generateMnemonic());
+  await expectFailure(() =>
+    client.execute(
+      { type: "transfer", token: "XLM", from: vault, to: recipient, amount: "1" },
+      vault,
+      stranger,
+      info.networkPassphrase,
+    ),
+  );
+
+  step("rotate key");
+  const phrase2 = generateMnemonic();
+  const key2 = keypairFromMnemonic(phrase2);
+  const rotated = await client.execute(
+    { type: "rotate", account: vault, newPublicKey: toBase64(key2.publicKey) },
+    vault,
+    key1,
+    info.networkPassphrase,
+  );
+  console.log(`tx ${rotated.hash}`);
+
+  step("old key is rejected after rotation");
+  await expectFailure(() =>
+    client.execute(
+      { type: "transfer", token: "XLM", from: vault, to: recipient, amount: "1" },
+      vault,
+      key1,
+      info.networkPassphrase,
+    ),
+  );
+
+  step("recover from the new phrase");
+  const recovered = await client.lookup(keypairFromMnemonic(phrase2).publicKey);
+  if (recovered.address !== vault) throw new Error(`lookup returned ${recovered.address}`);
+  const old = await client.lookup(key1.publicKey);
+  if (old.address !== null) throw new Error("old phrase still resolves");
+  console.log(`new phrase -> ${recovered.address}; old phrase -> none`);
+
+  step("send with the new key");
+  const last = await client.execute(
+    { type: "transfer", token: "XLM", from: vault, to: recipient, amount: toStroops("5") },
+    vault,
+    key2,
+    info.networkPassphrase,
+  );
+  acct = await client.account(vault);
+  console.log(`tx ${last.hash}; vault now ${fromStroops(acct.balances.XLM)} XLM`);
+
+  console.log(`\n✅ all checks passed. Vault: ${info.explorer}/contract/${vault}`);
+}
+
+async function expectFailure(fn: () => Promise<unknown>) {
+  try {
+    await fn();
+  } catch (e) {
+    console.log(`rejected as expected: ${(e as Error).message.slice(0, 120)}`);
+    return;
+  }
+  throw new Error("expected the action to be rejected");
+}
+
+main().catch((e) => {
+  console.error(`\n❌ ${e instanceof Error ? e.stack : e}`);
+  process.exit(1);
+});

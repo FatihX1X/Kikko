@@ -1,0 +1,478 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  decryptSecret,
+  encryptSecret,
+  keyHash,
+  keypairFromMnemonic,
+  prepareSignatures,
+  toBase64,
+  toHex,
+  type HealthResponse,
+  type PqKeypair,
+  type RelayerInfo,
+} from "@kikko/sdk";
+import { infoDisagrees, pinInfo, relayer } from "./lib/config";
+import { readOnChainKeyHash, verifyVaultOnChain } from "./lib/chainRead";
+import { errorMessage, isAmbiguousSubmitError, isNetworkError, nextPaint, sleep, withRetry } from "./lib/format";
+import {
+  clearVault,
+  loadCachedInfo,
+  loadVault,
+  saveCachedInfo,
+  saveVault,
+  type StoredVault,
+} from "./lib/storage";
+
+export type Screen =
+  | "home"
+  | "send"
+  | "receive"
+  | "deposit"
+  | "migrate"
+  | "settings"
+  | "create"
+  | "restore";
+
+/** The unlocked account. The keypair lives in memory only and is never persisted. */
+export interface Session {
+  address: string;
+  keypair: PqKeypair;
+}
+
+/** How a key rotation ended. */
+export type RotateResult =
+  /** Confirmed: the new key is active and saved on this device. */
+  | { status: "done" }
+  /** Sent but not confirmed yet. Never sign it again. */
+  | { status: "pending"; hash: string }
+  /** The reply was lost after sending. The rotation may or may not have happened. */
+  | { status: "unknown" };
+
+/** A rotation that is still unconfirmed after this long is treated as failed when the chain shows the old key. */
+const PENDING_GRACE_MS = 10 * 60_000;
+
+/**
+ * Settles a rotation that was started but never finished on this device, by
+ * asking the network which key the vault has now. Keeps the matching keystore.
+ */
+async function resolveRotation(
+  info: RelayerInfo,
+  v: StoredVault,
+  password: string,
+): Promise<{ vault: StoredVault; mnemonic: string; stillPending: boolean }> {
+  if (!v.pendingKeystore || !v.pendingKeyHash) {
+    return { vault: v, mnemonic: await decryptSecret(v.keystore, password), stillPending: false };
+  }
+  let chainHash: string;
+  try {
+    chainHash = await readOnChainKeyHash(info, v.address);
+  } catch {
+    throw new Error("Could not check your vault's key on Stellar. Try again in a moment.");
+  }
+  if (chainHash === v.pendingKeyHash) {
+    const mnemonic = await decryptSecret(v.pendingKeystore, password);
+    const done: StoredVault = { address: v.address, keystore: v.pendingKeystore };
+    saveVault(done);
+    return { vault: done, mnemonic, stillPending: false };
+  }
+  const mnemonic = await decryptSecret(v.keystore, password);
+  const old = keypairFromMnemonic(mnemonic);
+  const oldHash = toHex(keyHash(old.publicKey));
+  old.secretKey.fill(0);
+  if (chainHash !== oldHash) {
+    throw new Error(
+      "The key on Stellar matches neither recovery phrase saved on this device. Use Restore with your recovery phrase.",
+    );
+  }
+  // The chain still has the old key. A rotation that was just sent may still land, so wait before dropping it.
+  if (v.pendingAt && Date.now() - v.pendingAt < PENDING_GRACE_MS) {
+    return { vault: v, mnemonic, stillPending: true };
+  }
+  const cleared: StoredVault = { address: v.address, keystore: v.keystore };
+  saveVault(cleared);
+  return { vault: cleared, mnemonic, stillPending: false };
+}
+
+export const NETWORK_MISMATCH_TEXT =
+  "This Kikko service points to a different network than this app. Sending and moving funds are turned off.";
+
+export type VaultStage = "derive" | "encrypt" | "deploy" | "save";
+
+export const vaultStageLabel: Record<VaultStage, string> = {
+  derive: "Deriving your post-quantum key…",
+  encrypt: "Encrypting the recovery phrase on this device…",
+  deploy: "Creating your post-quantum vault on Stellar…",
+  save: "Finishing up…",
+};
+
+interface AppState {
+  /** Relayer info with the chain settings replaced by the ones pinned at build time. */
+  info: RelayerInfo | null;
+  /** True when the relayer reports a different network or factory than this app was built for. */
+  networkMismatch: boolean;
+  infoError: string | null;
+  reloadInfo: () => void;
+  /** True when the relayer cannot be reached and cached info is in use (read-only mode). */
+  offline: boolean;
+  /** Latest /api/health reply, or null when unknown (older relayer, offline). */
+  health: HealthResponse | null;
+
+  vault: StoredVault | null;
+  session: Session | null;
+
+  screen: Screen;
+  go: (screen: Screen) => void;
+
+  /** Decrypts the keystore and keeps the keypair in memory. */
+  unlock: (password: string) => Promise<void>;
+  lock: () => void;
+  /** Removes the keystore from this browser. */
+  forget: () => void;
+  /**
+   * Derives the key from `mnemonic`, deploys the vault (unless `knownAddress`
+   * is given, e.g. after a lookup), stores the encrypted phrase and unlocks.
+   */
+  createVault: (
+    mnemonic: string,
+    password: string,
+    opts?: { knownAddress?: string; onStage?: (s: VaultStage) => void },
+  ) => Promise<string>;
+  /** Re-checks the password, rotates the on-chain key and swaps the keystore. */
+  rotateKey: (newMnemonic: string, password: string, onStage?: (s: string) => void) => Promise<RotateResult>;
+}
+
+const Ctx = createContext<AppState | null>(null);
+
+export function useApp(): AppState {
+  const v = useContext(Ctx);
+  if (!v) throw new Error("useApp must be used inside AppProvider");
+  return v;
+}
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const [info, setInfo] = useState<RelayerInfo | null>(null);
+  const [networkMismatch, setNetworkMismatch] = useState(false);
+  const [infoError, setInfoError] = useState<string | null>(null);
+  const [infoNonce, setInfoNonce] = useState(0);
+  const [offline, setOffline] = useState(false);
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [vault, setVault] = useState<StoredVault | null>(() => loadVault());
+  const [session, setSessionState] = useState<Session | null>(null);
+  const [screen, setScreen] = useState<Screen>("home");
+  const sessionRef = useRef<Session | null>(null);
+  const offlineRef = useRef(false);
+  const busyRef = useRef(false);
+
+  /** Replaces the unlocked session and wipes the old secret key from memory. */
+  const setSession = useCallback((next: Session | null) => {
+    const old = sessionRef.current;
+    sessionRef.current = next;
+    if (old && old !== next) old.keypair.secretKey.fill(0);
+    setSessionState(next);
+  }, []);
+
+  const markOffline = useCallback((v: boolean) => {
+    offlineRef.current = v;
+    setOffline(v);
+  }, []);
+
+  /** Stores what the relayer says, but only ever uses the pinned chain settings. */
+  const applyInfo = useCallback((i: RelayerInfo) => {
+    setNetworkMismatch(infoDisagrees(i));
+    setInfo(pinInfo(i));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setInfoError(null);
+    withRetry(() => relayer.info())
+      .then((i) => {
+        if (cancelled) return;
+        saveCachedInfo(i);
+        applyInfo(i);
+        markOffline(false);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        // Without the service we can still show balances if we remember its settings.
+        const cached = loadCachedInfo();
+        if (cached) {
+          applyInfo(cached);
+          markOffline(true);
+        } else {
+          setInfoError(errorMessage(e));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [infoNonce, markOffline, applyInfo]);
+
+  // Service health: testnet reset, paused sponsorship, and coming back online.
+  useEffect(() => {
+    if (!info) return;
+    let cancelled = false;
+    const tick = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const h = await relayer.health();
+        if (cancelled) return;
+        setHealth(h);
+        if (offlineRef.current) {
+          try {
+            const fresh = await relayer.info();
+            if (cancelled) return;
+            saveCachedInfo(fresh);
+            applyInfo(fresh);
+          } catch {
+            /* keep the cached info */
+          }
+          markOffline(false);
+        }
+      } catch (e) {
+        if (cancelled) return;
+        if (isNetworkError(e)) {
+          markOffline(true);
+          setHealth(null);
+        }
+        // Any other error (e.g. an older relayer without /api/health) is ignored.
+      }
+    };
+    void tick();
+    const id = window.setInterval(() => void tick(), 20_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [info === null, markOffline]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const go = useCallback((s: Screen) => {
+    setScreen(s);
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const unlock = useCallback(
+    async (password: string) => {
+      if (!vault) throw new Error("No vault on this device");
+      let mnemonic: string;
+      let current = vault;
+      if (vault.pendingKeystore) {
+        // A key rotation was started but never finished here: keep whichever key the chain has.
+        if (!info) throw new Error("Not connected yet. Try again in a moment.");
+        const r = await resolveRotation(info, vault, password);
+        mnemonic = r.mnemonic;
+        current = r.vault;
+        setVault(r.vault);
+      } else {
+        mnemonic = await decryptSecret(vault.keystore, password);
+      }
+      await nextPaint();
+      const keypair = keypairFromMnemonic(mnemonic);
+      setSession({ address: current.address, keypair });
+    },
+    [vault, info, setSession],
+  );
+
+  const lock = useCallback(() => {
+    setSession(null);
+    setScreen("home");
+  }, [setSession]);
+
+  const forget = useCallback(() => {
+    clearVault();
+    setVault(null);
+    setSession(null);
+    setScreen("home");
+  }, [setSession]);
+
+  const createVault = useCallback<AppState["createVault"]>(
+    async (mnemonic, password, opts) => {
+      const onStage = opts?.onStage;
+      onStage?.("derive");
+      await nextPaint();
+      const keypair = keypairFromMnemonic(mnemonic);
+      let handedOver = false;
+      try {
+        if (!info) throw new Error("Not connected to the Kikko service yet. Try again in a moment.");
+
+        onStage?.("encrypt");
+        await nextPaint();
+        const keystore = await encryptSecret(mnemonic, password);
+
+        let address = opts?.knownAddress;
+        if (!address) {
+          if (networkMismatch) throw new Error(NETWORK_MISMATCH_TEXT);
+          onStage?.("deploy");
+          const res = await relayer.deploy(keypair.publicKey);
+          address = res.address;
+        }
+
+        // Never trust the service's answer: the vault must exist on-chain and be owned by this key.
+        await verifyVaultOnChain(info, address, keypair.publicKey);
+
+        onStage?.("save");
+        const stored: StoredVault = { address, keystore };
+        saveVault(stored); // if the browser refuses, the vault still works until this tab closes
+        setVault(stored);
+        setSession({ address, keypair });
+        handedOver = true;
+        return address;
+      } finally {
+        if (!handedOver) keypair.secretKey.fill(0);
+      }
+    },
+    [info, networkMismatch, setSession],
+  );
+
+  const rotateKey = useCallback<AppState["rotateKey"]>(
+    async (newMnemonic, password, onStage) => {
+      if (!vault || !session || !info) throw new Error("Unlock your vault first");
+      if (networkMismatch) throw new Error(NETWORK_MISMATCH_TEXT);
+      if (offlineRef.current) throw new Error("The sponsor service is unavailable right now. Try again later.");
+      if (busyRef.current) throw new Error("A key rotation is already in progress");
+      busyRef.current = true;
+      let newKeypair: PqKeypair | null = null;
+      let adopted = false;
+      try {
+        // Proves the user knows the password before anything irreversible happens.
+        onStage?.("Checking your password…");
+        await decryptSecret(vault.keystore, password);
+
+        let base = vault;
+        let signer = session;
+        if (vault.pendingKeystore) {
+          // An earlier rotation was never settled. Find out what the chain has before starting another.
+          onStage?.("Checking your earlier key change…");
+          const r = await resolveRotation(info, vault, password);
+          if (r.stillPending) {
+            throw new Error(
+              "Your earlier key change may still be confirming. Wait a minute, check the activity list, then try again.",
+            );
+          }
+          base = r.vault;
+          setVault(r.vault);
+          if (r.vault.keystore !== vault.keystore) {
+            // The earlier rotation did land: the new key is the one that signs now.
+            signer = { address: session.address, keypair: keypairFromMnemonic(r.mnemonic) };
+            setSession(signer);
+          }
+        }
+
+        onStage?.("Deriving the new key…");
+        await nextPaint();
+        newKeypair = keypairFromMnemonic(newMnemonic);
+        const newKeystore = await encryptSecret(newMnemonic, password);
+        const newHash = toHex(keyHash(newKeypair.publicKey));
+
+        // Save the new keystore next to the old one BEFORE the key changes on-chain,
+        // so a crash or lost reply can never leave the vault without a matching phrase.
+        const withPending: StoredVault = {
+          ...base,
+          pendingKeystore: newKeystore,
+          pendingKeyHash: newHash,
+          pendingAt: Date.now(),
+        };
+        if (!saveVault(withPending)) {
+          throw new Error("This browser would not save your data, so the key was not changed. Nothing happened.");
+        }
+        setVault(withPending);
+        const dropPending = () => {
+          saveVault(base);
+          setVault(base);
+        };
+
+        onStage?.("Signing with your current key and rotating on Stellar…");
+        const action = {
+          type: "rotate" as const,
+          account: signer.address,
+          newPublicKey: toBase64(newKeypair.publicKey),
+        };
+        let signed: string[];
+        try {
+          const prep = await relayer.prepare(action);
+          signed = await prepareSignatures(prep, signer.address, signer.keypair, info.networkPassphrase);
+        } catch (e) {
+          dropPending(); // nothing was signed or sent yet
+          throw e;
+        }
+
+        let res;
+        try {
+          res = await relayer.submit(action, signed);
+        } catch (e) {
+          if (isAmbiguousSubmitError(e)) {
+            // Sent, reply lost. Keep both keystores; the next unlock settles it from the chain.
+            return { status: "unknown" };
+          }
+          dropPending(); // explicitly refused: the key did not change
+          throw e;
+        }
+
+        const finalize = () => {
+          const stored: StoredVault = { address: signer.address, keystore: newKeystore };
+          saveVault(stored);
+          setVault(stored);
+          adopted = true;
+          setSession({ address: signer.address, keypair: newKeypair! });
+        };
+
+        if (!res.pending) {
+          // The old phrase no longer controls the account: replace it right away.
+          finalize();
+          return { status: "done" };
+        }
+
+        // Sent but not confirmed in time: look at the chain for a short while, never sign again.
+        onStage?.("Submitted. Waiting for confirmation…");
+        for (let i = 0; i < 10; i++) {
+          await sleep(3000);
+          try {
+            if ((await readOnChainKeyHash(info, signer.address)) === newHash) {
+              finalize();
+              return { status: "done" };
+            }
+          } catch {
+            /* keep waiting */
+          }
+        }
+        return { status: "pending", hash: res.hash };
+      } finally {
+        if (!adopted) newKeypair?.secretKey.fill(0);
+        busyRef.current = false;
+      }
+    },
+    [vault, session, info, networkMismatch, setSession],
+  );
+
+  const value = useMemo<AppState>(
+    () => ({
+      info,
+      networkMismatch,
+      infoError,
+      reloadInfo: () => setInfoNonce((n) => n + 1),
+      offline,
+      health,
+      vault,
+      session,
+      screen,
+      go,
+      unlock,
+      lock,
+      forget,
+      createVault,
+      rotateKey,
+    }),
+    [info, networkMismatch, infoError, offline, health, vault, session, screen, go, unlock, lock, forget, createVault, rotateKey],
+  );
+
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}

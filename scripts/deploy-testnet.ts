@@ -1,0 +1,134 @@
+// Deploys Kikko to testnet:
+//   1. creates and funds the fee-paying relayer account if relayer/.env has none,
+//   2. uploads the vault and factory wasm,
+//   3. creates the factory and extends its life,
+//   4. makes sure the USDC asset contract exists,
+//   5. writes the public ids to deployments/testnet.json.
+// Build the contracts first: `cd contracts && stellar contract build`.
+// Re-run it after a testnet reset.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Address, Asset, hash, Keypair, nativeToScVal, Operation, xdr } from "@stellar/stellar-sdk";
+import { Chain, invokeContract } from "../relayer/src/stellar.js";
+import { DEPLOYMENT_FILE, type Deployment } from "../relayer/src/config.js";
+import { KEEP_ALIVE_LEDGERS } from "../relayer/src/relayer.js";
+
+const RPC_URL = "https://soroban-testnet.stellar.org";
+const PASSPHRASE = "Test SDF Network ; September 2015";
+const USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+const root = (p: string) => fileURLToPath(new URL(`../${p}`, import.meta.url));
+const ENV_FILE = root("relayer/.env");
+const WASM_DIR = root("contracts/target/wasm32v1-none/release");
+
+// Uploading wasm costs far more than a sponsored user action: allow up to 100 XLM here.
+const chain = new Chain(RPC_URL, PASSPHRASE, 1_000_000_000n);
+
+async function relayerKey(): Promise<Keypair> {
+  if (process.env.RELAYER_SECRET) return Keypair.fromSecret(process.env.RELAYER_SECRET);
+  const kp = Keypair.random();
+  const existing = existsSync(ENV_FILE) ? readFileSync(ENV_FILE, "utf8") : "";
+  const rest = existing.split("\n").filter((l) => l && !l.startsWith("RELAYER_SECRET="));
+  writeFileSync(ENV_FILE, [`RELAYER_SECRET=${kp.secret()}`, ...rest].join("\n") + "\n");
+  console.log(`created relayer account ${kp.publicKey()} (secret saved to relayer/.env)`);
+  return kp;
+}
+
+async function ensureFunded(kp: Keypair) {
+  try {
+    await chain.server.getAccount(kp.publicKey());
+  } catch {
+    const res = await fetch(`https://friendbot.stellar.org/?addr=${kp.publicKey()}`);
+    if (!res.ok) throw new Error(`friendbot failed: ${res.status} ${await res.text()}`);
+    console.log("funded relayer with friendbot");
+  }
+}
+
+async function run(kp: Keypair, op: xdr.Operation) {
+  return chain.submit(op, kp);
+}
+
+async function upload(kp: Keypair, file: string): Promise<Uint8Array> {
+  const wasm = readFileSync(`${WASM_DIR}/${file}`);
+  const wasmHash = Uint8Array.from(hash(wasm));
+  console.log(`uploading ${file} (${wasm.length} bytes)`);
+  await run(kp, Operation.uploadContractWasm({ wasm }));
+  return wasmHash;
+}
+
+async function ensureAssetContract(kp: Keypair, asset: Asset): Promise<string> {
+  const id = asset.contractId(PASSPHRASE);
+  try {
+    await chain.view(kp.publicKey(), invokeContract(id, "decimals", []));
+  } catch {
+    console.log(`deploying asset contract for ${asset.getCode()}`);
+    await run(kp, Operation.createStellarAssetContract({ asset }));
+  }
+  return id;
+}
+
+/** Extends the instances and code of `contracts`, plus the wasm in `code`, to the relayer's keep-alive length. */
+async function keepAlive(kp: Keypair, contracts: string[], code: Uint8Array[]) {
+  const keys = (await Promise.all(contracts.map((c) => chain.contractKeys(c)))).flat();
+  for (const h of code) {
+    keys.push(xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.from(h) })));
+  }
+  await chain.extendTtl(keys, KEEP_ALIVE_LEDGERS, kp);
+}
+
+async function main() {
+  const kp = await relayerKey();
+  await ensureFunded(kp);
+
+  const accountWasmHash = await upload(kp, "pq_account.wasm");
+  const factoryWasmHash = await upload(kp, "pq_factory.wasm");
+
+  const create = async (wasmHash: Uint8Array, constructorArgs: xdr.ScVal[]) => {
+    const created = await run(
+      kp,
+      Operation.createCustomContract({
+        address: Address.fromString(kp.publicKey()),
+        wasmHash,
+        salt: Buffer.from(Keypair.random().rawPublicKey()),
+        constructorArgs,
+      }),
+    );
+    return String(created.returnValue);
+  };
+
+  console.log("creating factory");
+  const factory = await create(factoryWasmHash, [
+    nativeToScVal(accountWasmHash, { type: "bytes" }),
+  ]);
+
+  // New entries start with a short life. The first extension costs more than
+  // the relayer's fee cap allows, so it is paid here; the relayer's keep-alive
+  // then only tops them up.
+  console.log("extending the life of the new contracts and code");
+  await keepAlive(kp, [factory], [accountWasmHash]);
+
+  const tokens = {
+    XLM: await ensureAssetContract(kp, Asset.native()),
+    USDC: await ensureAssetContract(kp, new Asset("USDC", USDC_ISSUER)),
+  };
+
+  const deployment: Deployment = {
+    network: "testnet",
+    networkPassphrase: PASSPHRASE,
+    rpcUrl: RPC_URL,
+    explorer: "https://stellar.expert/explorer/testnet",
+    relayer: kp.publicKey(),
+    factory,
+    accountWasmHash: Buffer.from(accountWasmHash).toString("hex"),
+    tokens,
+    usdcIssuer: USDC_ISSUER,
+  };
+  mkdirSync(dirname(DEPLOYMENT_FILE), { recursive: true });
+  writeFileSync(DEPLOYMENT_FILE, JSON.stringify(deployment, null, 2) + "\n");
+  console.log(JSON.stringify(deployment, null, 2));
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

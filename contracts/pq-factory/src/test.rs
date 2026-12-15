@@ -1,0 +1,149 @@
+extern crate std;
+
+use ml_dsa::{ExpandedSigningKey, MlDsa65};
+use soroban_sdk::{
+    testutils::Address as _,
+    token::StellarAssetClient,
+    token::TokenClient,
+    vec, Address, Bytes, BytesN, Env,
+};
+
+use crate::{FactoryError, PqFactory, PqFactoryArgs, PqFactoryClient, PUBLIC_KEY_LEN};
+
+mod account {
+    soroban_sdk::contractimport!(file = "../target/wasm32v1-none/release/pq_account.wasm");
+}
+
+fn public_key(env: &Env, seed: u8) -> BytesN<PUBLIC_KEY_LEN> {
+    let signer = ExpandedSigningKey::<MlDsa65>::from_seed(&[seed; 32].into());
+    BytesN::from_array(env, &signer.verifying_key().encode().into())
+}
+
+fn hash(env: &Env, public_key: &BytesN<PUBLIC_KEY_LEN>) -> BytesN<32> {
+    let bytes: Bytes = public_key.clone().into();
+    env.crypto().sha256(&bytes).to_bytes()
+}
+
+fn setup(env: &Env) -> PqFactoryClient<'_> {
+    let wasm = env.deployer().upload_contract_wasm(account::WASM);
+    let id = env.register(PqFactory, PqFactoryArgs::__constructor(&wasm));
+    PqFactoryClient::new(env, &id)
+}
+
+#[test]
+fn deploy_is_deterministic_and_idempotent() {
+    let env = Env::default();
+    let factory = setup(&env);
+    let pk = public_key(&env, 0);
+
+    let predicted = factory.predict(&pk);
+    let account = factory.deploy(&pk);
+    assert_eq!(account, predicted);
+    assert_eq!(factory.deploy(&pk), account);
+    assert_eq!(factory.account_of(&hash(&env, &pk)), Some(account.clone()));
+    assert!(factory.is_account(&account));
+
+    let acc = account::Client::new(&env, &account);
+    assert_eq!(acc.public_key(), pk);
+    assert_eq!(acc.factory(), factory.address);
+
+    let other = factory.deploy(&public_key(&env, 1));
+    assert_ne!(other, account);
+}
+
+#[test]
+fn rotation_moves_the_index_and_retires_the_old_key() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let factory = setup(&env);
+    let old = public_key(&env, 0);
+    let new = public_key(&env, 1);
+    let account = factory.deploy(&old);
+
+    account::Client::new(&env, &account).rotate_key(&new);
+
+    assert_eq!(factory.account_of(&hash(&env, &old)), None);
+    assert_eq!(factory.account_of(&hash(&env, &new)), Some(account.clone()));
+    assert_eq!(
+        factory.try_deploy(&old),
+        Err(Ok(FactoryError::KeyRetired))
+    );
+    // Deploying the new key returns the existing account, not a second one.
+    assert_eq!(factory.deploy(&new), account);
+}
+
+#[test]
+fn rotation_to_a_key_in_use_fails() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let factory = setup(&env);
+    let a = factory.deploy(&public_key(&env, 0));
+    factory.deploy(&public_key(&env, 1));
+    assert!(account::Client::new(&env, &a)
+        .try_rotate_key(&public_key(&env, 1))
+        .is_err());
+}
+
+#[test]
+fn reindex_rejects_strangers() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let factory = setup(&env);
+    let pk = public_key(&env, 0);
+    factory.deploy(&pk);
+    let stranger = Address::generate(&env);
+    assert_eq!(
+        factory.try_reindex(&stranger, &hash(&env, &pk), &hash(&env, &public_key(&env, 1))),
+        Err(Ok(FactoryError::NotAnAccount))
+    );
+}
+
+#[test]
+fn migrate_moves_all_tokens_under_one_auth() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let factory = setup(&env);
+    let account = factory.deploy(&public_key(&env, 0));
+    let user = Address::generate(&env);
+
+    let admin = Address::generate(&env);
+    let xlm = env.register_stellar_asset_contract_v2(admin.clone()).address();
+    let usdc = env.register_stellar_asset_contract_v2(admin).address();
+    StellarAssetClient::new(&env, &xlm).mint(&user, &1_000);
+    StellarAssetClient::new(&env, &usdc).mint(&user, &500);
+
+    factory.migrate(
+        &user,
+        &account,
+        &vec![&env, xlm.clone(), usdc.clone()],
+        &vec![&env, 900, 500],
+    );
+    // `auths` reports the last invocation, so check it before reading balances.
+    let auths = env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, user);
+
+    assert_eq!(TokenClient::new(&env, &xlm).balance(&account), 900);
+    assert_eq!(TokenClient::new(&env, &xlm).balance(&user), 100);
+    assert_eq!(TokenClient::new(&env, &usdc).balance(&account), 500);
+}
+
+#[test]
+fn migrate_only_into_kikko_accounts() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let factory = setup(&env);
+    let user = Address::generate(&env);
+    let xlm = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    assert_eq!(
+        factory.try_migrate(
+            &user,
+            &Address::generate(&env),
+            &vec![&env, xlm],
+            &vec![&env, 1],
+        ),
+        Err(Ok(FactoryError::NotAnAccount))
+    );
+}

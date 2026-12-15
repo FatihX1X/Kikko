@@ -1,0 +1,28 @@
+{
+  "name": "kikko",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/sdk",
+    "relayer",
+    "app"
+  ],
+  "scripts": {
+    "build:contracts": "cd contracts && stellar contract build --optimize=false",
+    "test:contracts": "cd contracts && cargo test",
+    "test:sdk": "npm test -w @kikko/sdk",
+    "test:relayer": "npm test -w @kikko/relayer",
+    "test": "npm run test:sdk && npm run test:relayer && npm run test:app && npm run test:contracts",
+    "deploy:testnet": "node --env-file-if-exists=relayer/.env --import tsx scripts/deploy-testnet.ts",
+    "e2e": "node --import tsx scripts/e2e-testnet.ts",
+    "relayer": "npm run dev -w @kikko/relayer",
+    "app": "npm run dev -w @kikko/app",
+    "build": "npm run build -w @kikko/app",
+    "test:app": "npm test -w @kikko/app"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3",
+    "@types/node": "^22.10.0"
+  }
+}

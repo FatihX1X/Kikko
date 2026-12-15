@@ -1,0 +1,86 @@
+import { useApp } from "../state";
+import { Icon, Page, type IconName } from "../components/ui";
+
+function Choice({
+  icon,
+  title,
+  text,
+  onClick,
+  primary,
+}: {
+  icon: IconName;
+  title: string;
+  text: string;
+  onClick: () => void;
+  primary?: boolean;
+}) {
+  return (
+    <button type="button" className={`choice${primary ? " choice-primary" : ""}`} onClick={onClick}>
+      <span className="choice-icon">
+        <Icon name={icon} size={22} />
+      </span>
+      <span className="choice-body">
+        <strong>{title}</strong>
+        <span>{text}</span>
+      </span>
+      <Icon name="back" size={16} />
+    </button>
+  );
+}
+
+export function Welcome() {
+  const { go } = useApp();
+  return (
+    <Page>
+      <div className="hero">
+        <span className="eyebrow">
+          <Icon name="shield" size={14} /> ML-DSA-65 · FIPS 204
+        </span>
+        <h1>
+          A vault that a quantum computer <em>cannot</em> open.
+        </h1>
+        <p className="lead">
+          Kikko is a Stellar account with no Ed25519 key behind it. Your funds can only move with a
+          post-quantum signature made in this browser. Network fees are on us.
+        </p>
+      </div>
+
+      <div className="choices">
+        <Choice
+          primary
+          icon="shield"
+          title="Create a vault"
+          text="Generate a 24-word recovery phrase and a new post-quantum account."
+          onClick={() => go("create")}
+        />
+        <Choice
+          icon="key"
+          title="Restore from recovery phrase"
+          text="Bring back an existing Kikko vault on this device."
+          onClick={() => go("restore")}
+        />
+        <Choice
+          icon="move"
+          title="Move an existing Stellar account"
+          text="Protect the funds of a normal wallet in one transaction."
+          onClick={() => go("migrate")}
+        />
+      </div>
+
+      <ul className="pillars">
+        <li>
+          <Icon name="key" size={16} />
+          <span>Keys never leave your device</span>
+        </li>
+        <li>
+          <Icon name="spark" size={16} />
+          <span>Gasless transactions</span>
+        </li>
+        <li>
+          <Icon name="shield" size={16} />
+          <span>Recover with 24 words</span>
+        </li>
+      </ul>
+    </Page>
+  );
+}

@@ -1,0 +1,2 @@
+# Keep the sample file byte-for-byte: its SHA-256 is signed on-chain.
+app/public/samples/** -text

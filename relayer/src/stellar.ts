@@ -1,0 +1,276 @@
+import { createHash } from "node:crypto";
+import {
+  Account,
+  Address,
+  Contract,
+  Keypair,
+  Operation,
+  rpc,
+  scValToNative,
+  SorobanDataBuilder,
+  TransactionBuilder,
+  xdr,
+  type Transaction,
+} from "@stellar/stellar-sdk";
+
+// Upper bound on what the relayer pays for one transaction: 3 XLM. A Kikko
+// send costs about 0.002 XLM, so the cap only stops abuse.
+export const MAX_FEE_STROOPS = 30_000_000n;
+const RPC_TIMEOUT_MS = 30_000;
+// Inclusion fee per attempt; raised when the network is congested.
+const INCLUSION_FEES = ["1000", "10000", "100000", "100000"];
+const MAX_RESTORES = 2;
+
+/** An error worth retrying with a fresh sequence number or after a pause. */
+export class RetryableError extends Error {}
+
+/** The network refused the action itself (bad balance, wrong signature...). */
+export class RejectedError extends Error {}
+
+export type Restorer = (sim: rpc.Api.SimulateTransactionRestoreResponse) => Promise<void>;
+
+export function invokeContract(contract: string, fn: string, args: xdr.ScVal[]): xdr.HostFunction {
+  return xdr.HostFunction.hostFunctionTypeInvokeContract(
+    new xdr.InvokeContractArgs({
+      contractAddress: new Address(contract).toScAddress(),
+      functionName: fn,
+      args,
+    }),
+  );
+}
+
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export interface SendResult {
+  hash: string;
+  ledger: number;
+  returnValue?: unknown;
+  /** Sent but not confirmed in time; it may still land. */
+  pending?: boolean;
+}
+
+export class Chain {
+  readonly server: rpc.Server;
+
+  constructor(
+    readonly rpcUrl: string,
+    readonly networkPassphrase: string,
+    /** Most this client pays for one transaction. Deploy tooling raises it to upload wasm. */
+    readonly maxFee: bigint = MAX_FEE_STROOPS,
+  ) {
+    this.server = new rpc.Server(rpcUrl, {
+      allowHttp: rpcUrl.startsWith("http://"),
+      timeout: RPC_TIMEOUT_MS,
+    });
+  }
+
+  build(source: Account, op: xdr.Operation, fee = INCLUSION_FEES[0]): Transaction {
+    return new TransactionBuilder(source, { fee, networkPassphrase: this.networkPassphrase })
+      .addOperation(op)
+      .setTimeout(120)
+      .build();
+  }
+
+  invokeOp(func: xdr.HostFunction, auth: xdr.SorobanAuthorizationEntry[] = []) {
+    return Operation.invokeHostFunction({ func, auth });
+  }
+
+  async simulate(tx: Transaction) {
+    let sim: rpc.Api.SimulateTransactionResponse;
+    try {
+      sim = await this.server.simulateTransaction(tx);
+    } catch (e) {
+      throw rpcError(e);
+    }
+    if (rpc.Api.isSimulationError(sim)) throw new RejectedError(simulationMessage(sim.error));
+    return sim as rpc.Api.SimulateTransactionSuccessResponse;
+  }
+
+  /**
+   * Simulates; if ledger entries the call needs were archived, has `restore`
+   * bring them back and simulates again.
+   */
+  async simulateLive(tx: Transaction, restore?: Restorer) {
+    for (let i = 0; ; i++) {
+      const sim = await this.simulate(tx);
+      if (!rpc.Api.isSimulationRestore(sim)) return sim;
+      if (!restore || i >= MAX_RESTORES) throw new RetryableError("Contract data is being restored, try again shortly");
+      await restore(sim);
+    }
+  }
+
+  /** Read-only call: simulates and returns the decoded return value. */
+  async view<T = unknown>(sourcePublicKey: string, func: xdr.HostFunction, restore?: Restorer): Promise<T> {
+    const tx = this.build(new Account(sourcePublicKey, "0"), this.invokeOp(func));
+    const sim = await this.simulateLive(tx, restore);
+    if (!sim.result) throw new Error("Simulation returned no result");
+    return scValToNative(sim.result.retval) as T;
+  }
+
+  async getAccount(publicKey: string): Promise<Account> {
+    try {
+      return await this.server.getAccount(publicKey);
+    } catch (e) {
+      throw rpcError(e);
+    }
+  }
+
+  /** True if the classic account exists, false if not, throws if the RPC is unreachable. */
+  async accountExists(publicKey: string): Promise<boolean> {
+    try {
+      await this.server.getAccount(publicKey);
+      return true;
+    } catch (e) {
+      if (/not found|404/i.test(String((e as Error)?.message ?? e))) return false;
+      throw rpcError(e);
+    }
+  }
+
+  /**
+   * Builds `op` from `signer`'s account, simulates it (restoring archived
+   * entries if needed), checks the fee cap, signs, submits and waits.
+   * Sequence-number clashes and busy-network answers are retried. A retry
+   * reuses the same signed authorization, whose nonce can only be spent once,
+   * so a retry can never execute the action twice.
+   */
+  async submit(op: xdr.Operation, signer: Keypair): Promise<SendResult> {
+    const restore: Restorer = (sim) => this.restore(sim, signer);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const fee = INCLUSION_FEES[Math.min(attempt, INCLUSION_FEES.length - 1)];
+        const tx = this.build(await this.getAccount(signer.publicKey()), op, fee);
+        const sim = await this.simulateLive(tx, restore);
+        if (BigInt(sim.minResourceFee) > this.maxFee) {
+          throw new RejectedError("Transaction is too expensive to sponsor");
+        }
+        const prepared = rpc.assembleTransaction(tx, sim).build();
+        prepared.sign(signer);
+        return await this.send(prepared);
+      } catch (e) {
+        if (!(e instanceof RetryableError) || attempt >= 3) throw e;
+        await sleep(1000 * (attempt + 1));
+      }
+    }
+  }
+
+  /** Brings archived entries back so the transaction that needed them can run. */
+  async restore(sim: rpc.Api.SimulateTransactionRestoreResponse, signer: Keypair) {
+    const resourceFee = BigInt(sim.restorePreamble.minResourceFee);
+    if (resourceFee > this.maxFee) throw new RejectedError("Restoring this data is too expensive");
+    const source = await this.getAccount(signer.publicKey());
+    const tx = new TransactionBuilder(source, {
+      fee: (resourceFee + 1000n).toString(),
+      networkPassphrase: this.networkPassphrase,
+    })
+      .setSorobanData(sim.restorePreamble.transactionData.build())
+      .addOperation(Operation.restoreFootprint({}))
+      .setTimeout(120)
+      .build();
+    tx.sign(signer);
+    console.log(`[chain] restoring archived entries (payer ${signer.publicKey()})`);
+    const res = await this.send(tx);
+    if (res.pending) throw new RetryableError("Restoring contract data, try again shortly");
+  }
+
+  /** Keeps ledger entries alive for at least `ledgers` more ledgers. */
+  async extendTtl(keys: xdr.LedgerKey[], ledgers: number, signer: Keypair) {
+    const source = await this.getAccount(signer.publicKey());
+    const tx = new TransactionBuilder(source, { fee: INCLUSION_FEES[0], networkPassphrase: this.networkPassphrase })
+      .setSorobanData(new SorobanDataBuilder().setReadOnly(keys).build())
+      .addOperation(Operation.extendFootprintTtl({ extendTo: ledgers }))
+      .setTimeout(120)
+      .build();
+    const sim = await this.simulate(tx);
+    if (BigInt(sim.minResourceFee) > this.maxFee) throw new RejectedError("TTL extension too expensive");
+    const prepared = rpc.assembleTransaction(tx, sim).build();
+    prepared.sign(signer);
+    return this.send(prepared);
+  }
+
+  /** Ledger keys of a contract's instance and its wasm code. */
+  async contractKeys(contractId: string): Promise<xdr.LedgerKey[]> {
+    const wasm = await this.server.getContractWasmByContractId(contractId);
+    const hash = createHash("sha256").update(wasm).digest();
+    return [
+      new Contract(contractId).getFootprint(),
+      xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash })),
+    ];
+  }
+
+  async send(tx: Transaction): Promise<SendResult> {
+    const hash = Buffer.from(tx.hash()).toString("hex");
+    let sent: rpc.Api.SendTransactionResponse | null = null;
+    try {
+      sent = await this.server.sendTransaction(tx);
+    } catch (e) {
+      // The request may or may not have reached the network. Look for the
+      // transaction before deciding.
+      const found = await this.waitFor(hash, 15);
+      if (found) return found;
+      throw rpcError(e);
+    }
+    if (sent.status === "TRY_AGAIN_LATER") throw new RetryableError("Network is busy, try again");
+    if (sent.status === "ERROR") {
+      const code = sent.errorResult?.result.type ?? "";
+      // A stale sequence number means another transaction from the same
+      // account got in first; rebuilding with a fresh one is safe. A low fee
+      // is retried with a higher one.
+      if (code === "txBadSeq" || code === "txInsufficientFee") throw new RetryableError(`Retrying (${code})`);
+      if (code === "txNoAccount" || code === "txInsufficientBalance") throw new PayerError(code);
+      throw new Error(`Submit failed: ${code || sent.status}`);
+    }
+    return (await this.waitFor(hash, 90)) ?? { hash, ledger: 0, pending: true };
+  }
+
+  /** Polls for a transaction; null if it is not known after `seconds`. */
+  private async waitFor(hash: string, seconds: number): Promise<SendResult | null> {
+    for (let i = 0; i < seconds; i++) {
+      let res: rpc.Api.GetTransactionResponse | null = null;
+      try {
+        res = await this.server.getTransaction(hash);
+      } catch {
+        // RPC hiccup; keep polling.
+      }
+      if (res?.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+        return {
+          hash,
+          ledger: res.ledger,
+          returnValue: res.returnValue ? scValToNative(res.returnValue) : undefined,
+        };
+      }
+      if (res?.status === rpc.Api.GetTransactionStatus.FAILED) {
+        throw new RejectedError(`Transaction ${hash} failed on-chain`);
+      }
+      await sleep(1000);
+    }
+    return null;
+  }
+}
+
+/** The fee account itself is missing or empty; another payer can take over. */
+export class PayerError extends Error {}
+
+function rpcError(e: unknown): Error {
+  const message = e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e);
+  if (/processing limit|429|50[234]|timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up|network error/i.test(message)) {
+    return new RetryableError("Stellar network is busy, try again in a moment");
+  }
+  return e instanceof Error ? e : new Error(message);
+}
+
+// Stellar Asset Contract errors a wallet user can act on.
+const TOKEN_ERRORS: Record<string, string> = {
+  "10": "Insufficient balance",
+  "13": "The recipient has no trustline for this asset",
+};
+
+export function simulationMessage(error: string): string {
+  // Simulation errors carry a long diagnostic dump; the first line is the useful part.
+  const first = error.split("\n")[0];
+  if (/Error\(Auth, InvalidAction\)/.test(error)) {
+    return "The vault rejected the signature: it was not made with this vault's current key";
+  }
+  const contractError = /Error\(Contract, #(\d+)\)/.exec(error);
+  if (!contractError) return first;
+  return TOKEN_ERRORS[contractError[1]] ?? `${first} (contract error ${contractError[1]})`;
+}

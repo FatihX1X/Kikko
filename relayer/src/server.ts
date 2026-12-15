@@ -1,0 +1,26 @@
+import { fileURLToPath } from "node:url";
+import { createApp } from "./app.js";
+import { loadDeployment, loadRelayerKey } from "./config.js";
+import { Relayer } from "./relayer.js";
+
+const port = Number(process.env.PORT ?? 8787);
+const relayer = new Relayer(loadDeployment(), loadRelayerKey(), {
+  payers: Number(process.env.RELAYER_PAYERS ?? 4),
+  activityFile:
+    process.env.ACTIVITY_FILE ?? fileURLToPath(new URL("../data/activity.json", import.meta.url)),
+});
+
+// Log and keep serving: a background job failing must not take the API down.
+process.on("unhandledRejection", (e) => console.error("[relayer] unhandled rejection:", e));
+
+await relayer.start();
+const server = createApp(relayer).listen(port, () => {
+  console.log(`Kikko relayer listening on http://localhost:${port}`);
+});
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    relayer.stop();
+    server.close(() => process.exit(0));
+  });
+}

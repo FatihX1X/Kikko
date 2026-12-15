@@ -1,0 +1,11 @@
+node_modules/
+dist/
+target/
+.env
+.env.*
+!.env.example
+*.log
+.vercel
+.DS_Store
+contracts/**/test_snapshots/
+relayer/data/

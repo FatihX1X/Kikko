@@ -1,0 +1,113 @@
+import {
+  Account,
+  BASE_FEE,
+  Contract,
+  TransactionBuilder,
+  nativeToScVal,
+  rpc,
+  scValToNative,
+  type xdr,
+} from "@stellar/stellar-sdk";
+import { keyHash, toHex } from "@kikko/sdk";
+import { sleep } from "./format";
+import type { AccountResponse, RelayerInfo, TokenSymbol } from "@kikko/sdk";
+
+/**
+ * Reads a token balance straight from the Stellar RPC by simulating the token
+ * contract's `balance`. No relayer needed. Any existing G address works as the
+ * simulation source; the relayer's own address is always known from `info`.
+ * Returns stroops.
+ */
+export async function readTokenBalance(
+  info: RelayerInfo,
+  tokenContract: string,
+  holder: string,
+): Promise<bigint> {
+  const server = new rpc.Server(info.rpcUrl);
+  const tx = new TransactionBuilder(new Account(info.relayer, "0"), {
+    fee: BASE_FEE,
+    networkPassphrase: info.networkPassphrase,
+  })
+    .addOperation(new Contract(tokenContract).call("balance", nativeToScVal(holder, { type: "address" })))
+    .setTimeout(30)
+    .build();
+  const sim = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(sim)) throw new Error(`Could not read the balance: ${sim.error}`);
+  const retval = sim.result?.retval;
+  if (!retval) throw new Error("Could not read the balance");
+  return BigInt(scValToNative(retval) as bigint | number | string);
+}
+
+/** Same shape as the relayer's /account reply, but read directly from the network. */
+export async function readBalancesDirect(info: RelayerInfo, address: string): Promise<AccountResponse> {
+  const symbols: TokenSymbol[] = ["XLM", "USDC"];
+  const [xlm, usdc] = await Promise.all(symbols.map((s) => readTokenBalance(info, info.tokens[s], address)));
+  // Whether the address is really a Kikko vault cannot be checked without the relayer.
+  return { address, isKikko: true, balances: { XLM: xlm.toString(), USDC: usdc.toString() } };
+}
+
+/** The chain settings a read-only simulation needs. `relayer` is only used as the simulation's source account. */
+export type ChainTarget = Pick<RelayerInfo, "rpcUrl" | "networkPassphrase" | "relayer">;
+
+/** Simulates a read-only contract call and returns the decoded value. */
+export async function readContract(
+  info: ChainTarget,
+  contract: string,
+  fn: string,
+  ...args: xdr.ScVal[]
+): Promise<unknown> {
+  const server = new rpc.Server(info.rpcUrl);
+  const tx = new TransactionBuilder(new Account(info.relayer, "0"), {
+    fee: BASE_FEE,
+    networkPassphrase: info.networkPassphrase,
+  })
+    .addOperation(new Contract(contract).call(fn, ...args))
+    .setTimeout(30)
+    .build();
+  const sim = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(sim)) throw new Error(`Could not read ${fn}: ${sim.error}`);
+  const retval = sim.result?.retval;
+  if (!retval) throw new Error(`Could not read ${fn}`);
+  return scValToNative(retval);
+}
+
+/**
+ * Checks straight on the network (not through the relayer) that `address` is a
+ * Kikko vault from our factory and that its owner key is `publicKey`.
+ * Throws a readable error when it is not.
+ */
+export async function verifyVaultOnChain(
+  info: RelayerInfo,
+  address: string,
+  publicKey: Uint8Array,
+): Promise<void> {
+  // A vault deployed a moment ago can take a ledger to show up: retry failed reads a few times.
+  const read = async (contract: string, fn: string, ...args: xdr.ScVal[]) => {
+    let last: unknown;
+    for (let i = 0; i < 4; i++) {
+      try {
+        return await readContract(info, contract, fn, ...args);
+      } catch (e) {
+        last = e;
+        await sleep(1500);
+      }
+    }
+    throw last instanceof Error ? last : new Error("Could not check the vault on Stellar");
+  };
+  const isAccount = await read(info.factory, "is_account", nativeToScVal(address, { type: "address" }));
+  if (isAccount !== true) throw new Error("This address is not a Kikko vault. Nothing was saved.");
+  const onChain = await read(address, "public_key");
+  if (!(onChain instanceof Uint8Array) || onChain.length !== publicKey.length) {
+    throw new Error("The vault returned an unexpected key. Nothing was saved.");
+  }
+  if (toHex(keyHash(onChain)) !== toHex(keyHash(publicKey))) {
+    throw new Error("This vault is not controlled by your recovery phrase. Nothing was saved.");
+  }
+}
+
+/** Hex sha256 of the vault's current owner key, read directly from the network. */
+export async function readOnChainKeyHash(info: RelayerInfo, address: string): Promise<string> {
+  const onChain = await readContract(info, address, "public_key");
+  if (!(onChain instanceof Uint8Array)) throw new Error("Could not read the vault key");
+  return toHex(keyHash(onChain));
+}
