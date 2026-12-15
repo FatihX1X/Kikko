@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { CoinLogo } from "../components/CoinLogo";
 import { fromStroops, toStroops, type TokenSymbol } from "@kikko/sdk";
 import { useApp } from "../state";
 import {
@@ -115,6 +116,7 @@ export function Deposit() {
                           setAmount("");
                         }}
                       >
+                        <CoinLogo symbol={t} size={20} decorative />
                         {t}
                       </button>
                     ))}

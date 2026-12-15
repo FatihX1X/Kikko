@@ -65,7 +65,7 @@ export function LogoMark({ size = 30 }: { size?: number }) {
         </clipPath>
       </defs>
       <ellipse cx="32" cy="32" rx="25" ry="27.5" fill="#14492f" />
-      <g clipPath="url(#kikko-shell)" stroke="#06080c" fill="none" strokeLinejoin="round">
+      <g clipPath="url(#kikko-shell)" style={{ stroke: "var(--paper)" }} fill="none" strokeLinejoin="round">
         <ellipse cx="32" cy="32" rx="18.5" ry="20.5" fill="#1a6340" strokeWidth="2.4" />
         <path
           d="M36.66 12.68L38.73 4.47M44.73 17.86L50.38 11.85M49.39 26.82L57.11 24.62M49.39 37.18L57.11 39.38M44.73 46.14L50.38 52.15M36.66 51.32L38.73 59.53M27.34 51.32L25.27 59.53M19.27 46.14L13.62 52.15M14.61 37.18L6.89 39.38M14.61 26.82L6.89 24.62M19.27 17.86L13.62 11.85M27.34 12.68L25.27 4.47"

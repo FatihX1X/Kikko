@@ -578,7 +578,7 @@ export function HowItWorks() {
             <Icon name="spark" size={14} /> How it works
           </span>
           <h1>
-            Post-quantum money, <em>explained</em>.
+            Post-quantum money, explained.
           </h1>
           <p className="lead">
             {mode === "simple"

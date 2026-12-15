@@ -37,7 +37,7 @@ export function Welcome() {
           <Icon name="shield" size={14} /> ML-DSA-65 · FIPS 204
         </span>
         <h1>
-          A vault that a quantum computer <em>cannot</em> open.
+          A vault that a quantum computer cannot open.
         </h1>
         <p className="lead">
           Kikko is a Stellar account with no Ed25519 key behind it. Your funds can only move with a

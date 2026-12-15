@@ -14,7 +14,7 @@ export function Receive() {
       margin: 2,
       width: 280,
       errorCorrectionLevel: "M",
-      color: { dark: "#06080c", light: "#e8eef5" },
+      color: { dark: "#1f2622", light: "#ffffff" },
     })
       .then((url) => !cancelled && setQr(url))
       .catch(() => !cancelled && setQr(null));

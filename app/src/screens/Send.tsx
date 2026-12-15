@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CoinLogo } from "../components/CoinLogo";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
   describeAuthEntries,
@@ -263,6 +264,7 @@ export function Send() {
                       className={token === t ? "on" : ""}
                       onClick={() => setToken(t)}
                     >
+                      <CoinLogo symbol={t} size={20} decorative />
                       {t}
                     </button>
                   ))}

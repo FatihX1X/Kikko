@@ -1,4 +1,5 @@
 import type { ClassicWallet } from "../lib/useClassicWallet";
+import { CoinLogo } from "./CoinLogo";
 import { displayAmount } from "../lib/format";
 import { Alert, AddressChip, Button, Icon, Spinner } from "./ui";
 
@@ -45,7 +46,7 @@ export function ClassicPanel({ w }: { w: ClassicWallet }) {
       {w.account && w.amounts && (
         <div className="tokens">
           <div className="token-row">
-            <span className="token-badge token-xlm">✦</span>
+            <CoinLogo symbol="XLM" />
             <div className="token-name">
               <strong>XLM</strong>
               <span>Can move · {displayAmount(w.amounts.xlm)}</span>
@@ -53,7 +54,7 @@ export function ClassicPanel({ w }: { w: ClassicWallet }) {
             <div className="token-amount">{displayAmount(w.account.xlm)}</div>
           </div>
           <div className="token-row">
-            <span className="token-badge token-usdc">$</span>
+            <CoinLogo symbol="USDC" />
             <div className="token-name">
               <strong>USDC</strong>
               <span>

@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { CoinLogo } from "../components/CoinLogo";
 import { useApp } from "../state";
 import {
   Alert,
@@ -271,7 +272,7 @@ function Done({
       </p>
       <div className="tokens full">
         <div className="token-row">
-          <span className="token-badge token-xlm">✦</span>
+          <CoinLogo symbol="XLM" />
           <div className="token-name">
             <strong>XLM</strong>
             <span>Vault balance</span>
@@ -279,7 +280,7 @@ function Done({
           <div className="token-amount">{data ? displayAmount(data.balances.XLM) : loading ? "…" : "–"}</div>
         </div>
         <div className="token-row">
-          <span className="token-badge token-usdc">$</span>
+          <CoinLogo symbol="USDC" />
           <div className="token-name">
             <strong>USDC</strong>
             <span>Vault balance</span>

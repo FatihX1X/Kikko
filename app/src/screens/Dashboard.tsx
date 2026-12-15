@@ -1,4 +1,5 @@
 import { keyFingerprint, keyHash, toHex, type ActivityItem, type RelayerInfo } from "@kikko/sdk";
+import { CoinLogo } from "../components/CoinLogo";
 import { useMemo } from "react";
 import { useApp, type Screen } from "../state";
 import {
@@ -111,7 +112,7 @@ function ActivityList({ items, info }: { items: ActivityItem[]; info: RelayerInf
 function TokenRow({ symbol, name, amount, loading }: { symbol: string; name: string; amount?: string; loading: boolean }) {
   return (
     <div className="token-row">
-      <span className={`token-badge token-${symbol.toLowerCase()}`}>{symbol === "XLM" ? "✦" : "$"}</span>
+      <CoinLogo symbol={symbol} />
       <div className="token-name">
         <strong>{symbol}</strong>
         <span>{name}</span>

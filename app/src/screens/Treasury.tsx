@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CoinLogo } from "../components/CoinLogo";
 import {
   keyFingerprint,
   keyHash,
@@ -366,7 +367,7 @@ function TreasuryView({ address, onBack }: { address: string; onBack: () => void
               <div className="tokens">
                 {(["XLM", "USDC"] as TokenSymbol[]).map((t) => (
                   <div key={t} className="token-row">
-                    <span className={`token-badge token-${t.toLowerCase()}`}>{t === "XLM" ? "✦" : "$"}</span>
+                    <CoinLogo symbol={t} />
                     <div className="token-name">
                       <strong>{t}</strong>
                     </div>
@@ -574,6 +575,7 @@ function ProposalForm({
               <div className="segmented" role="radiogroup" aria-label="Token">
                 {(["XLM", "USDC"] as TokenSymbol[]).map((t) => (
                   <button key={t} type="button" role="radio" aria-checked={token === t} className={token === t ? "on" : ""} onClick={() => setToken(t)}>
+                    <CoinLogo symbol={t} size={20} decorative />
                     {t}
                   </button>
                 ))}
