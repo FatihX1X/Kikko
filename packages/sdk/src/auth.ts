@@ -8,7 +8,17 @@ import {
 } from "@stellar/stellar-sdk";
 import type { PrepareResponse } from "./api.js";
 import type { PqKeypair } from "./keys.js";
-import { AGENT_CONTEXT, keyHash, signPayload } from "./keys.js";
+import {
+  AGENT_CONTEXT,
+  fromBase64,
+  fromHex,
+  keyHash,
+  signPayload,
+  toBase64,
+  toHex,
+  TREASURY_CONTEXT,
+  verifyPayload,
+} from "./keys.js";
 
 // How long a signature stays valid: about five minutes of ledgers.
 export const SIGNATURE_TTL_LEDGERS = 60;
@@ -146,6 +156,95 @@ export async function prepareAgentSignatures(
         throw new Error("Relayer asked for a signature from an unexpected address");
       }
       return (await signAuthEntryAsAgent(entry, agent, validUntil, networkPassphrase)).toXdr("base64");
+    }),
+  );
+}
+
+// ---------------------------------------------------------------- treasury
+
+/** One signer's approval of every entry of a treasury proposal. */
+export interface TreasuryApproval {
+  /** Hex sha256 of the signer's public key. */
+  signer: string;
+  /** Base64 ML-DSA signatures, one per entry, in entry order. */
+  signatures: string[];
+}
+
+/** The payloads treasury signers approve, one per entry. */
+export function treasuryPayloads(
+  authEntriesB64: string[],
+  validUntilLedger: number,
+  networkPassphrase: string,
+): Uint8Array[] {
+  return authEntriesB64.map((b64) =>
+    authPayload(decodeAuthEntry(b64), validUntilLedger, networkPassphrase),
+  );
+}
+
+export function signTreasuryApproval(
+  authEntriesB64: string[],
+  validUntilLedger: number,
+  networkPassphrase: string,
+  keypair: PqKeypair,
+): TreasuryApproval {
+  return {
+    signer: toHex(keyHash(keypair.publicKey)),
+    signatures: treasuryPayloads(authEntriesB64, validUntilLedger, networkPassphrase).map((p) =>
+      toBase64(signPayload(p, keypair.secretKey, TREASURY_CONTEXT)),
+    ),
+  };
+}
+
+/** Checks an approval against the signer's public key before it is counted. */
+export function verifyTreasuryApproval(
+  authEntriesB64: string[],
+  validUntilLedger: number,
+  networkPassphrase: string,
+  publicKey: Uint8Array,
+  approval: TreasuryApproval,
+): boolean {
+  if (toHex(keyHash(publicKey)) !== approval.signer) return false;
+  if (approval.signatures.length !== authEntriesB64.length) return false;
+  const payloads = treasuryPayloads(authEntriesB64, validUntilLedger, networkPassphrase);
+  return payloads.every((p, i) => {
+    try {
+      return verifyPayload(fromBase64(approval.signatures[i]), p, publicKey, TREASURY_CONTEXT);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * The treasury's `Vec<Approval { signer, signature }>` value, sorted by
+ * signer id as the contract requires.
+ */
+export function treasurySignatureScVal(approvals: { signer: string; signature: string }[]): xdr.ScVal {
+  const sorted = [...approvals].sort((x, y) => (x.signer < y.signer ? -1 : x.signer > y.signer ? 1 : 0));
+  return xdr.ScVal.scvVec(
+    sorted.map((a) =>
+      scStruct({
+        signature: xdr.ScVal.scvBytes(fromBase64(a.signature)),
+        signer: xdr.ScVal.scvBytes(fromHex(a.signer.toLowerCase())),
+      }),
+    ),
+  );
+}
+
+/** Puts collected approvals on each entry; returns base64 signed entries. */
+export async function applyTreasuryApprovals(
+  authEntriesB64: string[],
+  validUntilLedger: number,
+  networkPassphrase: string,
+  approvals: TreasuryApproval[],
+): Promise<string[]> {
+  return Promise.all(
+    authEntriesB64.map(async (b64, i) => {
+      const signature = treasurySignatureScVal(
+        approvals.map((a) => ({ signer: a.signer, signature: a.signatures[i] })),
+      );
+      const signed = await authorizeWith(decodeAuthEntry(b64), validUntilLedger, networkPassphrase, () => signature);
+      return signed.toXdr("base64");
     }),
   );
 }

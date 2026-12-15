@@ -11,6 +11,7 @@ const relayer = new Relayer(deployment, loadRelayerKey(), {
   payers: Number(process.env.RELAYER_PAYERS ?? 4),
   // Only /tmp is writable in a function.
   activityFile: process.env.ACTIVITY_FILE ?? "/tmp/activity.json",
+  proposalFile: process.env.PROPOSAL_FILE ?? "/tmp/proposals.json",
 });
 
 // Log and keep serving: a background job failing must not take the API down.

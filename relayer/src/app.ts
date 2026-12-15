@@ -56,6 +56,7 @@ export function createApp(relayer: Relayer) {
   // Writes spend sponsor fees: tight per client plus a global ceiling.
   const deployLimit = limit(new Limiter(5, MINUTE), new Limiter(300, HOUR));
   const submitLimit = limit(new Limiter(20, MINUTE), new Limiter(2_000, HOUR));
+  const proposeLimit = limit(new Limiter(10, MINUTE), new Limiter(1_000, HOUR));
   // Reads only cost RPC capacity.
   const readLimit = limit(new Limiter(120, MINUTE));
   app.use(express.json({ limit: "64kb" }));
@@ -96,6 +97,27 @@ export function createApp(relayer: Relayer) {
   );
   app.post("/api/deploy", deployLimit, handle((req) => relayer.deploy(req.body?.publicKey)));
   app.get("/api/agents/:vault", readLimit, handle((req) => relayer.agents(String(req.params.vault))));
+  app.post(
+    "/api/treasury/deploy",
+    deployLimit,
+    handle((req) => relayer.deployTreasury(req.body?.signers, req.body?.threshold, req.body?.salt)),
+  );
+  app.get("/api/treasury/:address", readLimit, handle((req) => relayer.treasury(String(req.params.address))));
+  app.get("/api/treasuries/:keyHash", readLimit, handle((req) => relayer.treasuriesOf(String(req.params.keyHash))));
+  app.get(
+    "/api/proposals",
+    readLimit,
+    handle((req) => ({ proposals: relayer.proposalList(String(req.query.treasury ?? "")) })),
+  );
+  app.get("/api/proposals/:id", readLimit, handle((req) => relayer.proposal(String(req.params.id))));
+  app.post("/api/proposals", proposeLimit, handle((req) => relayer.propose(req.body?.action)));
+  app.post(
+    "/api/proposals/:id/approve",
+    submitLimit,
+    handle((req) => relayer.approve(String(req.params.id), req.body)),
+  );
+  app.post("/api/proposals/:id/execute", submitLimit, handle((req) => relayer.executeProposal(String(req.params.id))));
+  app.get("/api/records/:document", readLimit, handle((req) => relayer.documentRecords(String(req.params.document))));
   app.post("/api/prepare", readLimit, handle((req) => relayer.prepare(req.body?.action)));
   app.post(
     "/api/submit",

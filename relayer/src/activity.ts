@@ -6,6 +6,7 @@ import { Chain, sleep } from "./stellar.js";
 
 const MAX_ITEMS_PER_ADDRESS = 100;
 const MAX_ADDRESSES = 20_000;
+const MAX_TREASURIES_PER_KEY = 50;
 const POLL_MS = 6_000;
 const PAGE = 500;
 
@@ -20,8 +21,10 @@ interface Persisted {
   cursor: string | null;
   /** Where the token transfer follower is; it starts at the ledger it first ran. */
   transferCursor?: string | null;
-  /** Kikko vaults whose incoming and outgoing transfers are recorded. */
+  /** Kikko vaults and treasuries whose incoming and outgoing transfers are recorded. */
   vaults?: string[];
+  /** Hex key hash -> treasuries that key is a signer of. */
+  members?: Record<string, string[]>;
   byAddress: Record<string, ActivityItem[]>;
 }
 
@@ -105,6 +108,22 @@ export class ActivityStore {
       }
     }
     if (oldest) delete this.data.byAddress[oldest];
+  }
+
+  /** Records that `keyHash` joined or left `treasury`. */
+  setMember(treasury: string, keyHash: string, added: boolean) {
+    const members = (this.data.members ??= {});
+    const list = members[keyHash] ?? [];
+    const next = list.filter((t) => t !== treasury);
+    if (added) next.unshift(treasury);
+    if (next.length > MAX_TREASURIES_PER_KEY) next.length = MAX_TREASURIES_PER_KEY;
+    if (next.length) members[keyHash] = next;
+    else delete members[keyHash];
+    this.scheduleSave();
+  }
+
+  treasuriesOf(keyHash: string): string[] {
+    return [...(this.data.members?.[keyHash] ?? [])];
   }
 
   list(address: string, limit: number): ActivityItem[] {
@@ -274,6 +293,32 @@ export class FactoryFollower {
         amount: null,
         counterparty: null,
       });
+    } else if (name === "treasury_created") {
+      const treasury = String(scValToNative(e.topic[1]));
+      const data = scValToNative(e.value) as { signers: Uint8Array[] };
+      this.store.addVault(treasury);
+      for (const signer of data.signers ?? []) this.store.setMember(treasury, hex(signer), true);
+      this.store.add(treasury, {
+        ...base,
+        id: activityId(e.txHash, "created", null),
+        kind: "created",
+        token: null,
+        amount: null,
+        counterparty: null,
+      });
+    } else if (name === "treasury_member") {
+      const treasury = String(scValToNative(e.topic[1]));
+      const signer = hex(scValToNative(e.topic[2]) as Uint8Array);
+      const data = scValToNative(e.value) as { added: boolean };
+      this.store.setMember(treasury, signer, data.added === true);
+      this.store.add(treasury, {
+        ...base,
+        id: activityId(e.txHash, "treasury", signer),
+        kind: "treasury",
+        token: null,
+        amount: null,
+        counterparty: null,
+      });
     } else if (name === "migrated") {
       const from = String(scValToNative(e.topic[1]));
       const to = String(scValToNative(e.topic[2]));
@@ -303,4 +348,8 @@ export class FactoryFollower {
       });
     }
   }
+}
+
+function hex(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString("hex");
 }

@@ -1,0 +1,613 @@
+import { useState, type ReactNode } from "react";
+import { useApp } from "../state";
+import { BackLink, Button, Icon, Page, type IconName } from "../components/ui";
+
+type Mode = "simple" | "detailed";
+
+/* ------------------------------------------------------------------ */
+/* Small building blocks                                               */
+/* ------------------------------------------------------------------ */
+
+function Step({ n, icon, title, children }: { n: number; icon: IconName; title: string; children: ReactNode }) {
+  return (
+    <li className="hiw-step">
+      <span className="hiw-step-n">{n}</span>
+      <span className="hiw-step-icon">
+        <Icon name={icon} size={20} />
+      </span>
+      <strong>{title}</strong>
+      <p>{children}</p>
+    </li>
+  );
+}
+
+function Feature({ icon, title, children }: { icon: IconName; title: string; children: ReactNode }) {
+  return (
+    <div className="hiw-feature">
+      <span className="hiw-feature-icon">
+        <Icon name={icon} size={18} />
+      </span>
+      <div>
+        <strong>{title}</strong>
+        <p>{children}</p>
+      </div>
+    </div>
+  );
+}
+
+function Qa({ q, children }: { q: string; children: ReactNode }) {
+  return (
+    <details className="hiw-qa">
+      <summary>{q}</summary>
+      <div>{children}</div>
+    </details>
+  );
+}
+
+function Section({ id, n, title, children }: { id: string; n: string; title: string; children: ReactNode }) {
+  return (
+    <section className="panel hiw-section" id={id} aria-labelledby={`${id}-title`}>
+      <div className="hiw-section-head">
+        <span className="hiw-section-n">{n}</span>
+        <h3 id={`${id}-title`}>{title}</h3>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Flow({ items }: { items: { label: string; sub?: string }[] }) {
+  return (
+    <ol className="hiw-flow">
+      {items.map((it, i) => (
+        <li key={i}>
+          <span className="hiw-flow-box">
+            <span>{it.label}</span>
+            {it.sub && <small>{it.sub}</small>}
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* The simple version                                                  */
+/* ------------------------------------------------------------------ */
+
+function Simple({ onDetailed }: { onDetailed: () => void }) {
+  return (
+    <div className="stack hiw-body">
+      <ol className="hiw-steps">
+        <Step n={1} icon="key" title="You get 24 words">
+          Kikko writes a recovery phrase for you. From those words your browser makes a secret key. The key
+          never leaves your device.
+        </Step>
+        <Step n={2} icon="shield" title="You get a vault">
+          A vault is your account on Stellar. It is a small program that only obeys your key, and no other
+          key exists for it.
+        </Step>
+        <Step n={3} icon="deposit" title="You put money in">
+          Send XLM or USDC from any Stellar wallet, or move a whole existing account into your vault in one
+          step.
+        </Step>
+        <Step n={4} icon="send" title="You approve, we pay the fee">
+          When you send, your browser signs the payment. Our service pays the network fee and passes it on.
+          It cannot change or fake it.
+        </Step>
+      </ol>
+
+      <div className="panel stack">
+        <h3>Why does this matter?</h3>
+        <p className="muted">
+          Almost every wallet today, on Stellar and elsewhere, is protected by a kind of math that a large
+          quantum computer could break. Your public address is visible to everyone, and from it such a
+          computer could work out the secret key and empty the account.
+        </p>
+        <p className="muted">
+          Kikko uses <b>ML-DSA</b>, a newer signature method chosen by the US standards body NIST (FIPS 204)
+          exactly because quantum computers are not expected to break it. Since a Kikko vault has no old-style
+          key at all, there is nothing for an attacker to work out.
+        </p>
+        <div className="hiw-compare">
+          <div className="hiw-compare-col hiw-compare-old">
+            <span className="hiw-compare-tag">Normal Stellar account</span>
+            <strong>Ed25519 key</strong>
+            <span>Safe today, breakable by a big quantum computer.</span>
+          </div>
+          <div className="hiw-compare-col hiw-compare-new">
+            <span className="hiw-compare-tag">Kikko vault</span>
+            <strong>ML-DSA-65 key only</strong>
+            <span>Built to stay safe even after quantum computers arrive.</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="hiw-two">
+        <div className="panel stack">
+          <h3 className="hiw-h-icon">
+            <Icon name="key" size={18} /> What stays with you
+          </h3>
+          <ul className="checks">
+            <li>
+              <Icon name="check" size={16} /> Your 24 words and your password
+            </li>
+            <li>
+              <Icon name="check" size={16} /> Your secret key, which signs every action
+            </li>
+            <li>
+              <Icon name="check" size={16} /> The final say on every payment
+            </li>
+          </ul>
+        </div>
+        <div className="panel stack">
+          <h3 className="hiw-h-icon">
+            <Icon name="spark" size={18} /> What the Kikko service does
+          </h3>
+          <ul className="checks">
+            <li>
+              <Icon name="check" size={16} /> Pays the network fees for you
+            </li>
+            <li>
+              <Icon name="check" size={16} /> Sends your signed actions to Stellar
+            </li>
+            <li>
+              <Icon name="x" size={16} /> It can never move your money by itself
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <div className="panel stack">
+        <h3>What else can a vault do?</h3>
+        <div className="hiw-features">
+          <Feature icon="move" title="Move an old account">
+            Bring the funds of a normal Stellar wallet into a vault with one approval.
+          </Feature>
+          <Feature icon="spark" title="Agent keys">
+            Give a program or a helper a separate key with a spending limit, an end date and, if you want, a
+            list of who it may pay.
+          </Feature>
+          <Feature icon="users" title="Shared treasury">
+            A team account where, for example, any 2 of 3 people must approve before money moves.
+          </Feature>
+          <Feature icon="doc" title="Signed records">
+            Sign a file from your vault. Only its fingerprint goes on chain; the file stays with you.
+          </Feature>
+          <Feature icon="check" title="Verify a file">
+            Anyone can check who signed a file and when. No wallet needed.
+          </Feature>
+          <Feature icon="refresh" title="Change your key">
+            Replace your key with a new one and keep the same vault address.
+          </Feature>
+        </div>
+      </div>
+
+      <div className="panel stack">
+        <h3>Common questions</h3>
+        <div className="hiw-qas">
+          <Qa q="What if I lose my phone or computer?">
+            Open Kikko anywhere and choose <b>Restore from recovery phrase</b>. Your 24 words make the same key
+            again, and Kikko finds your vault from it.
+          </Qa>
+          <Qa q="What if I forget my password?">
+            The password only locks the copy of your key on this device. Use your 24 words to restore, then
+            pick a new password.
+          </Qa>
+          <Qa q="What if someone gets my 24 words?">
+            They could control your vault. Never type them into any website you do not trust and never share
+            them. If you think they leaked, change your key from Settings right away.
+          </Qa>
+          <Qa q="Why don't I need XLM for fees?">
+            The Kikko service pays them. It can do this safely because it only adds the fee; your signature
+            covers what is being paid, to whom and how much.
+          </Qa>
+          <Qa q="What happens if the Kikko service stops?">
+            Your vault is a program on Stellar, not a record in our database, so your funds stay where they
+            are. The service is a helper that pays fees, not the owner of your vault.
+          </Qa>
+          <Qa q="Is this real money?">
+            Not yet. Kikko runs on the Stellar test network, where coins have no value. Do not send real funds.
+          </Qa>
+        </div>
+      </div>
+
+      <div className="hiw-cta">
+        <span className="muted">Want the full technical picture?</span>
+        <Button variant="ghost" onClick={onDetailed}>
+          Read the detailed version
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* The detailed version                                                */
+/* ------------------------------------------------------------------ */
+
+const TOC = [
+  ["arch", "Architecture"],
+  ["keys", "Keys"],
+  ["vault", "The vault contract"],
+  ["send", "Signing a transaction"],
+  ["relayer", "The relayer and trust"],
+  ["contexts", "Domain separation"],
+  ["agents", "Agent keys"],
+  ["treasury", "N-of-M treasury"],
+  ["records", "Signed records"],
+  ["migrate", "Migration and rotation"],
+  ["sizes", "Sizes and costs"],
+] as const;
+
+function Detailed() {
+  const jump = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  return (
+    <div className="stack hiw-body">
+      <nav className="hiw-toc" aria-label="Sections">
+        {TOC.map(([id, label], i) => (
+          <button key={id} type="button" className="chip-btn" onClick={() => jump(id)}>
+            {i + 1}. {label}
+          </button>
+        ))}
+      </nav>
+
+      <Section id="arch" n="01" title="Architecture">
+        <p className="muted">
+          Kikko has three parts. Keys and signing live only in the browser. A small relayer builds and pays for
+          transactions. Four Soroban contracts on Stellar hold the rules and the money.
+        </p>
+        <div className="hiw-arch">
+          <div className="hiw-node">
+            <span className="hiw-node-icon">
+              <Icon name="key" size={18} />
+            </span>
+            <strong>Browser app</strong>
+            <ul>
+              <li>Recovery phrase → ML-DSA-65 key</li>
+              <li>Encrypted keystore</li>
+              <li>Signs auth payloads</li>
+              <li>Reads chain for verification</li>
+            </ul>
+          </div>
+          <div className="hiw-link" aria-hidden="true">
+            <span>action + ML-DSA signature</span>
+            <Icon name="move" size={18} />
+            <span>auth payload to sign</span>
+          </div>
+          <div className="hiw-node">
+            <span className="hiw-node-icon">
+              <Icon name="spark" size={18} />
+            </span>
+            <strong>Relayer</strong>
+            <ul>
+              <li>Allowlist of Kikko actions</li>
+              <li>Simulates, sets resources</li>
+              <li>Pool of fee-paying accounts</li>
+              <li>Collects treasury approvals</li>
+            </ul>
+          </div>
+          <div className="hiw-link" aria-hidden="true">
+            <span>transaction, fee paid</span>
+            <Icon name="move" size={18} />
+            <span>result, events</span>
+          </div>
+          <div className="hiw-node hiw-node-chain">
+            <span className="hiw-node-icon">
+              <Icon name="shield" size={18} />
+            </span>
+            <strong>Stellar (Soroban)</strong>
+            <ul>
+              <li>
+                <code>pq-factory</code> deploy, index, migrate
+              </li>
+              <li>
+                <code>pq-account</code> vault, agents
+              </li>
+              <li>
+                <code>pq-treasury</code> N-of-M
+              </li>
+              <li>
+                <code>pq-records</code> document hashes
+              </li>
+            </ul>
+          </div>
+        </div>
+      </Section>
+
+      <Section id="keys" n="02" title="Keys: from 24 words to ML-DSA-65">
+        <Flow
+          items={[
+            { label: "24-word phrase", sub: "BIP-39, 256-bit entropy" },
+            { label: "BIP-39 seed", sub: "64 bytes" },
+            { label: "HKDF-SHA256", sub: 'info "kikko:ml-dsa-65:v1"' },
+            { label: "32-byte seed", sub: "deterministic" },
+            { label: "ML-DSA-65 keypair", sub: "FIPS 204" },
+          ]}
+        />
+        <ul className="hiw-list">
+          <li>
+            The same phrase always gives the same key. That is what makes restore work: the app derives the
+            key, hashes the public key and asks the factory which vault it owns.
+          </li>
+          <li>
+            On this device the phrase is stored encrypted: <b>PBKDF2-SHA256 with 600,000 iterations</b> turns
+            your password into an <b>AES-256-GCM</b> key, all with the browser's WebCrypto.
+          </li>
+          <li>
+            The secret key exists only in memory while the vault is unlocked. Locking the vault, or closing the
+            tab, drops it.
+          </li>
+          <li>
+            Signing runs in the browser with an open-source JavaScript ML-DSA library. No server ever sees the
+            phrase or the secret key.
+          </li>
+        </ul>
+      </Section>
+
+      <Section id="vault" n="03" title="The vault contract">
+        <p className="muted">
+          A vault is a Soroban <b>custom account contract</b>. Stellar calls its <code>__check_auth</code>{" "}
+          whenever someone needs the vault's permission, for example to move tokens out of it.
+        </p>
+        <pre className="tech hiw-code">{`fn __check_auth(env, payload: Hash<32>, signature, contexts) {
+    // owner: raw ML-DSA-65 signature (3309 bytes)
+    env.crypto().ml_dsa_65_verify(&owner_key, &payload, &sig, "kikko:auth:v1");
+    // agent: signature + policy checks for every context (see 07)
+}`}</pre>
+        <ul className="hiw-list">
+          <li>
+            Verification runs on chain through the ML-DSA host function added in protocol 30 (CAP-0087). There
+            is <b>no Ed25519 key</b> anywhere behind the account, so there is nothing classical to attack.
+          </li>
+          <li>
+            The factory deploys vaults at a <b>deterministic address</b> derived from the public key. Anyone
+            may call <code>deploy</code>; the address depends only on the key, and only the key holder can
+            ever move funds out.
+          </li>
+          <li>
+            The factory keeps an index <code>sha256(public key) → vault</code>, which is how a recovery phrase
+            finds its vault again.
+          </li>
+          <li>Vaults hold any Stellar asset contract; the app shows XLM and USDC.</li>
+        </ul>
+      </Section>
+
+      <Section id="send" n="04" title="Signing a transaction, step by step">
+        <ol className="steps-list hiw-numbered">
+          <li>
+            <span>1</span>The app sends the action (for example "transfer 10 USDC to G…") to the relayer.
+          </li>
+          <li>
+            <span>2</span>The relayer checks it against its allowlist, simulates it and returns the Soroban
+            authorization entry the vault must approve.
+          </li>
+          <li>
+            <span>3</span>The browser checks that the entry is exactly the call you asked for, sets a short expiry (about 60
+            ledgers, roughly 5 minutes) and builds the authorization preimage: network id, nonce, expiry and
+            the exact contract call.
+          </li>
+          <li>
+            <span>4</span>The SHA-256 of that preimage, a 32-byte payload, is signed with ML-DSA-65 under the
+            context <code>kikko:auth:v1</code>.
+          </li>
+          <li>
+            <span>5</span>The relayer places the signature in the transaction, uses one of its own accounts as
+            the source and pays the fee.
+          </li>
+          <li>
+            <span>6</span>Stellar calls the vault's <code>__check_auth</code>, which verifies the signature
+            on chain. Only then does the token transfer happen.
+          </li>
+        </ol>
+      </Section>
+
+      <Section id="relayer" n="05" title="The relayer and what you have to trust">
+        <div className="hiw-two">
+          <div className="hiw-trust hiw-trust-can">
+            <strong>
+              <Icon name="check" size={16} /> The relayer can
+            </strong>
+            <ul>
+              <li>Pay fees and submit your signed actions</li>
+              <li>Refuse or delay a request</li>
+              <li>See your public actions (as anyone can on chain)</li>
+            </ul>
+          </div>
+          <div className="hiw-trust hiw-trust-cannot">
+            <strong>
+              <Icon name="x" size={16} /> The relayer cannot
+            </strong>
+            <ul>
+              <li>Sign anything for your vault</li>
+              <li>Change the amount, the token or the recipient</li>
+              <li>Replay an old approval: nonce and expiry stop it</li>
+            </ul>
+          </div>
+        </div>
+        <p className="muted">
+          Your signature covers the whole contract call, so the relayer is a fee payer and a courier, not a
+          custodian. Its keys are only used for an allowlist of Kikko wallet actions, and it spreads load over
+          several funded payer accounts. It also keeps the shared contracts alive on chain and follows factory
+          events to show activity.
+        </p>
+      </Section>
+
+      <Section id="contexts" n="06" title="Domain separation">
+        <p className="muted">
+          ML-DSA (FIPS 204) lets a signature carry a context string. Kikko gives every role its own, so a
+          signature made for one purpose can never be reused for another.
+        </p>
+        <div className="hiw-table" role="table">
+          {[
+            ["kikko:auth:v1", "Vault owner approves a contract call"],
+            ["kikko:agent:v1", "Agent key approves a payment within its policy"],
+            ["kikko:treasury:v1", "One signer's approval of a treasury action"],
+            ["kikko:document:v1", "Detached signature for an offline document proof"],
+          ].map(([ctx, use]) => (
+            <div className="hiw-tr" role="row" key={ctx}>
+              <code role="cell">{ctx}</code>
+              <span role="cell">{use}</span>
+            </div>
+          ))}
+        </div>
+        <p className="muted small">
+          Example: the same person may be a vault owner and a treasury signer with one key. A vault signature
+          never counts as a treasury approval, and the other way around.
+        </p>
+      </Section>
+
+      <Section id="agents" n="07" title="Agent keys: limited spending on chain">
+        <p className="muted">
+          The owner can give a separate ML-DSA key limited rights. The rules live in the vault contract, so a
+          stolen or misbehaving agent key can never go past them.
+        </p>
+        <ul className="hiw-list">
+          <li>Only token transfers out of this vault, and only of allowed tokens (up to 4).</li>
+          <li>A spending limit per token per period; the period resets on its own.</li>
+          <li>An optional list of allowed recipients (up to 10).</li>
+          <li>An expiry ledger; at most about 6 months. Up to 10 agents per vault.</li>
+          <li>The owner can revoke an agent at any time. Agents cannot add agents, rotate keys or sign anything else.</li>
+        </ul>
+        <p className="muted small">
+          An agent holds no XLM and has no Stellar account: it only signs, and the relayer pays. The repository
+          includes an example program that pays for tasks on its own this way.
+        </p>
+      </Section>
+
+      <Section id="treasury" n="08" title="N-of-M treasury">
+        <ul className="hiw-list">
+          <li>A separate account contract controlled by M ML-DSA-65 keys (up to 10), of which any N must approve.</li>
+          <li>
+            Every approval is its own post-quantum signature over the same authorization payload, made with the
+            treasury context.
+          </li>
+          <li>
+            One signer proposes, the relayer collects the approvals, and once N are in, the action runs in a
+            single transaction.
+          </li>
+          <li>Changing signers or the threshold also needs N approvals.</li>
+          <li>The factory publishes signer changes, so each wallet can find the treasuries its key belongs to.</li>
+        </ul>
+      </Section>
+
+      <Section id="records" n="09" title="Signed records and public verification">
+        <Flow
+          items={[
+            { label: "Your file", sub: "stays on your device" },
+            { label: "SHA-256", sub: "computed in the browser" },
+            { label: "pq-records.sign", sub: "vault or treasury approves" },
+            { label: "On-chain record", sub: "signer, time, key hash" },
+          ]}
+        />
+        <ul className="hiw-list">
+          <li>Only the 32-byte hash is stored. The file itself is never uploaded.</li>
+          <li>
+            The record keeps who signed, the ledger time and, for a vault, the hash of the key used at that
+            moment. Up to 20 accounts can sign the same file; a signer can later withdraw, and the record shows
+            when.
+          </li>
+          <li>
+            The verify page reads Stellar directly. It needs no wallet and keeps working even if the Kikko
+            service is down.
+          </li>
+        </ul>
+      </Section>
+
+      <Section id="migrate" n="10" title="Migration and key rotation">
+        <ul className="hiw-list">
+          <li>
+            <b>Migration:</b> the factory's <code>migrate</code> moves several token balances from a classic{" "}
+            <code>G…</code> account into a Kikko vault or treasury under one authorization. That is the last
+            time the old Ed25519 key needs to sign anything.
+          </li>
+          <li>
+            <b>Rotation:</b> the owner can replace the vault key. The current key must approve, the vault address
+            stays the same, and the factory index moves to the new key, so the old phrase no longer finds or
+            controls the vault.
+          </li>
+        </ul>
+      </Section>
+
+      <Section id="sizes" n="11" title="Sizes and costs">
+        <div className="hiw-table" role="table">
+          <div className="hiw-tr hiw-th" role="row">
+            <span role="columnheader" />
+            <span role="columnheader">Ed25519</span>
+            <span role="columnheader">ML-DSA-65</span>
+          </div>
+          {[
+            ["Public key", "32 bytes", "1,952 bytes"],
+            ["Signature", "64 bytes", "3,309 bytes"],
+            ["Security level", "classical only", "NIST level 3, post-quantum"],
+          ].map(([k, a, b]) => (
+            <div className="hiw-tr hiw-tr-3" role="row" key={k}>
+              <span role="cell">{k}</span>
+              <span role="cell">{a}</span>
+              <span role="cell">{b}</span>
+            </div>
+          ))}
+        </div>
+        <p className="muted small">
+          Post-quantum signatures are bigger, so transactions cost a bit more. Because the relayer pays, users
+          do not feel it. Ten treasury approvals use roughly 25M of the 400M instructions and 33 KB of the
+          132 KB a transaction may use.
+        </p>
+      </Section>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Page                                                                */
+/* ------------------------------------------------------------------ */
+
+export function HowItWorks() {
+  const { go } = useApp();
+  const [mode, setMode] = useState<Mode>("simple");
+  const pick = (m: Mode) => {
+    setMode(m);
+    window.scrollTo({ top: 0 });
+  };
+  return (
+    <Page wide>
+      <div className="hiw">
+        <BackLink onClick={() => go("home")} />
+        <div className="hero hiw-hero">
+          <span className="eyebrow">
+            <Icon name="spark" size={14} /> How it works
+          </span>
+          <h1>
+            Post-quantum money, <em>explained</em>.
+          </h1>
+          <p className="lead">
+            {mode === "simple"
+              ? "The short version, in plain words. No crypto background needed."
+              : "Keys, contracts, signatures and the trust model, for developers and reviewers."}
+          </p>
+          <div className="segmented hiw-mode" role="radiogroup" aria-label="Level of detail">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode === "simple"}
+              className={mode === "simple" ? "on" : ""}
+              onClick={() => pick("simple")}
+            >
+              Simple
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode === "detailed"}
+              className={mode === "detailed" ? "on" : ""}
+              onClick={() => pick("detailed")}
+            >
+              Detailed
+            </button>
+          </div>
+        </div>
+        {mode === "simple" ? <Simple onDetailed={() => pick("detailed")} /> : <Detailed />}
+      </div>
+    </Page>
+  );
+}

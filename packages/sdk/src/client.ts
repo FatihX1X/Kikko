@@ -4,13 +4,19 @@ import type {
   ActivityResponse,
   AgentsResponse,
   DeployResponse,
+  DocumentRecordsResponse,
   HealthResponse,
   LookupResponse,
   PrepareResponse,
+  Proposal,
+  ProposalsResponse,
   RelayerInfo,
   SubmitResponse,
+  TreasuriesResponse,
+  TreasuryDeployResponse,
+  TreasuryResponse,
 } from "./api.js";
-import { prepareAgentSignatures, prepareSignatures } from "./auth.js";
+import { prepareAgentSignatures, prepareSignatures, type TreasuryApproval } from "./auth.js";
 import { keyHash, toBase64, toHex, type PqKeypair } from "./keys.js";
 
 export class RelayerClient {
@@ -90,5 +96,52 @@ export class RelayerClient {
   /** The vault's agent keys with their limits and current spending. */
   agents(vault: string) {
     return this.request<AgentsResponse>(`/api/agents/${vault}`);
+  }
+
+  /** Deploys an N-of-M treasury. `salt` defaults to 32 random bytes. */
+  deployTreasury(signers: Uint8Array[], threshold: number, salt?: Uint8Array) {
+    const s = salt ?? crypto.getRandomValues(new Uint8Array(32));
+    return this.request<TreasuryDeployResponse>("/api/treasury/deploy", {
+      signers: signers.map(toBase64),
+      threshold,
+      salt: toHex(s),
+    });
+  }
+
+  treasury(address: string) {
+    return this.request<TreasuryResponse>(`/api/treasury/${address}`);
+  }
+
+  /** Treasuries this public key is a signer of. */
+  treasuriesOf(publicKey: Uint8Array) {
+    return this.request<TreasuriesResponse>(`/api/treasuries/${toHex(keyHash(publicKey))}`);
+  }
+
+  proposals(treasury: string) {
+    return this.request<ProposalsResponse>(`/api/proposals?treasury=${treasury}`);
+  }
+
+  proposal(id: string) {
+    return this.request<Proposal>(`/api/proposals/${id}`);
+  }
+
+  /** Opens a proposal for a treasury action; signers then approve it. */
+  propose(action: Action) {
+    return this.request<Proposal>("/api/proposals", { action });
+  }
+
+  /** Adds an approval. The action runs as soon as enough approvals are in. */
+  approveProposal(id: string, approval: TreasuryApproval) {
+    return this.request<Proposal>(`/api/proposals/${id}/approve`, approval);
+  }
+
+  /** Retries running a proposal that has enough approvals. */
+  executeProposal(id: string) {
+    return this.request<Proposal>(`/api/proposals/${id}/execute`, {});
+  }
+
+  /** On-chain signatures of a document hash (hex). */
+  documentRecords(documentHex: string) {
+    return this.request<DocumentRecordsResponse>(`/api/records/${documentHex}`);
   }
 }

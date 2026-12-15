@@ -15,6 +15,7 @@
     "test": "npm run test:sdk && npm run test:relayer && npm run test:app && npm run test:agent && npm run test:contracts",
     "deploy:testnet": "node --env-file-if-exists=relayer/.env --import tsx scripts/deploy-testnet.ts",
     "e2e": "node --import tsx scripts/e2e-testnet.ts",
+    "sample:sign": "node --import tsx scripts/sign-sample.ts",
     "agent": "node --env-file-if-exists=examples/agent/.env --import tsx examples/agent/agent.ts",
     "agent:setup": "node --import tsx examples/agent/setup-demo.ts",
     "relayer": "npm run dev -w @kikko/relayer",

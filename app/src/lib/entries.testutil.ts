@@ -5,8 +5,10 @@ export const TOKENS = {
   XLM: StrKey.encodeContract(Buffer.alloc(32, 7)),
   USDC: StrKey.encodeContract(Buffer.alloc(32, 8)),
 };
+export const RECORDS = StrKey.encodeContract(Buffer.alloc(32, 9));
 export const VAULT = StrKey.encodeContract(Buffer.alloc(32, 1));
-export const CTX: ActionContext = { tokens: TOKENS };
+export const TREASURY = StrKey.encodeContract(Buffer.alloc(32, 2));
+export const CTX: ActionContext = { tokens: TOKENS, records: RECORDS };
 export const PASSPHRASE = "Test SDF Network ; September 2015";
 
 /** An unsigned authorization entry for `signer` asking to run `action`'s call. */

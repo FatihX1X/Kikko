@@ -47,6 +47,12 @@ function activityText(a: ActivityItem): string {
       return "Agent key added";
     case "agent_revoked":
       return "Agent key removed";
+    case "signed":
+      return "Document signed";
+    case "unsigned":
+      return "Signature withdrawn";
+    case "treasury":
+      return "Treasury updated";
     default:
       return "Activity";
   }
@@ -63,6 +69,11 @@ function activityIcon(kind: string): IconName {
     case "agent_added":
     case "agent_revoked":
       return "key";
+    case "signed":
+    case "unsigned":
+      return "doc";
+    case "treasury":
+      return "users";
     default:
       return "shield";
   }
@@ -170,6 +181,8 @@ export function Dashboard() {
             <Action icon="receive" label="Receive" to="receive" />
             <Action icon="deposit" label="Deposit" to="deposit" />
             <Action icon="move" label="Move account" to="migrate" />
+            {info?.features?.treasury === true && <Action icon="users" label="Treasury" to="treasury" disabled={offline || vaultGone} />}
+            {info?.features?.records === true && !!info.records && <Action icon="doc" label="Signed records" to="records" disabled={offline || vaultGone} />}
             <Action icon="settings" label="Settings" to="settings" />
           </section>
         </div>

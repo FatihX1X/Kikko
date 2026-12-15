@@ -1,16 +1,19 @@
 // Writes signatures made by the wallet's signing code to files the contract
 // tests read, so the Rust test suite proves the on-chain verifiers accept
-// exactly what the wallet produces: owner signatures and agent signatures
-// (including how they are encoded as contract values).
+// exactly what the wallet produces: owner signatures, agent signatures and
+// treasury approvals (including how they are encoded as contract values).
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { agentSignatureScVal } from "../src/auth.js";
+import { agentSignatureScVal, treasurySignatureScVal } from "../src/auth.js";
 import {
   AGENT_CONTEXT,
+  keyHash,
   keypairFromMnemonic,
   keypairFromSeed,
   signPayload,
+  toBase64,
   toHex,
+  TREASURY_CONTEXT,
 } from "../src/keys.js";
 
 const MNEMONIC =
@@ -41,3 +44,14 @@ write("../../../contracts/pq-account/src/fixtures/agent_signature.txt", [
   agentSignatureScVal(agent.publicKey, signPayload(payload, agent.secretKey, AGENT_CONTEXT)).toXdr("base64"),
 ]);
 
+// Treasury approvals from two of three signers.
+const signers = [1, 2, 3].map((n) => keypairFromSeed(new Uint8Array(32).fill(n)));
+const approvals = signers.slice(0, 2).map((s) => ({
+  signer: toHex(keyHash(s.publicKey)),
+  signature: toBase64(signPayload(payload, s.secretKey, TREASURY_CONTEXT)),
+}));
+write("../../../contracts/pq-treasury/src/fixtures/treasury_signature.txt", [
+  ...signers.map((s) => toHex(s.publicKey)),
+  toHex(payload),
+  treasurySignatureScVal(approvals).toXdr("base64"),
+]);

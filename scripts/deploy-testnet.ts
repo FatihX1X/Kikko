@@ -1,7 +1,7 @@
 // Deploys Kikko to testnet:
 //   1. creates and funds the fee-paying relayer account if relayer/.env has none,
-//   2. uploads the vault and factory wasm,
-//   3. creates the factory and extends its life,
+//   2. uploads the vault, treasury, factory and records wasm,
+//   3. creates the factory and the signed-records registry and extends their life,
 //   4. makes sure the USDC asset contract exists,
 //   5. writes the public ids to deployments/testnet.json.
 // Build the contracts first: `cd contracts && stellar contract build`.
@@ -81,7 +81,9 @@ async function main() {
   await ensureFunded(kp);
 
   const accountWasmHash = await upload(kp, "pq_account.wasm");
+  const treasuryWasmHash = await upload(kp, "pq_treasury.wasm");
   const factoryWasmHash = await upload(kp, "pq_factory.wasm");
+  const recordsWasmHash = await upload(kp, "pq_records.wasm");
 
   const create = async (wasmHash: Uint8Array, constructorArgs: xdr.ScVal[]) => {
     const created = await run(
@@ -99,13 +101,16 @@ async function main() {
   console.log("creating factory");
   const factory = await create(factoryWasmHash, [
     nativeToScVal(accountWasmHash, { type: "bytes" }),
+    nativeToScVal(treasuryWasmHash, { type: "bytes" }),
   ]);
+  console.log("creating signed-records registry");
+  const records = await create(recordsWasmHash, [nativeToScVal(factory, { type: "address" })]);
 
   // New entries start with a short life. The first extension costs more than
   // the relayer's fee cap allows, so it is paid here; the relayer's keep-alive
   // then only tops them up.
   console.log("extending the life of the new contracts and code");
-  await keepAlive(kp, [factory], [accountWasmHash]);
+  await keepAlive(kp, [factory, records], [accountWasmHash, treasuryWasmHash]);
 
   const tokens = {
     XLM: await ensureAssetContract(kp, Asset.native()),
@@ -122,7 +127,9 @@ async function main() {
     accountWasmHash: Buffer.from(accountWasmHash).toString("hex"),
     tokens,
     usdcIssuer: USDC_ISSUER,
-    features: { agents: true },
+    treasuryWasmHash: Buffer.from(treasuryWasmHash).toString("hex"),
+    records,
+    features: { agents: true, treasury: true, records: true },
   };
   mkdirSync(dirname(DEPLOYMENT_FILE), { recursive: true });
   writeFileSync(DEPLOYMENT_FILE, JSON.stringify(deployment, null, 2) + "\n");

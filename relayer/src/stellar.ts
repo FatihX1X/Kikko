@@ -14,7 +14,8 @@ import {
 } from "@stellar/stellar-sdk";
 
 // Upper bound on what the relayer pays for one transaction: 3 XLM. A Kikko
-// send costs about 0.002 XLM, so the cap only stops abuse.
+// send costs about 0.002 XLM; creating a treasury, the most expensive action,
+// costs about 1.1 XLM on testnet. The cap only stops abuse.
 export const MAX_FEE_STROOPS = 30_000_000n;
 const RPC_TIMEOUT_MS = 30_000;
 const DROP_GRACE_SECONDS = 4;
@@ -287,7 +288,7 @@ const TOKEN_ERRORS: Record<string, string> = {
   "13": "The recipient has no trustline for this asset",
 };
 
-// Kikko contract errors (vault 101+). Their
+// Kikko contract errors (vault 101+, treasury 201+, records 301+). Their
 // ranges do not overlap the token errors above.
 const KIKKO_ERRORS: Record<string, string> = {
   "101": "The vault rejected the signature",
@@ -301,6 +302,17 @@ const KIKKO_ERRORS: Record<string, string> = {
   "109": "This agent key is already added",
   "110": "This vault already has the maximum number of agent keys",
   "111": "The owner key cannot be used as an agent key",
+  "201": "Invalid treasury setup: check the signers and the number of approvals",
+  "202": "Not enough approvals yet",
+  "203": "An approval came from someone who is not a signer of this treasury",
+  "204": "Each signer can approve only once",
+  "205": "This key is already a signer",
+  "206": "A treasury can have at most 10 signers",
+  "207": "Removing this signer would leave fewer signers than approvals needed",
+  "301": "Only Kikko vaults and treasuries can sign documents",
+  "302": "This document is already signed by this account",
+  "303": "There is no signature to withdraw",
+  "304": "This document already has the maximum number of signatures",
 };
 
 /**

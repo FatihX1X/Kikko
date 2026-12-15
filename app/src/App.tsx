@@ -11,6 +11,10 @@ import { Receive } from "./screens/Receive";
 import { Deposit } from "./screens/Deposit";
 import { Migrate } from "./screens/Migrate";
 import { Settings } from "./screens/Settings";
+import { Treasury } from "./screens/Treasury";
+import { Records } from "./screens/Records";
+import { Verify } from "./screens/Verify";
+import { HowItWorks } from "./screens/HowItWorks";
 
 function Header() {
   const { session, lock, go } = useApp();
@@ -24,6 +28,10 @@ function Header() {
           <span className="dot" /> Testnet
         </span>
         <span className="spacer" />
+        <Button variant="quiet" onClick={() => go("how")} aria-label="How it works">
+          <Icon name="spark" size={16} />
+          <span className="hide-sm">How it works</span>
+        </Button>
         {session && (
           <>
             <span className="topbar-addr" title={session.address}>
@@ -42,9 +50,9 @@ function Header() {
 
 /** Service-wide notices: relayer offline, testnet reset, sponsorship paused. */
 function StatusBanners() {
-  const { info, offline, health, reloadInfo, networkMismatch } = useApp();
+  const { info, offline, health, reloadInfo, networkMismatch, screen } = useApp();
   // The verification page reads Stellar directly; notices about sending and sponsoring do not apply there.
-  if (!info) return null;
+  if (!info || screen === "verify" || screen === "how") return null;
   return (
     <div className="banners">
       {networkMismatch && (
@@ -76,7 +84,12 @@ function StatusBanners() {
 }
 
 function Body() {
-  const { info, infoError, reloadInfo, vault, session, screen } = useApp();
+  const { info, infoError, reloadInfo, vault, session, screen, go } = useApp();
+
+  // Public and walletless: works with no vault, no session and even with the Kikko service down.
+  if (screen === "verify") return <Verify />;
+  // A static explainer: needs no vault, no session and no Kikko service.
+  if (screen === "how") return <HowItWorks />;
 
   if (infoError) {
     return (
@@ -89,6 +102,9 @@ function Body() {
           </p>
           <Alert kind="error">{infoError}</Alert>
           <Button onClick={reloadInfo}>Retry</Button>
+          <button type="button" className="text-btn" onClick={() => go("verify")}>
+            You can still verify a signed file
+          </button>
         </div>
       </Page>
     );
@@ -121,12 +137,17 @@ function Body() {
       return <Deposit />;
     case "settings":
       return <Settings />;
+    case "treasury":
+      return info.features?.treasury === true ? <Treasury /> : <Dashboard />;
+    case "records":
+      return info.features?.records === true && info.records ? <Records /> : <Dashboard />;
     default:
       return <Dashboard />;
   }
 }
 
 export function App() {
+  const { go } = useApp();
   return (
     <div className="shell">
       <Header />
@@ -135,7 +156,12 @@ export function App() {
         <Body />
       </main>
       <footer className="footer">
-        <span>Kikko · post-quantum vault for Stellar</span>
+        <span>
+          Kikko · post-quantum vault for Stellar ·{" "}
+          <button type="button" className="text-btn footer-link" onClick={() => go("how")}>
+            How it works
+          </button>
+        </span>
         <span>Testnet only. Do not use funds you cannot lose.</span>
       </footer>
     </div>

@@ -1,7 +1,8 @@
 // End-to-end check against testnet and a running relayer:
 //   create vault -> migrate from a classic account -> gasless send ->
 //   rotate key -> old key rejected -> recover with new phrase -> send again,
-// then, when the deployment has them: agent keys.
+// then, when the deployment has them: agent keys, an N-of-M treasury and
+// signed records.
 // Usage: npm run relayer   (in another terminal)
 //        npm run e2e
 import {
@@ -18,12 +19,14 @@ import {
   fromStroops,
   generateAgentSeed,
   generateMnemonic,
+  hashDocument,
   keyHash,
   keypairFromMnemonic,
   keypairFromSeed,
   RelayerClient,
   decodeAuthEntry,
   signAuthEntry,
+  signTreasuryApproval,
   toBase64,
   toHex,
   toStroops,
@@ -278,7 +281,7 @@ async function main() {
 }
 
 async function newFeatures(info: RelayerInfo, vault: string, owner: PqKeypair, recipient: string) {
-  const features = info.features ?? { agents: false };
+  const features = info.features ?? { agents: false, treasury: false, records: false };
   const xlm = async (address: string) => BigInt((await client.account(address)).balances.XLM);
   const own = (action: Action) => client.execute(action, vault, owner, info.networkPassphrase);
 
@@ -324,6 +327,89 @@ async function newFeatures(info: RelayerInfo, vault: string, owner: PqKeypair, r
     step("removed agent key stops working");
     await own({ type: "revokeAgent", account: vault, agent: id });
     await expectFailure(() => pay("1"));
+  }
+
+  let treasury: string | null = null;
+  let members: PqKeypair[] = [];
+  const approveAll = async (action: Action, signers: PqKeypair[]) => {
+    const p = await client.propose(action);
+    let last = p;
+    for (const signer of signers) {
+      last = await client.approveProposal(p.id, signTreasuryApproval(p.authEntries, p.validUntilLedger, info.networkPassphrase, signer));
+    }
+    return last;
+  };
+
+  if (features.treasury) {
+    step("treasury: 2 of 3 post-quantum signers");
+    members = [owner, keypairFromMnemonic(generateMnemonic()), keypairFromMnemonic(generateMnemonic())];
+    const created = await client.deployTreasury(members.map((m) => m.publicKey), 2);
+    treasury = created.address;
+    const t = await client.treasury(treasury);
+    console.log(`treasury ${treasury}: ${t.threshold} of ${t.signers.length}`);
+    if (t.threshold !== 2 || t.signers.length !== 3) throw new Error("treasury setup is wrong");
+    await own({ type: "transfer", token: "XLM", from: vault, to: treasury, amount: toStroops("50") });
+
+    step("one approval is not enough; the second one sends");
+    const send: Action = { type: "transfer", token: "XLM", from: treasury, to: recipient, amount: toStroops("20") };
+    const p = await client.propose(send);
+    const first = await client.approveProposal(
+      p.id,
+      signTreasuryApproval(p.authEntries, p.validUntilLedger, info.networkPassphrase, members[1]),
+    );
+    if (first.status !== "open") throw new Error(`proposal ran with one approval: ${first.status}`);
+    // An outsider's approval is refused.
+    await expectFailure(() =>
+      client.approveProposal(
+        p.id,
+        signTreasuryApproval(p.authEntries, p.validUntilLedger, info.networkPassphrase, keypairFromMnemonic(generateMnemonic())),
+      ),
+    );
+    const done = await client.approveProposal(
+      p.id,
+      signTreasuryApproval(p.authEntries, p.validUntilLedger, info.networkPassphrase, members[2]),
+    );
+    console.log(`proposal ${done.status}, tx ${done.hash}`);
+    if (done.status !== "executed") throw new Error(`proposal failed: ${done.error}`);
+    if ((await xlm(treasury)) !== BigInt(toStroops("30"))) throw new Error("treasury did not pay exactly 20 XLM");
+
+    step("treasury: raise to 3 of 3 with two approvals");
+    const raised = await approveAll({ type: "setThreshold", treasury, threshold: 3 }, [members[0], members[1]]);
+    if (raised.status !== "executed" || (await client.treasury(treasury)).threshold !== 3) {
+      throw new Error(`threshold change failed: ${raised.error}`);
+    }
+
+    step("signers can find their treasury");
+    let found: string[] = [];
+    for (let i = 0; i < 20 && !found.includes(treasury); i++) {
+      found = (await client.treasuriesOf(members[2].publicKey)).treasuries;
+      if (!found.includes(treasury)) await new Promise((r) => setTimeout(r, 3000));
+    }
+    if (!found.includes(treasury)) throw new Error("treasury not listed for its signer");
+  }
+
+  if (features.records) {
+    step("signed records: the vault signs a document hash");
+    const doc = toHex(hashDocument(new TextEncoder().encode(`Kikko e2e document ${Date.now()}`)));
+    await own({ type: "signDocument", signer: vault, document: doc });
+    let recs = await client.documentRecords(doc);
+    const mine = recs.attestations.find((a) => a.signer === vault);
+    if (!mine || mine.keyHash !== toHex(keyHash(owner.publicKey))) throw new Error("record or key hash missing");
+    console.log(`signed at ledger ${mine.ledger}, key ${mine.keyHash?.slice(0, 12)}`);
+    await expectFailure(() => own({ type: "signDocument", signer: vault, document: doc }));
+
+    if (treasury) {
+      step("the treasury co-signs with 3 approvals");
+      const co = await approveAll({ type: "signDocument", signer: treasury, document: doc }, members);
+      if (co.status !== "executed") throw new Error(`treasury signing failed: ${co.error}`);
+    }
+
+    step("withdrawing a signature keeps the record, marked");
+    await own({ type: "revokeDocument", signer: vault, document: doc });
+    recs = await client.documentRecords(doc);
+    const withdrawn = recs.attestations.find((a) => a.signer === vault);
+    if (!withdrawn || withdrawn.revokedLedger === 0) throw new Error("withdrawal not recorded");
+    console.log(`${recs.attestations.length} record(s); vault's withdrawn at ledger ${withdrawn.revokedLedger}`);
   }
 }
 

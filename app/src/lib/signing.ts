@@ -28,7 +28,7 @@ const EXPIRED = /expir|stale/i;
 
 /** The contract ids the wallet checks actions against: always the pinned ones. */
 export function actionContext(info: RelayerInfo): ActionContext {
-  return { tokens: info.tokens };
+  return { tokens: info.tokens, records: info.records };
 }
 
 /**

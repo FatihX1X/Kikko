@@ -1,0 +1,13 @@
+Kikko sample agreement
+
+This short text file is a sample for the Kikko verification page.
+
+It was signed on Stellar testnet by a Kikko vault, which signs with a single
+ML-DSA-65 (FIPS 204) key, and by a Kikko treasury, which needs approvals from
+several post-quantum keys.
+
+Only the SHA-256 fingerprint of this file is stored on the network. Change a
+single character and the fingerprint changes, so the page will no longer find
+any signature.
+
+Try it: drop this file on the verification page, then edit it and drop it again.

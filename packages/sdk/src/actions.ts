@@ -6,6 +6,8 @@ import { fromBase64, fromHex } from "./keys.js";
 /** The contract ids an action refers to by name. */
 export interface ActionContext {
   tokens: Record<TokenSymbol, string>;
+  /** The signed-records registry, for document actions. */
+  records?: string;
 }
 
 /** The contract call an action makes. */
@@ -23,7 +25,7 @@ const bytes32 = (hex: string) => {
   return xdr.ScVal.scvBytes(b);
 };
 
-/** The Kikko vault whose authorization the action needs. */
+/** The Kikko vault or treasury whose authorization the action needs. */
 export function actionSigner(action: Action): string {
   switch (action.type) {
     case "transfer":
@@ -32,8 +34,11 @@ export function actionSigner(action: Action): string {
     case "addAgent":
     case "revokeAgent":
       return action.account;
+    case "signDocument":
+    case "revokeDocument":
+      return action.signer;
     default:
-      throw new Error("Unsupported action");
+      return action.treasury;
   }
 }
 
@@ -72,6 +77,30 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
       };
     case "revokeAgent":
       return { contract: action.account, fn: "revoke_agent", args: [bytes32(action.agent)] };
+    case "signDocument":
+    case "revokeDocument":
+      if (!ctx.records) throw new Error("No signed-records registry on this deployment");
+      return {
+        contract: ctx.records,
+        fn: action.type === "signDocument" ? "sign" : "revoke",
+        args: [address(action.signer), bytes32(action.document)],
+      };
+    case "addSigner":
+      return {
+        contract: action.treasury,
+        fn: "add_signer",
+        args: [xdr.ScVal.scvBytes(fromBase64(action.publicKey))],
+      };
+    case "removeSigner":
+      return { contract: action.treasury, fn: "remove_signer", args: [bytes32(action.signer)] };
+    case "replaceSigner":
+      return {
+        contract: action.treasury,
+        fn: "replace_signer",
+        args: [bytes32(action.signer), xdr.ScVal.scvBytes(fromBase64(action.publicKey))],
+      };
+    case "setThreshold":
+      return { contract: action.treasury, fn: "set_threshold", args: [xdr.ScVal.scvU32(action.threshold)] };
     default:
       throw new Error("Unsupported action");
   }

@@ -1,13 +1,16 @@
 import { Account, Keypair, nativeToScVal, StrKey, xdr } from "@stellar/stellar-sdk";
 import {
   actionCall,
+  applyTreasuryApprovals,
   callHostFunction,
   decodeAuthEntry,
   entrySigner,
   fromBase64,
   keyHash,
   PUBLIC_KEY_LEN,
+  SIGNATURE_LEN,
   toHex,
+  verifyTreasuryApproval,
   type AccountResponse,
   type Action,
   type ActivityItem,
@@ -15,17 +18,24 @@ import {
   type AgentInfo,
   type AgentsResponse,
   type DeployResponse,
+  type DocumentRecordsResponse,
   type HealthResponse,
   type PrepareResponse,
+  type Proposal,
   type RelayerFeatures,
   type RelayerInfo,
   type SubmitResponse,
   type TokenSymbol,
+  type TreasuriesResponse,
+  type TreasuryApproval,
+  type TreasuryDeployResponse,
+  type TreasuryResponse,
 } from "@kikko/sdk";
 import { activityId, ActivityStore, FactoryFollower } from "./activity.js";
 import { featuresOf, type Deployment } from "./config.js";
 import { PayerPool } from "./payers.js";
-import { Chain, invokeContract, type Restorer } from "./stellar.js";
+import { PROPOSAL_LEDGERS, ProposalStore, publicProposal, type StoredProposal } from "./proposals.js";
+import { Chain, invokeContract, RejectedError, type Restorer } from "./stellar.js";
 
 export class BadRequest extends Error {}
 
@@ -35,6 +45,7 @@ const MAINTAIN_EVERY_MS = 10 * 60_000;
 const EXTEND_EVERY_MS = 6 * 60 * 60_000;
 // About 29 days at 5 s per ledger, just under the network maximum; re-checked every 6 hours.
 export const KEEP_ALIVE_LEDGERS = 500_000;
+const MAX_TREASURY_SIGNERS = 10;
 const MAX_AGENT_TOKENS = 4;
 const MAX_AGENT_RECIPIENTS = 10;
 const HEX32 = /^[0-9a-f]{64}$/;
@@ -46,6 +57,8 @@ export interface RelayerOptions {
   activityFile?: string | null;
   /** Friendbot URL for creating and topping up payers; null on networks without one. */
   friendbotUrl?: string | null;
+  /** Where treasury proposals are kept; null keeps them in memory only. */
+  proposalFile?: string | null;
 }
 
 /**
@@ -58,6 +71,7 @@ export class Relayer {
   readonly chain: Chain;
   readonly pool: PayerPool;
   readonly activityStore: ActivityStore;
+  readonly proposals: ProposalStore;
   readonly features: RelayerFeatures;
   private readonly follower: FactoryFollower;
   private timers: NodeJS.Timeout[] = [];
@@ -76,6 +90,7 @@ export class Relayer {
           : null;
     this.pool = new PayerPool(this.chain, key, opts.payers ?? 4, friendbot);
     this.activityStore = new ActivityStore(opts.activityFile ?? null, deployment.factory);
+    this.proposals = new ProposalStore(opts.proposalFile ?? null);
     this.features = featuresOf(deployment);
     this.follower = new FactoryFollower(this.chain, this.activityStore, deployment.factory, deployment.tokens);
   }
@@ -100,6 +115,8 @@ export class Relayer {
       const code = (hash: string) =>
         xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.from(hash, "hex") }));
       keys.push(code(this.deployment.accountWasmHash));
+      if (this.features.treasury) keys.push(code(this.deployment.treasuryWasmHash!));
+      if (this.features.records) keys.push(...(await this.chain.contractKeys(this.deployment.records!)));
       await this.pool.run((payer) => this.chain.extendTtl(keys, KEEP_ALIVE_LEDGERS, payer));
       console.log("[relayer] factory and account code kept alive");
     } catch (e) {
@@ -114,6 +131,7 @@ export class Relayer {
     this.timers.forEach(clearInterval);
     this.follower.stop();
     this.activityStore.saveNow();
+    this.proposals.saveNow();
   }
 
   private get mainKey() {
@@ -132,6 +150,7 @@ export class Relayer {
       tokens: d.tokens,
       usdcIssuer: d.usdcIssuer,
       explorer: d.explorer,
+      ...(this.features.records ? { records: d.records } : {}),
       features: this.features,
     };
   }
@@ -167,6 +186,11 @@ export class Relayer {
     return this.view<boolean>(
       invokeContract(this.deployment.factory, "is_account", [addr(address)]),
     );
+  }
+
+  async isTreasury(address: string): Promise<boolean> {
+    if (!this.features.treasury || !StrKey.isValidContract(address)) return false;
+    return this.view<boolean>(invokeContract(this.deployment.factory, "is_treasury", [addr(address)]));
   }
 
   private require(feature: keyof RelayerFeatures) {
@@ -256,7 +280,7 @@ export class Relayer {
   /** The host function for an action, after checking it is one we sponsor. */
   private async hostFunction(action: Action): Promise<{ func: xdr.HostFunction; signer: string }> {
     const signer = await this.validate(action);
-    const ctx = { tokens: this.deployment.tokens };
+    const ctx = { tokens: this.deployment.tokens, records: this.deployment.records };
     return { signer, func: callHostFunction(actionCall(action, ctx)) };
   }
 
@@ -305,6 +329,32 @@ export class Relayer {
         hex32(action.agent, "Invalid agent id");
         await this.requireVault(action.account);
         return action.account;
+      case "signDocument":
+      case "revokeDocument":
+        this.require("records");
+        hex32(action.document, "Invalid document hash");
+        checkAddress(action.signer, "Invalid signer");
+        await this.requireKikkoSigner(action.signer, "Only Kikko vaults and treasuries can sign documents");
+        return action.signer;
+      case "addSigner":
+      case "removeSigner":
+      case "replaceSigner":
+      case "setThreshold": {
+        this.require("treasury");
+        if (typeof action.treasury !== "string" || !(await this.isTreasury(action.treasury))) {
+          throw new BadRequest("Not a Kikko treasury");
+        }
+        if (action.type === "addSigner") decodePublicKey(action.publicKey);
+        else if (action.type === "removeSigner") hex32(action.signer, "Invalid signer id");
+        else if (action.type === "replaceSigner") {
+          hex32(action.signer, "Invalid signer id");
+          decodePublicKey(action.publicKey);
+        } else {
+          const t = checkU32(action.threshold, "Invalid number of approvals");
+          if (t < 1 || t > MAX_TREASURY_SIGNERS) throw new BadRequest("Invalid number of approvals");
+        }
+        return action.treasury;
+      }
       default:
         throw new BadRequest("Unsupported action");
     }
@@ -316,9 +366,9 @@ export class Relayer {
     }
   }
 
-  /** A Kikko vault: the only kind of account that signs with an ML-DSA key. */
+  /** A vault or a treasury: anything that signs with ML-DSA keys. */
   private async requireKikkoSigner(address: string, message: string) {
-    if (!(await this.isKikkoAccount(address))) throw new BadRequest(message);
+    if (!(await this.isKikkoAccount(address)) && !(await this.isTreasury(address))) throw new BadRequest(message);
   }
 
   /** Simulates the action and returns the entries the account has to sign. */
@@ -397,7 +447,14 @@ export class Relayer {
         return note(action.account, "agent_added");
       case "revokeAgent":
         return note(action.account, "agent_revoked", action.agent);
+      case "signDocument":
+        return note(action.signer, "signed", action.document);
+      case "revokeDocument":
+        return note(action.signer, "unsigned", action.document);
+      case "setThreshold":
+        return note(action.treasury, "treasury", "threshold");
       default:
+        // Signer changes are recorded from the factory's events.
         return;
     }
   }
@@ -441,6 +498,225 @@ export class Relayer {
     }
     return { vault, agents, latestLedger: latest.sequence };
   }
+
+  // ----------------------------------------------------------- treasury
+
+  async deployTreasury(signersB64: unknown, threshold: unknown, saltHex: unknown): Promise<TreasuryDeployResponse> {
+    this.require("treasury");
+    if (!Array.isArray(signersB64) || signersB64.length < 1 || signersB64.length > MAX_TREASURY_SIGNERS) {
+      throw new BadRequest(`A treasury needs 1 to ${MAX_TREASURY_SIGNERS} signers`);
+    }
+    const signers = signersB64.map(decodePublicKey);
+    const ids = signers.map((pk) => toHex(keyHash(pk)));
+    if (new Set(ids).size !== ids.length) throw new BadRequest("The same key is listed twice");
+    const t = checkU32(threshold, "Invalid number of approvals");
+    if (t < 1 || t > signers.length) throw new BadRequest("Approvals needed must be between 1 and the number of signers");
+    const salt = hex32(saltHex, "Invalid salt");
+
+    const op = this.chain.invokeOp(
+      invokeContract(this.deployment.factory, "deploy_treasury", [
+        xdr.ScVal.scvVec(signers.map((pk) => xdr.ScVal.scvBytes(pk))),
+        xdr.ScVal.scvU32(t),
+        xdr.ScVal.scvBytes(salt),
+      ]),
+    );
+    const sent = await this.pool.run((payer) => this.chain.submit(op, payer));
+    let address: string;
+    if (sent.pending) {
+      address = await this.view<string>(
+        invokeContract(this.deployment.factory, "predict_treasury", [xdr.ScVal.scvBytes(salt)]),
+      );
+    } else {
+      address = String(sent.returnValue);
+    }
+    this.activityStore.addVault(address);
+    for (const id of ids) this.activityStore.setMember(address, id, true);
+    if (!sent.pending) {
+      this.activityStore.add(address, {
+        id: activityId(sent.hash, "created", null),
+        hash: sent.hash,
+        ledger: sent.ledger,
+        time: new Date().toISOString(),
+        kind: "created",
+        token: null,
+        amount: null,
+        counterparty: null,
+      });
+    }
+    return { address, hash: sent.hash };
+  }
+
+  async treasury(address: string): Promise<TreasuryResponse> {
+    this.require("treasury");
+    if (!(await this.isTreasury(address))) throw new BadRequest("Not a Kikko treasury");
+    this.activityStore.addVault(address);
+    const [threshold, signers, xlm, usdc] = await Promise.all([
+      this.view<number>(invokeContract(address, "threshold", [])),
+      this.view<Uint8Array[]>(invokeContract(address, "signers", [])),
+      this.balance("XLM", address),
+      this.balance("USDC", address),
+    ]);
+    return {
+      address,
+      threshold,
+      signers: signers.map((s) => toHex(new Uint8Array(s))),
+      balances: { XLM: xlm, USDC: usdc },
+    };
+  }
+
+  treasuriesOf(keyHashHex: string): TreasuriesResponse {
+    this.require("treasury");
+    if (!HEX32.test(keyHashHex)) throw new BadRequest("Invalid key hash");
+    return { keyHash: keyHashHex, treasuries: this.activityStore.treasuriesOf(keyHashHex) };
+  }
+
+  /** Opens a proposal: the treasury action plus the entries its signers approve. */
+  async propose(action: Action): Promise<Proposal> {
+    this.require("treasury");
+    const { signer, entries, latestLedger } = await this.record(action);
+    if (!(await this.isTreasury(signer))) throw new BadRequest("Proposals are for treasury actions");
+    this.proposals.prune(latestLedger);
+    if (!this.proposals.hasRoom(signer)) {
+      throw new BadRequest("This treasury has too many open proposals; finish or let some expire first");
+    }
+    const threshold = await this.view<number>(invokeContract(signer, "threshold", []));
+    const p = this.proposals.create({
+      treasury: signer,
+      action,
+      authEntries: entries.map((e) => e.toXdr("base64")),
+      validUntilLedger: latestLedger + PROPOSAL_LEDGERS,
+      threshold,
+    });
+    return publicProposal(p);
+  }
+
+  proposalList(treasury: string): Proposal[] {
+    this.require("treasury");
+    if (!StrKey.isValidContract(treasury)) throw new BadRequest("Invalid treasury");
+    return this.proposals.list(treasury).map(publicProposal);
+  }
+
+  proposal(id: string): Proposal {
+    return publicProposal(this.getProposal(id));
+  }
+
+  private getProposal(id: string): StoredProposal {
+    const p = typeof id === "string" ? this.proposals.get(id) : undefined;
+    if (!p) throw new BadRequest("Proposal not found");
+    return p;
+  }
+
+  /** Adds a signer's approval; runs the action once enough are in. */
+  async approve(id: string, approval: TreasuryApproval): Promise<Proposal> {
+    const p = this.getProposal(id);
+    if (typeof approval?.signer !== "string" || !Array.isArray(approval.signatures)) {
+      throw new BadRequest("Invalid approval");
+    }
+    const signer = approval.signer.toLowerCase();
+    if (!HEX32.test(signer)) throw new BadRequest("Invalid signer id");
+    const maxLength = Math.ceil(SIGNATURE_LEN / 3) * 4;
+    if (approval.signatures.some((sig) => typeof sig !== "string" || sig.length > maxLength)) {
+      throw new BadRequest("Invalid signature");
+    }
+    const latest = await this.chain.server.getLatestLedger();
+    this.proposals.prune(latest.sequence);
+    if (p.status !== "open" && p.status !== "failed") throw new BadRequest(`This proposal is ${p.status}`);
+
+    const pk = await this.view<Uint8Array | undefined>(
+      invokeContract(p.treasury, "signer_key", [xdr.ScVal.scvBytes(Buffer.from(signer, "hex"))]),
+    );
+    if (!pk) throw new BadRequest("This key is not a signer of the treasury");
+    const ok = verifyTreasuryApproval(
+      p.authEntries,
+      p.validUntilLedger,
+      this.deployment.networkPassphrase,
+      new Uint8Array(pk),
+      { signer, signatures: approval.signatures },
+    );
+    if (!ok) throw new BadRequest("The approval signature is not valid for this proposal");
+
+    // Checks again after the awaits above: another request may have got here first.
+    if (p.status !== "open" && p.status !== "failed") return publicProposal(p);
+    if (!p.approvals.some((a) => a.signer === signer)) {
+      p.approvals.push({ signer, signatures: approval.signatures, at: new Date().toISOString() });
+      this.proposals.touch(p);
+    }
+    p.threshold = await this.view<number>(invokeContract(p.treasury, "threshold", []));
+    if (p.approvals.length >= p.threshold) await this.runProposal(p);
+    return publicProposal(p);
+  }
+
+  /** Runs a proposal that has enough approvals, e.g. after a failed attempt. */
+  async executeProposal(id: string): Promise<Proposal> {
+    const p = this.getProposal(id);
+    const latest = await this.chain.server.getLatestLedger();
+    this.proposals.prune(latest.sequence);
+    if (p.status !== "open" && p.status !== "failed") throw new BadRequest(`This proposal is ${p.status}`);
+    await this.runProposal(p);
+    if (p.status === "open") throw new BadRequest("Not enough approvals yet");
+    return publicProposal(p);
+  }
+
+  private async runProposal(p: StoredProposal) {
+    // Runs at most once at a time, and never again once it has run or expired.
+    if (p.status !== "open" && p.status !== "failed") return;
+    const previous = p.status;
+    p.status = "executing";
+    this.proposals.touch(p);
+    try {
+      // Only approvals from current signers count; signers may have changed since.
+      const [threshold, signers] = await Promise.all([
+        this.view<number>(invokeContract(p.treasury, "threshold", [])),
+        this.view<Uint8Array[]>(invokeContract(p.treasury, "signers", [])),
+      ]);
+      const current = new Set(signers.map((s) => toHex(new Uint8Array(s))));
+      const approvals = p.approvals.filter((a) => current.has(a.signer));
+      p.threshold = threshold;
+      if (approvals.length < threshold) {
+        p.status = previous;
+        return;
+      }
+      const signed = await applyTreasuryApprovals(
+        p.authEntries,
+        p.validUntilLedger,
+        this.deployment.networkPassphrase,
+        approvals,
+      );
+      const res = await this.submit(p.action, signed);
+      p.status = "executed";
+      p.hash = res.hash;
+      p.pending = res.pending;
+      p.error = undefined;
+    } catch (e) {
+      p.status = "failed";
+      p.error = (e as Error).message;
+      if (!(e instanceof BadRequest || e instanceof RejectedError)) {
+        console.error(`[proposals] ${p.id}: ${p.error}`);
+      }
+    } finally {
+      this.proposals.touch(p);
+    }
+  }
+
+  // ------------------------------------------------------------ records
+
+  async documentRecords(docHex: string): Promise<DocumentRecordsResponse> {
+    this.require("records");
+    const doc = hex32(docHex, "Invalid document hash");
+    const list = await this.view<RawAttestation[]>(
+      invokeContract(this.deployment.records!, "attestations", [xdr.ScVal.scvBytes(doc)]),
+    );
+    return {
+      document: doc.toString("hex"),
+      attestations: list.map((a) => ({
+        signer: String(a.signer),
+        ledger: a.ledger,
+        timestamp: Number(a.timestamp),
+        keyHash: a.key_hash ? toHex(new Uint8Array(a.key_hash)) : null,
+        revokedLedger: a.revoked_ledger,
+      })),
+    };
+  }
 }
 
 interface RawAgentInfo {
@@ -451,6 +727,14 @@ interface RawAgentInfo {
   expires_ledger: number;
   period_start: number;
   spent: bigint[];
+}
+
+interface RawAttestation {
+  signer: string;
+  ledger: number;
+  timestamp: bigint;
+  key_hash?: Uint8Array | null;
+  revoked_ledger: number;
 }
 
 function signatureExpiration(entry: xdr.SorobanAuthorizationEntry): number {

@@ -6,6 +6,7 @@ import { CTX, entryFor, PASSPHRASE, TOKENS, VAULT } from "./entries.testutil";
 const info = {
   networkPassphrase: PASSPHRASE,
   tokens: TOKENS,
+  records: CTX.records,
 } as unknown as RelayerInfo;
 const keypair = keypairFromSeed(new Uint8Array(32).fill(5));
 const revoke: Action = { type: "revokeAgent", account: VAULT, agent: "ab".repeat(32) };

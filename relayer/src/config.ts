@@ -14,6 +14,10 @@ export interface Deployment {
   accountWasmHash: string;
   tokens: Record<TokenSymbol, string>;
   usdcIssuer: string;
+  /** Present once the factory can deploy treasuries. */
+  treasuryWasmHash?: string;
+  /** The signed-records registry, when deployed. */
+  records?: string;
   /** Optional contract features of this deployment; all off when missing. */
   features?: Partial<RelayerFeatures>;
 }
@@ -21,6 +25,8 @@ export interface Deployment {
 export function featuresOf(d: Deployment): RelayerFeatures {
   return {
     agents: d.features?.agents === true,
+    treasury: d.features?.treasury === true && !!d.treasuryWasmHash,
+    records: d.features?.records === true && !!d.records,
   };
 }
 

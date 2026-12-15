@@ -8,17 +8,25 @@ import {
   type Action,
   AGENT_CONTEXT,
   agentSignatureScVal,
+  applyTreasuryApprovals,
   authPayload,
   decodeAgentKey,
   encodeAgentKey,
   generateAgentSeed,
+  hashDocument,
   keyHash,
   keypairFromSeed,
   prepareAgentSignatures,
   scStruct,
   signAuthEntryAsAgent,
+  signDocument,
+  signTreasuryApproval,
   toHex,
+  TREASURY_CONTEXT,
+  treasuryPayloads,
+  verifyDocumentProof,
   verifyPayload,
+  verifyTreasuryApproval,
 } from "../src/index.js";
 
 const PASSPHRASE = "Test SDF Network ; September 2015";
@@ -110,8 +118,72 @@ describe("agent keys", () => {
   });
 });
 
+describe("treasury approvals", () => {
+  const TREASURY = StrKey.encodeContract(Buffer.alloc(32, 9));
+  const signers = [1, 2, 3].map((n) => keypairFromSeed(seed(n)));
+  const entries = [entryFor(TREASURY, 5n).toXdr("base64")];
+
+  it("verifies only the signer's own approval of this proposal", () => {
+    const a = signTreasuryApproval(entries, 900, PASSPHRASE, signers[0]);
+    expect(a.signer).toBe(toHex(keyHash(signers[0].publicKey)));
+    expect(verifyTreasuryApproval(entries, 900, PASSPHRASE, signers[0].publicKey, a)).toBe(true);
+    // Another key, another expiration, another proposal or a missing signature all fail.
+    expect(verifyTreasuryApproval(entries, 900, PASSPHRASE, signers[1].publicKey, a)).toBe(false);
+    expect(verifyTreasuryApproval(entries, 901, PASSPHRASE, signers[0].publicKey, a)).toBe(false);
+    const other = [entryFor(TREASURY, 6n).toXdr("base64")];
+    expect(verifyTreasuryApproval(other, 900, PASSPHRASE, signers[0].publicKey, a)).toBe(false);
+    expect(verifyTreasuryApproval(entries, 900, PASSPHRASE, signers[0].publicKey, { ...a, signatures: [] })).toBe(false);
+    expect(
+      verifyTreasuryApproval(entries, 900, PASSPHRASE, signers[0].publicKey, { ...a, signatures: ["!!"] }),
+    ).toBe(false);
+  });
+
+  it("puts approvals on the entry sorted by signer, with the treasury context", async () => {
+    const approvals = [signers[2], signers[0]].map((s) => signTreasuryApproval(entries, 900, PASSPHRASE, s));
+    const [signed] = await applyTreasuryApprovals(entries, 900, PASSPHRASE, approvals);
+    const entry = xdr.SorobanAuthorizationEntry.fromXdr(signed, "base64");
+    const sig = signatureOf(entry);
+    if (sig.type !== "scvVec") throw new Error(sig.type);
+    const ids = sig.vec!.map((a) => {
+      if (a.type !== "scvMap") throw new Error(a.type);
+      const signer = a.map!.find((f) => f.key.toString() === xdr.ScVal.scvSymbol("signer").toString())!.val;
+      if (signer.type !== "scvBytes") throw new Error(signer.type);
+      return toHex(new Uint8Array(signer.bytes.value));
+    });
+    expect(ids).toEqual([...approvals.map((a) => a.signer)].sort());
+    const [payload] = treasuryPayloads(entries, 900, PASSPHRASE);
+    expect(authPayload(entry, 900, PASSPHRASE)).toEqual(payload);
+    const first = sig.vec![0];
+    if (first.type !== "scvMap") throw new Error(first.type);
+    const raw = first.map!.find((f) => f.key.toString() === xdr.ScVal.scvSymbol("signature").toString())!.val;
+    if (raw.type !== "scvBytes") throw new Error(raw.type);
+    const key = signers.find((s) => toHex(keyHash(s.publicKey)) === ids[0])!;
+    expect(verifyPayload(new Uint8Array(raw.bytes.value), payload, key.publicKey, TREASURY_CONTEXT)).toBe(true);
+  });
+});
+
+describe("document proofs", () => {
+  it("proves who signed which file, offline", () => {
+    const kp = keypairFromSeed(seed(4));
+    const file = new TextEncoder().encode("contract v1");
+    const doc = hashDocument(file);
+    const proof = signDocument(doc, kp, VAULT);
+    expect(proof.signer).toBe(VAULT);
+    expect(verifyDocumentProof(proof)).toBe(true);
+    expect(verifyDocumentProof(proof, doc)).toBe(true);
+    // A changed file, a swapped key or an edited hash do not pass.
+    expect(verifyDocumentProof(proof, hashDocument(new TextEncoder().encode("contract v2")))).toBe(false);
+    const other = keypairFromSeed(seed(5));
+    expect(verifyDocumentProof({ ...proof, publicKey: signDocument(doc, other).publicKey })).toBe(false);
+    expect(verifyDocumentProof({ ...proof, document: toHex(new Uint8Array(32)) })).toBe(false);
+    expect(verifyDocumentProof(JSON.parse("{}"))).toBe(false);
+    expect(() => signDocument(new Uint8Array(10), kp)).toThrow();
+  });
+});
+
 describe("action checks", () => {
-  const ctx = { tokens: { XLM: TOKEN, USDC: StrKey.encodeContract(Buffer.alloc(32, 3)) } };
+  const ctx = { tokens: { XLM: TOKEN, USDC: StrKey.encodeContract(Buffer.alloc(32, 3)) }, records: StrKey.encodeContract(Buffer.alloc(32, 4)) };
+  const TREASURY = StrKey.encodeContract(Buffer.alloc(32, 9));
   const pk = toBase64Key(keypairFromSeed(seed(3)).publicKey);
   const actions: Action[] = [
     { type: "transfer", token: "XLM", from: VAULT, to: Keypair.random().publicKey(), amount: "15" },
@@ -126,6 +198,12 @@ describe("action checks", () => {
       expiresLedger: 99_999,
     },
     { type: "revokeAgent", account: VAULT, agent: "ab".repeat(32) },
+    { type: "signDocument", signer: VAULT, document: "cd".repeat(32) },
+    { type: "revokeDocument", signer: TREASURY, document: "cd".repeat(32) },
+    { type: "addSigner", treasury: TREASURY, publicKey: pk },
+    { type: "removeSigner", treasury: TREASURY, signer: "ef".repeat(32) },
+    { type: "replaceSigner", treasury: TREASURY, signer: "ef".repeat(32), publicKey: pk },
+    { type: "setThreshold", treasury: TREASURY, threshold: 2 },
   ];
 
   function entryOf(action: Action, opts: { signer?: string; sub?: boolean } = {}) {
@@ -164,13 +242,17 @@ describe("action checks", () => {
   });
 
   it("refuses a call that differs in any argument", () => {
-    const [transfer, , addAgent] = actions;
+    const [transfer, , addAgent, , sign, , , , , threshold] = actions;
     expect(entryMatchesAction(entryOf({ ...transfer, amount: "16" } as Action), transfer, ctx)).toBe(false);
     expect(entryMatchesAction(entryOf({ ...transfer, token: "USDC" } as Action), transfer, ctx)).toBe(false);
     expect(
       entryMatchesAction(entryOf({ ...addAgent, limits: [{ token: "USDC", amount: "1000" }] } as Action), addAgent, ctx),
     ).toBe(false);
     expect(entryMatchesAction(entryOf({ ...addAgent, recipients: [] } as Action), addAgent, ctx)).toBe(false);
+    expect(entryMatchesAction(entryOf({ ...sign, type: "revokeDocument" } as Action), sign, ctx)).toBe(false);
+    expect(entryMatchesAction(entryOf({ ...threshold, threshold: 1 } as Action), threshold, ctx)).toBe(false);
     expect(entryMatchesAction("not xdr", transfer, ctx)).toBe(false);
+    // Document actions need the registry.
+    expect(entryMatchesAction(entryOf(sign), sign, { tokens: ctx.tokens })).toBe(false);
   });
 });

@@ -1,16 +1,36 @@
-import { describe, expect, it } from "vitest";
-import { Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
-import { keypairFromSeed, toBase64 } from "@kikko/sdk";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { Address, Keypair, nativeToScVal, StrKey, xdr } from "@stellar/stellar-sdk";
+import {
+  keyHash,
+  keypairFromSeed,
+  signTreasuryApproval,
+  toBase64,
+  toHex,
+  type Action,
+} from "@kikko/sdk";
+import { ActivityStore } from "../src/activity.js";
 import type { Deployment } from "../src/config.js";
+import { ProposalStore } from "../src/proposals.js";
 import { BadRequest, Relayer } from "../src/relayer.js";
 import { eventErrorCodes, simulationMessage } from "../src/stellar.js";
 
+const dirs: string[] = [];
+afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
+const tempDir = () => {
+  const d = mkdtempSync(join(tmpdir(), "kikko-"));
+  dirs.push(d);
+  return d;
+};
+
 const PASSPHRASE = "Test SDF Network ; September 2015";
-const OTHER = StrKey.encodeContract(Buffer.alloc(32, 9));
+const TREASURY = StrKey.encodeContract(Buffer.alloc(32, 9));
 const VAULT = StrKey.encodeContract(Buffer.alloc(32, 8));
 const XLM = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 
-function deployment(): Deployment {
+function deployment(features = true): Deployment {
   return {
     network: "testnet",
     networkPassphrase: PASSPHRASE,
@@ -21,8 +41,41 @@ function deployment(): Deployment {
     accountWasmHash: "00".repeat(32),
     tokens: { XLM, USDC: StrKey.encodeContract(Buffer.alloc(32, 6)) },
     usdcIssuer: "",
-    features: { agents: true },
+    ...(features
+      ? {
+          treasuryWasmHash: "11".repeat(32),
+          records: StrKey.encodeContract(Buffer.alloc(32, 5)),
+          features: { agents: true, treasury: true, records: true },
+        }
+      : {}),
   };
+}
+
+function entryFor(address: string): xdr.SorobanAuthorizationEntry {
+  return new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+      new xdr.SorobanAddressCredentials({
+        address: new Address(address).toScAddress(),
+        nonce: 77n,
+        signatureExpirationLedger: 0,
+        signature: xdr.ScVal.scvVoid(),
+      }),
+    ),
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+        new xdr.InvokeContractArgs({
+          contractAddress: new Address(XLM).toScAddress(),
+          functionName: "transfer",
+          args: [
+            nativeToScVal(address, { type: "address" }),
+            nativeToScVal(Keypair.random().publicKey(), { type: "address" }),
+            nativeToScVal(10n, { type: "i128" }),
+          ],
+        }),
+      ),
+      subInvocations: [],
+    }),
+  });
 }
 
 /** Name and arguments of a contract call. */
@@ -30,6 +83,167 @@ function callOf(func: xdr.HostFunction) {
   if (func.type !== "hostFunctionTypeInvokeContract") throw new Error(func.type);
   return { fn: func.invokeContract.functionName.toString(), args: func.invokeContract.args };
 }
+
+const bytesHex = (v: xdr.ScVal) => {
+  if (v.type !== "scvBytes") throw new Error(v.type);
+  return Buffer.from(v.bytes.value).toString("hex");
+};
+
+/** A relayer whose chain calls are answered locally. */
+function fakeRelayer(signerSeeds: number[], threshold: number, proposalFile: string | null = null) {
+  const r = new Relayer(deployment(), Keypair.random(), { payers: 1, friendbotUrl: null, proposalFile });
+  const keys = signerSeeds.map((n) => keypairFromSeed(new Uint8Array(32).fill(n)));
+  const byId = new Map(keys.map((k) => [toHex(keyHash(k.publicKey)), k.publicKey]));
+  const state = { threshold, signers: byId, submitted: [] as string[][], latest: 1000 };
+  const f = r as unknown as Record<string, unknown>;
+  f.view = async (func: xdr.HostFunction) => {
+    const { fn, args } = callOf(func);
+    if (fn === "threshold") return state.threshold;
+    if (fn === "signers") return [...state.signers.keys()].sort().map((h) => Buffer.from(h, "hex"));
+    if (fn === "signer_key") return state.signers.get(bytesHex(args[0]));
+    if (fn === "is_treasury") return true;
+    if (fn === "is_account") return false;
+    throw new Error(`unexpected view ${fn}`);
+  };
+  f.record = async (action: Action) => ({
+    func: xdr.HostFunction.hostFunctionTypeInvokeContract(
+      new xdr.InvokeContractArgs({ contractAddress: new Address(XLM).toScAddress(), functionName: "transfer", args: [] }),
+    ),
+    signer: action.type === "transfer" ? action.from : TREASURY,
+    entries: [entryFor(TREASURY)],
+    latestLedger: state.latest,
+  });
+  (r.chain.server as unknown as Record<string, unknown>).getLatestLedger = async () => ({ sequence: state.latest });
+  r.submit = async (_action: Action, signed: string[]) => {
+    state.submitted.push(signed);
+    return { hash: "ab".repeat(32), ledger: state.latest + 1 };
+  };
+  return { r, keys, state };
+}
+
+const transfer: Action = { type: "transfer", token: "XLM", from: TREASURY, to: Keypair.random().publicKey(), amount: "10" };
+
+describe("treasury proposals", () => {
+  it("collects verified approvals and runs once the threshold is met", async () => {
+    const { r, keys, state } = fakeRelayer([1, 2, 3], 2);
+    const p = await r.propose(transfer);
+    expect(p.status).toBe("open");
+    expect(p.validUntilLedger).toBeGreaterThan(state.latest);
+    // Nobody has approved yet, so it is not listed.
+    expect(r.proposalList(TREASURY)).toHaveLength(0);
+
+    const approve = (i: number) => signTreasuryApproval(p.authEntries, p.validUntilLedger, PASSPHRASE, keys[i]);
+    let now = await r.approve(p.id, approve(0));
+    expect(now.status).toBe("open");
+    expect(now.approvals.map((a) => a.signer)).toEqual([toHex(keyHash(keys[0].publicKey))]);
+    expect(r.proposalList(TREASURY)).toHaveLength(1);
+    // The API never hands out the signatures.
+    expect(JSON.stringify(now)).not.toContain(approve(0).signatures[0].slice(0, 40));
+
+    // The same signer twice still counts once.
+    now = await r.approve(p.id, approve(0));
+    expect(now.approvals).toHaveLength(1);
+    expect(state.submitted).toHaveLength(0);
+
+    // A signature from someone else under a member's id is refused.
+    const forged = { ...approve(1), signatures: approve(2).signatures };
+    await expect(r.approve(p.id, forged)).rejects.toThrow(/not valid/);
+    // A non-member is refused.
+    const outsider = keypairFromSeed(new Uint8Array(32).fill(42));
+    await expect(
+      r.approve(p.id, signTreasuryApproval(p.authEntries, p.validUntilLedger, PASSPHRASE, outsider)),
+    ).rejects.toThrow(/not a signer/);
+
+    now = await r.approve(p.id, approve(2));
+    expect(now.status).toBe("executed");
+    expect(now.hash).toBe("ab".repeat(32));
+    expect(state.submitted).toHaveLength(1);
+    // The submitted entry carries both approvals, sorted by signer id.
+    const entry = xdr.SorobanAuthorizationEntry.fromXdr(state.submitted[0][0], "base64");
+    if (entry.credentials.type !== "sorobanCredentialsAddressV2") throw new Error();
+    expect(entry.credentials.addressV2.signatureExpirationLedger).toBe(p.validUntilLedger);
+    const sig = entry.credentials.addressV2.signature;
+    if (sig.type !== "scvVec") throw new Error(sig.type);
+    expect(sig.vec).toHaveLength(2);
+    await expect(r.approve(p.id, approve(1))).rejects.toThrow(/executed/);
+  });
+
+  it("ignores approvals from removed signers and retries after a failure", async () => {
+    const { r, keys, state } = fakeRelayer([1, 2, 3], 2);
+    const p = await r.propose(transfer);
+    const approve = (i: number) => signTreasuryApproval(p.authEntries, p.validUntilLedger, PASSPHRASE, keys[i]);
+    await r.approve(p.id, approve(0));
+    // Signer 0 leaves the treasury before the second approval.
+    state.signers.delete(toHex(keyHash(keys[0].publicKey)));
+    let now = await r.approve(p.id, approve(1));
+    expect(now.status).toBe("open");
+    expect(state.submitted).toHaveLength(0);
+
+    const failing = r.submit;
+    r.submit = async () => {
+      throw new BadRequest("Insufficient balance");
+    };
+    now = await r.approve(p.id, approve(2));
+    expect(now.status).toBe("failed");
+    expect(now.error).toBe("Insufficient balance");
+    r.submit = failing;
+    now = await r.executeProposal(p.id);
+    expect(now.status).toBe("executed");
+  });
+
+  it("expires proposals whose signature window has passed", async () => {
+    const { r, keys, state } = fakeRelayer([1, 2], 2);
+    const p = await r.propose(transfer);
+    await r.approve(p.id, signTreasuryApproval(p.authEntries, p.validUntilLedger, PASSPHRASE, keys[0]));
+    state.latest = p.validUntilLedger;
+    await expect(
+      r.approve(p.id, signTreasuryApproval(p.authEntries, p.validUntilLedger, PASSPHRASE, keys[1])),
+    ).rejects.toThrow(/expired/);
+    expect(r.proposal(p.id).status).toBe("expired");
+  });
+
+  it("only accepts treasury actions and needs the feature", async () => {
+    const { r } = fakeRelayer([1], 1);
+    (r as unknown as Record<string, unknown>).isTreasury = async () => false;
+    await expect(r.propose(transfer)).rejects.toThrow(/treasury actions/);
+
+    const plain = new Relayer(deployment(false), Keypair.random(), { payers: 1, friendbotUrl: null });
+    expect(plain.info().features).toEqual({ agents: false, treasury: false, records: false });
+    await expect(plain.propose(transfer)).rejects.toThrow(/not available/);
+    await expect(plain.agents(VAULT)).rejects.toThrow(/not available/);
+    await expect(plain.documentRecords("00".repeat(32))).rejects.toThrow(/not available/);
+  });
+});
+
+describe("ProposalStore", () => {
+  it("persists, and a run cut short by a restart is marked failed", () => {
+    const file = join(tempDir(), "proposals.json");
+    const a = new ProposalStore(file);
+    const p = a.create({ treasury: TREASURY, action: transfer, authEntries: [], validUntilLedger: 500, threshold: 1 });
+    p.approvals.push({ signer: "aa", signatures: [], at: "" });
+    p.status = "executing";
+    a.saveNow();
+    const b = new ProposalStore(file);
+    expect(b.get(p.id)?.status).toBe("failed");
+    expect(b.list(TREASURY)).toHaveLength(1);
+  });
+
+  it("drops stale drafts and limits open proposals", () => {
+    const s = new ProposalStore(null);
+    const draft = s.create({ treasury: TREASURY, action: transfer, authEntries: [], validUntilLedger: 500, threshold: 1 });
+    draft.createdAt = new Date(Date.now() - 31 * 60_000).toISOString();
+    s.prune(100);
+    expect(s.get(draft.id)).toBeUndefined();
+    for (let i = 0; i < 20; i++) {
+      const p = s.create({ treasury: TREASURY, action: transfer, authEntries: [], validUntilLedger: 500, threshold: 1 });
+      p.approvals.push({ signer: "aa", signatures: [], at: "" });
+    }
+    expect(s.hasRoom(TREASURY)).toBe(false);
+    expect(s.hasRoom(VAULT)).toBe(true);
+    s.prune(500);
+    expect(s.hasRoom(TREASURY)).toBe(true);
+  });
+});
 
 describe("agent actions", () => {
   function vaultRelayer() {
@@ -77,8 +291,9 @@ describe("agent actions", () => {
       { ...base, periodLedgers: 0 },
       { ...base, expiresLedger: -1 },
       { ...base, publicKey: "AAAA" },
-      { ...base, account: OTHER },
+      { ...base, account: TREASURY },
       { type: "revokeAgent", account: VAULT, agent: "xyz" },
+      { type: "signDocument", signer: VAULT, document: "12" },
     ];
     for (const action of bad) {
       await expect(hostFunction(action), JSON.stringify(action).slice(0, 80)).rejects.toBeInstanceOf(BadRequest);
@@ -86,10 +301,29 @@ describe("agent actions", () => {
   });
 });
 
+describe("treasury membership index", () => {
+  it("tracks joins and leaves and survives restarts", () => {
+    const file = join(tempDir(), "activity.json");
+    const a = new ActivityStore(file, "CF");
+    a.setMember("T1", "k1", true);
+    a.setMember("T2", "k1", true);
+    a.setMember("T1", "k2", true);
+    a.setMember("T1", "k1", false);
+    expect(a.treasuriesOf("k1")).toEqual(["T2"]);
+    a.saveNow();
+    const b = new ActivityStore(file, "CF");
+    expect(b.treasuriesOf("k1")).toEqual(["T2"]);
+    expect(b.treasuriesOf("k2")).toEqual(["T1"]);
+    expect(b.treasuriesOf("none")).toEqual([]);
+  });
+});
+
 describe("error messages", () => {
   it("explains Kikko contract errors, also inside a failed account check", () => {
     const failedCheck = "HostError: Error(Auth, InvalidAction)\nEvent log:\n failed account authentication with error Error(Contract, #104)";
     expect(simulationMessage(failedCheck)).toMatch(/spending limit/);
+    expect(simulationMessage("HostError: Error(Contract, #202)")).toBe("Not enough approvals yet");
+    expect(simulationMessage("HostError: Error(Contract, #302)")).toMatch(/already signed/);
     expect(simulationMessage("HostError: Error(Auth, InvalidAction)")).toMatch(/rejected the signature/);
     expect(simulationMessage("HostError: Error(Contract, #10)")).toBe("Insufficient balance");
   });
@@ -120,5 +354,20 @@ describe("error messages", () => {
     expect(simulationMessage("HostError: Error(Auth, InvalidAction)", events)).toMatch(/spending limit/);
     expect(simulationMessage("HostError: Error(Auth, InvalidAction)", [])).toMatch(/rejected the signature/);
     expect(eventErrorCodes(undefined)).toEqual([]);
+  });
+});
+
+describe("proposal races", () => {
+  it("runs once even when approvals arrive together or late", async () => {
+    const { r, keys, state } = fakeRelayer([1, 2, 3], 2);
+    const p = await r.propose(transfer);
+    const approve = (i: number) => signTreasuryApproval(p.authEntries, p.validUntilLedger, PASSPHRASE, keys[i]);
+    await r.approve(p.id, approve(0));
+    const both = await Promise.all([r.approve(p.id, approve(1)), r.approve(p.id, approve(2))]);
+    expect(both.every((x) => x.status === "executed" || x.status === "executing")).toBe(true);
+    expect(state.submitted).toHaveLength(1);
+    expect(r.proposal(p.id).status).toBe("executed");
+    await expect(r.executeProposal(p.id)).rejects.toThrow(/executed/);
+    expect(state.submitted).toHaveLength(1);
   });
 });

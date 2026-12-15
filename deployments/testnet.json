@@ -11,7 +11,11 @@
     "USDC": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA"
   },
   "usdcIssuer": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+  "treasuryWasmHash": "b7b3f011a23a2ddc7c16bb033c297400dfb8f47c816dfd2e7246bbadcf7c7435",
+  "records": "CDIPMR26AY6S3EGJ6VVTFIUVNZEEZL5XLPVIUSTC5255RE46BW46O3KO",
   "features": {
-    "agents": true
+    "agents": true,
+    "treasury": true,
+    "records": true
   }
 }

@@ -22,6 +22,7 @@ import {
 } from "@kikko/sdk";
 import { infoDisagrees, pinInfo, relayer } from "./lib/config";
 import { readOnChainKeyHash, verifyVaultOnChain } from "./lib/chainRead";
+import { parseVerifyHash, VERIFY_HASH } from "./lib/verify";
 import { errorMessage, isAmbiguousSubmitError, isNetworkError, nextPaint, sleep, withRetry } from "./lib/format";
 import {
   clearVault,
@@ -39,8 +40,19 @@ export type Screen =
   | "deposit"
   | "migrate"
   | "settings"
+  | "treasury"
+  | "records"
   | "create"
-  | "restore";
+  | "restore"
+  /** Public page that explains Kikko, in a simple and a detailed version. */
+  | "how"
+  /** Public page: check who signed a file. Opened by `#/verify` or `#/verify/<hash>`. */
+  | "verify";
+
+/** True when the address bar points at the verification page. */
+function onVerifyHash(): boolean {
+  return typeof window !== "undefined" && parseVerifyHash(window.location.hash) !== null;
+}
 
 /** The unlocked account. The keypair lives in memory only and is never persisted. */
 export interface Session {
@@ -167,7 +179,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [vault, setVault] = useState<StoredVault | null>(() => loadVault());
   const [session, setSessionState] = useState<Session | null>(null);
-  const [screen, setScreen] = useState<Screen>("home");
+  const [screen, setScreen] = useState<Screen>(() => (onVerifyHash() ? "verify" : "home"));
   const sessionRef = useRef<Session | null>(null);
   const offlineRef = useRef(false);
   const busyRef = useRef(false);
@@ -255,7 +267,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [info === null, markOffline]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A verification link opened or typed while the app is running switches to that page;
+  // going back past it returns home.
+  useEffect(() => {
+    const onHash = () => {
+      const toVerify = onVerifyHash();
+      setScreen((cur) => (toVerify ? "verify" : cur === "verify" ? "home" : cur));
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  // Leaving the verification page in the app (back link, lock, ...) drops its link from the address bar.
+  useEffect(() => {
+    if (screen !== "verify" && onVerifyHash()) {
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    }
+  }, [screen]);
+
   const go = useCallback((s: Screen) => {
+    // Give the verification page its own address, so it can be shared and the back button works.
+    if (s === "verify" && !onVerifyHash()) window.history.pushState(window.history.state, "", VERIFY_HASH);
     setScreen(s);
     window.scrollTo({ top: 0 });
   }, []);

@@ -65,6 +65,12 @@ export function Welcome() {
           text="Protect the funds of a normal wallet in one transaction."
           onClick={() => go("migrate")}
         />
+        <Choice
+          icon="check"
+          title="Verify a signed file"
+          text="Check who signed a file and when. No wallet needed."
+          onClick={() => go("verify")}
+        />
       </div>
 
       <ul className="pillars">
@@ -81,6 +87,17 @@ export function Welcome() {
           <span>Recover with 24 words</span>
         </li>
       </ul>
+
+      <button type="button" className="choice hiw-teaser" onClick={() => go("how")}>
+        <span className="choice-icon">
+          <Icon name="spark" size={20} />
+        </span>
+        <span className="choice-body">
+          <strong>New here? See how Kikko works</strong>
+          <span>A 1-minute plain-language tour, plus a detailed technical version.</span>
+        </span>
+        <Icon name="back" size={16} />
+      </button>
     </Page>
   );
 }

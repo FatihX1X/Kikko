@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["pq-account", "pq-factory"]
+members = ["pq-account", "pq-factory", "pq-treasury", "pq-records"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,4 +1,4 @@
-import type { Action, InvocationSummary, RelayerInfo, TokenSymbol } from "@kikko/sdk";
+import { fromBase64, keyFingerprint, type Action, type InvocationSummary, type RelayerInfo, type TokenSymbol } from "@kikko/sdk";
 import { displayAmount, shortAddress } from "./format";
 
 export function tokenSymbolOf(info: RelayerInfo, contract: string): TokenSymbol | null {
@@ -69,4 +69,48 @@ export function ledgerToDate(ledger: number, latestLedger: number, now = Date.no
 
 export function formatDate(d: Date): string {
   return d.toLocaleDateString("en", { year: "numeric", month: "short", day: "numeric" });
+}
+
+export function formatDateTime(d: Date): string {
+  return d.toLocaleString("en", { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function keyId(publicKeyB64: string): string {
+  try {
+    return keyFingerprint(fromBase64(publicKeyB64));
+  } catch {
+    return "unknown key";
+  }
+}
+
+/** One readable sentence for a vault or treasury action. */
+export function describeAction(action: Action): string {
+  switch (action.type) {
+    case "transfer":
+      try {
+        return `Send ${displayAmount(action.amount)} ${action.token} to ${shortAddress(action.to, 6, 6)}`;
+      } catch {
+        return `Send ${action.token} to ${shortAddress(action.to, 6, 6)}`;
+      }
+    case "addSigner":
+      return `Add signer ${keyId(action.publicKey)}`;
+    case "removeSigner":
+      return `Remove signer ${formatId(action.signer)}`;
+    case "replaceSigner":
+      return `Replace signer ${formatId(action.signer)} with ${keyId(action.publicKey)}`;
+    case "setThreshold":
+      return `Require ${action.threshold} ${action.threshold === 1 ? "approval" : "approvals"}`;
+    case "addAgent":
+      return "Add an agent key";
+    case "revokeAgent":
+      return `Remove agent key ${formatId(action.agent)}`;
+    case "signDocument":
+      return `Sign document ${formatId(action.document)}`;
+    case "revokeDocument":
+      return `Withdraw signature on document ${formatId(action.document)}`;
+    case "rotate":
+      return "Rotate the owner key";
+    default:
+      return "Unknown action";
+  }
 }

@@ -28,6 +28,8 @@ export const PINNED = {
   tokens: { XLM: deployment.tokens.XLM, USDC: deployment.tokens.USDC },
   usdcIssuer: deployment.usdcIssuer,
   explorer: deployment.explorer,
+  /** The signed-records registry, when this deployment has one. */
+  records: (deployment as { records?: string }).records,
   /** The fee payer's address. Only used as the source account of read-only simulations. */
   relayer: deployment.relayer,
 } as const;

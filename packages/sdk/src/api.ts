@@ -17,6 +17,8 @@ export interface RelayerInfo {
   tokens: Record<TokenSymbol, string>;
   usdcIssuer: string;
   explorer: string;
+  /** The signed-records registry, when deployed. */
+  records?: string;
   /** Which optional contract features this deployment has. */
   features: RelayerFeatures;
 }
@@ -24,6 +26,10 @@ export interface RelayerInfo {
 export interface RelayerFeatures {
   /** Vaults support agent keys. */
   agents: boolean;
+  /** The factory can deploy N-of-M treasuries. */
+  treasury: boolean;
+  /** The signed-records registry is deployed. */
+  records: boolean;
 }
 
 /** Per-period spending cap for one token, for an agent key. */
@@ -37,7 +43,7 @@ export type Action =
   | {
       type: "transfer";
       token: TokenSymbol;
-      /** The Kikko vault (C...) sending the funds. */
+      /** The Kikko vault or treasury (C...) sending the funds. */
       from: string;
       /** Any Stellar address, G... or C.... */
       to: string;
@@ -64,7 +70,19 @@ export type Action =
       /** Last ledger the agent can sign in. */
       expiresLedger: number;
     }
-  | { type: "revokeAgent"; account: string; /** Hex agent id. */ agent: string };
+  | { type: "revokeAgent"; account: string; /** Hex agent id. */ agent: string }
+  | {
+      /** Record on-chain that a vault or treasury signs a document hash. */
+      type: "signDocument";
+      signer: string;
+      /** Hex SHA-256 of the document. */
+      document: string;
+    }
+  | { type: "revokeDocument"; signer: string; document: string }
+  | { type: "addSigner"; treasury: string; /** Base64 public key. */ publicKey: string }
+  | { type: "removeSigner"; treasury: string; /** Hex signer id. */ signer: string }
+  | { type: "replaceSigner"; treasury: string; signer: string; publicKey: string }
+  | { type: "setThreshold"; treasury: string; threshold: number };
 
 export interface DeployRequest {
   /** Base64 ML-DSA-65 public key. */
@@ -121,8 +139,10 @@ export interface ActivityItem {
   time: string;
   /**
    * in / out: a token transfer to or from the account.
-   * rotate: the owner key was rotated. created: the vault was deployed.
+   * rotate: the owner key was rotated. created: the vault or treasury was deployed.
    * agent_added / agent_revoked: an agent key was given or taken away.
+   * signed / unsigned: a document was signed or the signature withdrawn.
+   * treasury: a treasury changed its signers or threshold.
    */
   kind:
     | "in"
@@ -130,7 +150,10 @@ export interface ActivityItem {
     | "rotate"
     | "created"
     | "agent_added"
-    | "agent_revoked";
+    | "agent_revoked"
+    | "signed"
+    | "unsigned"
+    | "treasury";
   token: TokenSymbol | null;
   /** Amount in stroops (integer string) for in / out, otherwise null. */
   amount: string | null;
@@ -177,6 +200,84 @@ export interface AgentsResponse {
   vault: string;
   agents: AgentInfo[];
   latestLedger: number;
+}
+
+export interface TreasuryDeployRequest {
+  /** Base64 ML-DSA-65 public keys of the signers. */
+  signers: string[];
+  threshold: number;
+  /** Hex, 32 random bytes chosen by the creator. */
+  salt: string;
+}
+
+export interface TreasuryDeployResponse {
+  address: string;
+  hash: string;
+}
+
+export interface TreasuryResponse {
+  address: string;
+  threshold: number;
+  /** Hex signer ids, ascending. */
+  signers: string[];
+  balances: Record<TokenSymbol, string>;
+}
+
+export interface TreasuriesResponse {
+  keyHash: string;
+  /** Treasuries the key is currently a signer of, as far as the relayer has seen. */
+  treasuries: string[];
+}
+
+export type ProposalStatus = "open" | "executing" | "executed" | "failed" | "expired";
+
+/**
+ * A treasury action waiting for approvals. The relayer only coordinates:
+ * every approval is checked again on-chain when the action runs.
+ */
+export interface Proposal {
+  id: string;
+  treasury: string;
+  action: Action;
+  /** Base64 unsigned entries every signer approves. */
+  authEntries: string[];
+  /** Expiration ledger all approvals are made for. */
+  validUntilLedger: number;
+  threshold: number;
+  approvals: TreasuryApprovalRecord[];
+  status: ProposalStatus;
+  hash?: string;
+  /** Sent but not yet confirmed when the relayer replied. */
+  pending?: boolean;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TreasuryApprovalRecord {
+  /** Hex signer id. */
+  signer: string;
+  at: string;
+}
+
+export interface ProposalsResponse {
+  proposals: Proposal[];
+}
+
+export interface DocumentAttestation {
+  signer: string;
+  ledger: number;
+  /** Seconds since the Unix epoch. */
+  timestamp: number;
+  /** Hex hash of the vault key that signed; null for a treasury. */
+  keyHash: string | null;
+  /** Ledger the signature was withdrawn in; 0 while it stands. */
+  revokedLedger: number;
+}
+
+export interface DocumentRecordsResponse {
+  document: string;
+  attestations: DocumentAttestation[];
 }
 
 export interface ApiError {

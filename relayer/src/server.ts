@@ -8,6 +8,8 @@ const relayer = new Relayer(loadDeployment(), loadRelayerKey(), {
   payers: Number(process.env.RELAYER_PAYERS ?? 4),
   activityFile:
     process.env.ACTIVITY_FILE ?? fileURLToPath(new URL("../data/activity.json", import.meta.url)),
+  proposalFile:
+    process.env.PROPOSAL_FILE ?? fileURLToPath(new URL("../data/proposals.json", import.meta.url)),
 });
 
 // Log and keep serving: a background job failing must not take the API down.

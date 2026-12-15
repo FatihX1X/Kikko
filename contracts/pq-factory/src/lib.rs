@@ -2,12 +2,13 @@
 //!
 //! Deploys Kikko vault accounts at deterministic addresses and keeps the
 //! `sha256(public key) -> account` index wallets use to find an account from
-//! its recovery phrase. It also offers `migrate`, which moves several token
-//! balances from a classic `G...` account into a Kikko account under a single
-//! signature.
+//! its recovery phrase. It also deploys N-of-M treasuries and publishes their
+//! signer changes, and offers `migrate`, which moves several token balances
+//! from a classic `G...` account into a Kikko account or treasury under a
+//! single signature.
 #![no_std]
 
-soroban_sdk::contractmeta!(key = "Description", val = "Kikko factory: deploys Kikko vaults");
+soroban_sdk::contractmeta!(key = "Description", val = "Kikko factory: deploys Kikko vaults and treasuries");
 
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Bytes,
@@ -29,6 +30,10 @@ pub enum DataKey {
     Account(BytesN<32>),
     /// Marks an address as an account deployed by this factory.
     Deployed(Address),
+    /// Wasm hash of the treasury contract this factory deploys.
+    TreasuryWasm,
+    /// Marks an address as a treasury deployed by this factory.
+    Treasury(Address),
 }
 
 #[contracterror]
@@ -42,6 +47,8 @@ pub enum FactoryError {
     KeyInUse = 4,
     LengthMismatch = 5,
     NothingToMigrate = 6,
+    TreasuryExists = 7,
+    NotATreasury = 8,
 }
 
 #[contractevent(topics = ["account_created"])]
@@ -61,8 +68,35 @@ pub struct Migrated {
     pub amounts: Vec<i128>,
 }
 
+#[contractevent(topics = ["treasury_created"])]
+pub struct TreasuryCreated {
+    #[topic]
+    pub treasury: Address,
+    pub threshold: u32,
+    /// `sha256` of each signer's public key.
+    pub signers: Vec<BytesN<32>>,
+}
+
+/// A signer joined (`added`) or left a treasury. Lets a wallet find the
+/// treasuries its key belongs to.
+#[contractevent(topics = ["treasury_member"])]
+pub struct TreasuryMember {
+    #[topic]
+    pub treasury: Address,
+    #[topic]
+    pub signer: BytesN<32>,
+    pub added: bool,
+}
+
 #[contract]
 pub struct PqFactory;
+
+/// Salt for a treasury: domain-separated so it can never equal a vault's.
+fn treasury_salt(env: &Env, salt: &BytesN<32>) -> BytesN<32> {
+    let mut bytes = Bytes::from_slice(env, b"kikko:treasury:");
+    bytes.append(&salt.clone().into());
+    env.crypto().sha256(&bytes).to_bytes()
+}
 
 fn key_hash(env: &Env, public_key: &BytesN<PUBLIC_KEY_LEN>) -> BytesN<32> {
     let bytes: Bytes = public_key.clone().into();
@@ -99,8 +133,9 @@ fn set_persistent<V: soroban_sdk::IntoVal<Env, soroban_sdk::Val>>(
 
 #[contractimpl]
 impl PqFactory {
-    pub fn __constructor(env: Env, account_wasm: BytesN<32>) {
+    pub fn __constructor(env: Env, account_wasm: BytesN<32>, treasury_wasm: BytesN<32>) {
         env.storage().instance().set(&DataKey::AccountWasm, &account_wasm);
+        env.storage().instance().set(&DataKey::TreasuryWasm, &treasury_wasm);
         extend_instance(&env);
     }
 
@@ -153,6 +188,73 @@ impl PqFactory {
         get_persistent::<bool>(&env, &DataKey::Deployed(account)).unwrap_or(false)
     }
 
+    /// Deploys an N-of-M treasury. `signers` are ML-DSA-65 public keys and
+    /// `salt` is any 32 random bytes chosen by the creator. Anyone may call
+    /// this; only the signers can ever move the treasury's funds.
+    pub fn deploy_treasury(
+        env: Env,
+        signers: Vec<BytesN<PUBLIC_KEY_LEN>>,
+        threshold: u32,
+        salt: BytesN<32>,
+    ) -> Result<Address, FactoryError> {
+        extend_instance(&env);
+        let deployer = env.deployer().with_current_contract(treasury_salt(&env, &salt));
+        if env.storage().persistent().has(&DataKey::Treasury(deployer.deployed_address())) {
+            return Err(FactoryError::TreasuryExists);
+        }
+        let wasm: BytesN<32> = env.storage().instance().get(&DataKey::TreasuryWasm).unwrap();
+        let mut ids = Vec::new(&env);
+        for public_key in signers.iter() {
+            ids.push_back(key_hash(&env, &public_key));
+        }
+        // The treasury's constructor checks the signers and threshold.
+        let treasury = deployer.deploy_contract(
+            ContractExecutable::Wasm(wasm),
+            (env.current_contract_address(), signers, threshold),
+        );
+        set_persistent(&env, &DataKey::Treasury(treasury.clone()), &true);
+        TreasuryCreated {
+            treasury: treasury.clone(),
+            threshold,
+            signers: ids,
+        }
+        .publish(&env);
+        Ok(treasury)
+    }
+
+    /// The address `deploy_treasury` creates for `salt`.
+    pub fn predict_treasury(env: Env, salt: BytesN<32>) -> Address {
+        env.deployer()
+            .with_current_contract(treasury_salt(&env, &salt))
+            .deployed_address()
+    }
+
+    /// Whether `treasury` was deployed by this factory.
+    pub fn is_treasury(env: Env, treasury: Address) -> bool {
+        get_persistent::<bool>(&env, &DataKey::Treasury(treasury)).unwrap_or(false)
+    }
+
+    /// Called by a treasury when a signer joins or leaves.
+    pub fn treasury_member(
+        env: Env,
+        treasury: Address,
+        signer: BytesN<32>,
+        added: bool,
+    ) -> Result<(), FactoryError> {
+        treasury.require_auth();
+        if !Self::is_treasury(env.clone(), treasury.clone()) {
+            return Err(FactoryError::NotATreasury);
+        }
+        extend_instance(&env);
+        TreasuryMember {
+            treasury,
+            signer,
+            added,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
     /// Called by an account when its owner key is rotated.
     pub fn reindex(
         env: Env,
@@ -184,8 +286,8 @@ impl PqFactory {
         Ok(())
     }
 
-    /// Moves `amounts[i]` of `tokens[i]` from `from` to the Kikko account `to`,
-    /// all under one authorization by `from`.
+    /// Moves `amounts[i]` of `tokens[i]` from `from` to the Kikko account or
+    /// treasury `to`, all under one authorization by `from`.
     pub fn migrate(
         env: Env,
         from: Address,
@@ -197,7 +299,7 @@ impl PqFactory {
         if tokens.len() != amounts.len() {
             return Err(FactoryError::LengthMismatch);
         }
-        if !Self::is_account(env.clone(), to.clone()) {
+        if !Self::is_account(env.clone(), to.clone()) && !Self::is_treasury(env.clone(), to.clone()) {
             return Err(FactoryError::NotAnAccount);
         }
         let mut moved = false;

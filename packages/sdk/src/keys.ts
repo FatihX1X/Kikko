@@ -17,6 +17,10 @@ export const SIGNATURE_LEN = 3309;
 export const AUTH_CONTEXT = utf8ToBytes("kikko:auth:v1");
 /** Context string agent keys sign vault authorizations with. */
 export const AGENT_CONTEXT = utf8ToBytes("kikko:agent:v1");
+/** Context string treasury approvals are signed with. */
+export const TREASURY_CONTEXT = utf8ToBytes("kikko:treasury:v1");
+/** Context string for detached document signatures (offline proofs). */
+export const DOCUMENT_CONTEXT = utf8ToBytes("kikko:document:v1");
 
 // Domain label for deriving the ML-DSA seed from the BIP-39 seed. Changing it
 // changes every key, so it is versioned.
