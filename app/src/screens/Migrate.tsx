@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { fromStroops } from "@kikko/sdk";
 import { CoinLogo } from "../components/CoinLogo";
 import { useApp } from "../state";
 import {
@@ -8,6 +9,7 @@ import {
   BusyPanel,
   Button,
   ExplorerLink,
+  Field,
   Icon,
   Page,
   Stepper,
@@ -17,7 +19,7 @@ import { Create } from "./Create";
 import { Restore } from "./Restore";
 import { UnlockForm } from "./Unlock";
 import { useClassicWallet } from "../lib/useClassicWallet";
-import { moveFunds, stageLabel, type MoveItem, type MoveStage } from "../lib/migrate";
+import { moveFunds, parseMoveAmount, stageLabel, type MoveItem, type MoveStage } from "../lib/migrate";
 import { displayAmount, errorMessage, shortAddress } from "../lib/format";
 import { useAccount } from "../lib/useAccount";
 import { useMounted } from "../lib/useMounted";
@@ -36,16 +38,26 @@ export function Migrate() {
   const [hash, setHash] = useState<string | null>(null);
   const [movedFrom, setMovedFrom] = useState<string | null>(null);
 
-  const xlm = w.amounts?.xlm ?? 0n;
-  const usdc = w.amounts?.usdc ?? 0n;
-  const hasFunds = xlm > 0n || usdc > 0n;
+  const [xlmInput, setXlmInput] = useState("");
+  const [usdcInput, setUsdcInput] = useState("");
+
+  const maxXlm = w.amounts?.xlm ?? 0n;
+  const maxUsdc = w.amounts?.usdc ?? 0n;
+  const hasFunds = maxXlm > 0n || maxUsdc > 0n;
+  const hasUsdcLine = w.account?.usdc != null;
+
+  const xlmParsed = useMemo(() => parseMoveAmount(xlmInput, maxXlm, "XLM"), [xlmInput, maxXlm]);
+  const usdcParsed = useMemo(() => parseMoveAmount(usdcInput, maxUsdc, "USDC"), [usdcInput, maxUsdc]);
+  const xlm = xlmParsed.value;
+  const usdc = usdcParsed.value;
+  const amountsOk = !xlmParsed.error && !usdcParsed.error && (xlm > 0n || usdc > 0n);
 
   const summaryText = [xlm > 0n && `${displayAmount(xlm)} XLM`, usdc > 0n && `${displayAmount(usdc)} USDC`]
     .filter(Boolean)
     .join(" and ");
 
   async function run() {
-    if (!info || !w.address || !session || inflight.current) return;
+    if (!info || !w.address || !session || !amountsOk || inflight.current) return;
     if (networkMismatch) {
       setError("This Kikko service points to a different network. Moving funds is turned off.");
       return;
@@ -56,7 +68,7 @@ export function Migrate() {
     const items: MoveItem[] = [
       { token: info.tokens.XLM, amount: xlm },
       { token: info.tokens.USDC, amount: usdc },
-    ];
+    ].filter((i) => i.amount > 0n);
     try {
       const res = await moveFunds({
         info,
@@ -101,7 +113,7 @@ export function Migrate() {
               <h2>Move to a post-quantum vault</h2>
               <p className="lead-sm">
                 Your Stellar account is protected by an Ed25519 key, which a quantum computer could
-                break. Move everything to a post-quantum vault in one minute.
+                break. Move your funds to a post-quantum vault in one minute. You choose how much.
               </p>
             </div>
             <ul className="steps-list">
@@ -112,7 +124,7 @@ export function Migrate() {
                 <span>2</span> Open or create your Kikko vault.
               </li>
               <li>
-                <span>3</span> Approve one transaction that moves your XLM and USDC.
+                <span>3</span> Choose how much XLM and USDC to move, then approve one transaction.
               </li>
             </ul>
             <Alert kind="info">
@@ -140,12 +152,39 @@ export function Migrate() {
               </Alert>
             )}
             {w.account && hasFunds && (
-              <div className="move-summary">
-                <span className="muted">Will move</span>
-                <strong>{summaryText}</strong>
+              <div className="stack">
+                <div className="field">
+                  <span className="field-label">How much to move</span>
+                  <span className="field-hint">
+                    Leave a field empty to keep that token where it is. "Max" moves everything that can leave
+                    the account.
+                  </span>
+                </div>
+                <AmountField
+                  symbol="XLM"
+                  value={xlmInput}
+                  onChange={setXlmInput}
+                  max={maxXlm}
+                  error={xlmParsed.error}
+                />
+                {hasUsdcLine && (
+                  <AmountField
+                    symbol="USDC"
+                    value={usdcInput}
+                    onChange={setUsdcInput}
+                    max={maxUsdc}
+                    error={usdcParsed.error}
+                  />
+                )}
+                {amountsOk && (
+                  <div className="move-summary">
+                    <span className="muted">Will move</span>
+                    <strong>{summaryText}</strong>
+                  </div>
+                )}
               </div>
             )}
-            <Button block disabled={!w.account || !hasFunds} onClick={() => setStep(2)}>
+            <Button block disabled={!w.account || !amountsOk} onClick={() => setStep(2)}>
               Continue
             </Button>
           </>
@@ -229,8 +268,16 @@ export function Migrate() {
               account stays valid.
             </Alert>
             {error && <Alert kind="error">{error}</Alert>}
-            <Button block onClick={() => void run()} disabled={!hasFunds || networkMismatch}>
-              <Icon name="shield" size={16} /> Move to my vault
+            {!amountsOk && (
+              <Alert kind="warn">
+                The amounts no longer fit this account's balance. Change them before moving.
+              </Alert>
+            )}
+            <Button block onClick={() => void run()} disabled={!amountsOk || networkMismatch}>
+              <Icon name="shield" size={16} /> {summaryText ? `Move ${summaryText} to my vault` : "Move to my vault"}
+            </Button>
+            <Button block variant="quiet" onClick={() => setStep(1)}>
+              Change amounts
             </Button>
           </>
         )}
@@ -243,6 +290,39 @@ export function Migrate() {
         )}
       </div>
     </Page>
+  );
+}
+
+function AmountField({
+  symbol,
+  value,
+  onChange,
+  max,
+  error,
+}: {
+  symbol: "XLM" | "USDC";
+  value: string;
+  onChange: (v: string) => void;
+  max: bigint;
+  error: string | null;
+}) {
+  return (
+    <Field label={symbol} error={error} hint={`You can move up to ${displayAmount(max)} ${symbol}`}>
+      <div className="input-with-btn">
+        <input
+          inputMode="decimal"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="0.0"
+          autoComplete="off"
+          aria-label={`${symbol} amount to move`}
+          disabled={max <= 0n}
+        />
+        <button type="button" className="chip-btn" disabled={max <= 0n} onClick={() => onChange(fromStroops(max))}>
+          Max
+        </button>
+      </div>
+    </Field>
   );
 }
 

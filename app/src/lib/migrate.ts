@@ -7,7 +7,8 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import type { RelayerInfo } from "@kikko/sdk";
-import { sleep } from "./format";
+import { toStroops } from "@kikko/sdk";
+import { displayAmount, errorMessage, normalizeAmount, sleep } from "./format";
 import { signWithWallet } from "./wallet";
 
 export interface MoveItem {
@@ -15,6 +16,21 @@ export interface MoveItem {
   token: string;
   /** Amount in stroops, must be > 0. */
   amount: bigint;
+}
+
+export type ParsedMoveAmount = { value: bigint; error: string | null };
+
+/** Empty means "move none of it". Never more than what can leave the account. */
+export function parseMoveAmount(input: string, max: bigint, symbol: string): ParsedMoveAmount {
+  if (!input.trim()) return { value: 0n, error: null };
+  try {
+    const v = BigInt(toStroops(normalizeAmount(input)));
+    if (v < 0n) return { value: 0n, error: "Amount cannot be negative" };
+    if (v > max) return { value: 0n, error: `More than you can move (${displayAmount(max)} ${symbol})` };
+    return { value: v, error: null };
+  } catch (e) {
+    return { value: 0n, error: errorMessage(e) };
+  }
 }
 
 /** Signs a transaction envelope (base64 XDR) and returns the signed envelope XDR. */
