@@ -19,6 +19,8 @@ export interface RelayerInfo {
   explorer: string;
   /** The signed-records registry, when deployed. */
   records?: string;
+  /** The XLM/USDC swap pool, when deployed. */
+  swap?: string;
   /** Which optional contract features this deployment has. */
   features: RelayerFeatures;
 }
@@ -30,6 +32,8 @@ export interface RelayerFeatures {
   treasury: boolean;
   /** The signed-records registry is deployed. */
   records: boolean;
+  /** The XLM/USDC swap pool is deployed. Missing on older relayers. */
+  swap?: boolean;
 }
 
 /** Per-period spending cap for one token, for an agent key. */
@@ -82,7 +86,17 @@ export type Action =
   | { type: "addSigner"; treasury: string; /** Base64 public key. */ publicKey: string }
   | { type: "removeSigner"; treasury: string; /** Hex signer id. */ signer: string }
   | { type: "replaceSigner"; treasury: string; signer: string; publicKey: string }
-  | { type: "setThreshold"; treasury: string; threshold: number };
+  | { type: "setThreshold"; treasury: string; threshold: number }
+  | {
+      /** Swap one token for the other in the Kikko pool, from a vault. */
+      type: "swap";
+      account: string;
+      tokenIn: TokenSymbol;
+      /** Stroops paid in, integer string. */
+      amountIn: string;
+      /** Fewest stroops of the other token to accept; the swap fails below it. */
+      minOut: string;
+    };
 
 export interface DeployRequest {
   /** Base64 ML-DSA-65 public key. */
@@ -278,6 +292,18 @@ export interface DocumentAttestation {
 export interface DocumentRecordsResponse {
   document: string;
   attestations: DocumentAttestation[];
+}
+
+export interface SwapQuoteResponse {
+  tokenIn: TokenSymbol;
+  tokenOut: TokenSymbol;
+  /** Stroops, integer strings. */
+  amountIn: string;
+  amountOut: string;
+  /** What the pool holds right now, in stroops. */
+  reserves: Record<TokenSymbol, string>;
+  /** Fee kept by the pool, in thousandths of the amount paid in. */
+  feePerMille: number;
 }
 
 export interface ApiError {

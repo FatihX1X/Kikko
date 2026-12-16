@@ -28,12 +28,12 @@ const EXPIRED = /expir|stale/i;
 
 /** The contract ids the wallet checks actions against: always the pinned ones. */
 export function actionContext(info: RelayerInfo): ActionContext {
-  return { tokens: info.tokens, records: info.records };
+  return { tokens: info.tokens, records: info.records, swap: info.swap };
 }
 
 /**
  * Throws unless every entry is exactly the action's call for the right signer
- * with no nested calls. Run this on anything a relayer hands over before signing.
+ * with no nested calls beyond the action's own. Run this on anything a relayer hands over before signing.
  */
 export function assertEntriesMatch(
   entries: (string | xdr.SorobanAuthorizationEntry)[],

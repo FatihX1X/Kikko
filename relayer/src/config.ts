@@ -18,6 +18,8 @@ export interface Deployment {
   treasuryWasmHash?: string;
   /** The signed-records registry, when deployed. */
   records?: string;
+  /** The XLM/USDC swap pool (token A is XLM, token B is USDC), when deployed. */
+  swap?: string;
   /** Optional contract features of this deployment; all off when missing. */
   features?: Partial<RelayerFeatures>;
 }
@@ -27,6 +29,7 @@ export function featuresOf(d: Deployment): RelayerFeatures {
     agents: d.features?.agents === true,
     treasury: d.features?.treasury === true && !!d.treasuryWasmHash,
     records: d.features?.records === true && !!d.records,
+    swap: d.features?.swap === true && !!d.swap,
   };
 }
 

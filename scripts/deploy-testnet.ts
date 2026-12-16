@@ -3,7 +3,8 @@
 //   2. uploads the vault, treasury, factory and records wasm,
 //   3. creates the factory and the signed-records registry and extends their life,
 //   4. makes sure the USDC asset contract exists,
-//   5. writes the public ids to deployments/testnet.json.
+//   5. creates the XLM/USDC swap pool and fills it with liquidity,
+//   6. writes the public ids to deployments/testnet.json.
 // Build the contracts first: `cd contracts && stellar contract build`.
 // Re-run it after a testnet reset.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -13,6 +14,7 @@ import { Address, Asset, hash, Keypair, nativeToScVal, Operation, xdr } from "@s
 import { Chain, invokeContract } from "../relayer/src/stellar.js";
 import { DEPLOYMENT_FILE, type Deployment } from "../relayer/src/config.js";
 import { KEEP_ALIVE_LEDGERS } from "../relayer/src/relayer.js";
+import { setupSwapPool } from "./swap-pool.js";
 
 const RPC_URL = "https://soroban-testnet.stellar.org";
 const PASSPHRASE = "Test SDF Network ; September 2015";
@@ -116,6 +118,7 @@ async function main() {
     XLM: await ensureAssetContract(kp, Asset.native()),
     USDC: await ensureAssetContract(kp, new Asset("USDC", USDC_ISSUER)),
   };
+  const swap = await setupSwapPool({ chain, deployer: kp, tokens, usdcIssuer: USDC_ISSUER });
 
   const deployment: Deployment = {
     network: "testnet",
@@ -129,7 +132,8 @@ async function main() {
     usdcIssuer: USDC_ISSUER,
     treasuryWasmHash: Buffer.from(treasuryWasmHash).toString("hex"),
     records,
-    features: { agents: true, treasury: true, records: true },
+    swap,
+    features: { agents: true, treasury: true, records: true, swap: true },
   };
   mkdirSync(dirname(DEPLOYMENT_FILE), { recursive: true });
   writeFileSync(DEPLOYMENT_FILE, JSON.stringify(deployment, null, 2) + "\n");

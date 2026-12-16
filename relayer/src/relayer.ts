@@ -25,6 +25,7 @@ import {
   type RelayerFeatures,
   type RelayerInfo,
   type SubmitResponse,
+  type SwapQuoteResponse,
   type TokenSymbol,
   type TreasuriesResponse,
   type TreasuryApproval,
@@ -40,6 +41,8 @@ import { Chain, invokeContract, RejectedError, type Restorer } from "./stellar.j
 export class BadRequest extends Error {}
 
 const TOKENS: TokenSymbol[] = ["XLM", "USDC"];
+/** The swap pool's fee, as set in its contract. */
+const SWAP_FEE_PER_MILLE = 3;
 const MAX_I128 = (1n << 127n) - 1n;
 const MAINTAIN_EVERY_MS = 10 * 60_000;
 const EXTEND_EVERY_MS = 6 * 60 * 60_000;
@@ -117,6 +120,7 @@ export class Relayer {
       keys.push(code(this.deployment.accountWasmHash));
       if (this.features.treasury) keys.push(code(this.deployment.treasuryWasmHash!));
       if (this.features.records) keys.push(...(await this.chain.contractKeys(this.deployment.records!)));
+      if (this.features.swap) keys.push(...(await this.chain.contractKeys(this.deployment.swap!)));
       await this.pool.run((payer) => this.chain.extendTtl(keys, KEEP_ALIVE_LEDGERS, payer));
       console.log("[relayer] factory and account code kept alive");
     } catch (e) {
@@ -151,6 +155,7 @@ export class Relayer {
       usdcIssuer: d.usdcIssuer,
       explorer: d.explorer,
       ...(this.features.records ? { records: d.records } : {}),
+      ...(this.features.swap ? { swap: d.swap } : {}),
       features: this.features,
     };
   }
@@ -280,7 +285,7 @@ export class Relayer {
   /** The host function for an action, after checking it is one we sponsor. */
   private async hostFunction(action: Action): Promise<{ func: xdr.HostFunction; signer: string }> {
     const signer = await this.validate(action);
-    const ctx = { tokens: this.deployment.tokens, records: this.deployment.records };
+    const ctx = { tokens: this.deployment.tokens, records: this.deployment.records, swap: this.deployment.swap };
     return { signer, func: callHostFunction(actionCall(action, ctx)) };
   }
 
@@ -295,6 +300,15 @@ export class Relayer {
         parseAmount(action.amount);
         await this.requireKikkoSigner(action.from, "Sender is not a Kikko account");
         return action.from;
+      }
+      case "swap": {
+        this.require("swap");
+        if (!TOKENS.includes(action.tokenIn)) throw new BadRequest("Unsupported token");
+        parseAmount(action.amountIn);
+        // A swap always names the least it accepts: never sign one without a floor.
+        parseAmount(action.minOut);
+        await this.requireVault(action.account);
+        return action.account;
       }
       case "rotate":
         decodePublicKey(action.newPublicKey);
@@ -415,11 +429,11 @@ export class Relayer {
 
     const op = this.chain.invokeOp(func, signed);
     const sent = await this.pool.run((payer) => this.chain.submit(op, payer));
-    this.recordSubmitted(action, sent.hash, sent.ledger || latestLedger);
+    this.recordSubmitted(action, sent.hash, sent.ledger || latestLedger, sent.returnValue);
     return sent.pending ? { hash: sent.hash, ledger: 0, pending: true } : { hash: sent.hash, ledger: sent.ledger };
   }
 
-  private recordSubmitted(action: Action, hash: string, ledger: number) {
+  private recordSubmitted(action: Action, hash: string, ledger: number, returnValue?: unknown) {
     const base = { hash, ledger, time: new Date().toISOString(), token: null, amount: null, counterparty: null };
     const note = (address: string, kind: ActivityItem["kind"], key: string | null = null) =>
       this.activityStore.add(address, { ...base, id: activityId(hash, kind, key), kind });
@@ -439,6 +453,25 @@ export class Relayer {
           kind: "in",
           counterparty: action.from,
         });
+        return;
+      }
+      case "swap": {
+        // Shown at once; the transfer follower later sees the same two transfers.
+        const pool = this.deployment.swap!;
+        const tokenOut: TokenSymbol = action.tokenIn === "XLM" ? "USDC" : "XLM";
+        const leg = (kind: "in" | "out", token: TokenSymbol, amount: string) =>
+          this.activityStore.add(action.account, {
+            hash,
+            ledger,
+            time: base.time,
+            id: activityId(hash, kind, token),
+            kind,
+            token,
+            amount,
+            counterparty: pool,
+          });
+        leg("out", action.tokenIn, BigInt(action.amountIn).toString());
+        if (typeof returnValue === "bigint") leg("in", tokenOut, returnValue.toString());
         return;
       }
       case "rotate":
@@ -696,6 +729,32 @@ export class Relayer {
     } finally {
       this.proposals.touch(p);
     }
+  }
+
+  // --------------------------------------------------------------- swap
+
+  /** What `amountIn` of `tokenIn` gets from the pool now, with the pool's reserves. */
+  async swapQuote(tokenIn: unknown, amountIn: unknown): Promise<SwapQuoteResponse> {
+    this.require("swap");
+    if (!TOKENS.includes(tokenIn as TokenSymbol)) throw new BadRequest("Unsupported token");
+    const symbolIn = tokenIn as TokenSymbol;
+    const amount = parseAmount(amountIn);
+    const pool = this.deployment.swap!;
+    const [out, reserves] = await Promise.all([
+      this.view<bigint>(
+        invokeContract(pool, "quote", [addr(this.deployment.tokens[symbolIn]), nativeToScVal(amount, { type: "i128" })]),
+      ),
+      this.view<[bigint, bigint]>(invokeContract(pool, "reserves", [])),
+    ]);
+    return {
+      tokenIn: symbolIn,
+      tokenOut: symbolIn === "XLM" ? "USDC" : "XLM",
+      amountIn: amount.toString(),
+      amountOut: BigInt(out).toString(),
+      // The pool was created with XLM as token A and USDC as token B.
+      reserves: { XLM: BigInt(reserves[0]).toString(), USDC: BigInt(reserves[1]).toString() },
+      feePerMille: SWAP_FEE_PER_MILLE,
+    };
   }
 
   // ------------------------------------------------------------ records

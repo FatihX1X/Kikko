@@ -288,7 +288,7 @@ const TOKEN_ERRORS: Record<string, string> = {
   "13": "The recipient has no trustline for this asset",
 };
 
-// Kikko contract errors (vault 101+, treasury 201+, records 301+). Their
+// Kikko contract errors (vault 101+, treasury 201+, records 301+, swap 401+). Their
 // ranges do not overlap the token errors above.
 const KIKKO_ERRORS: Record<string, string> = {
   "101": "The vault rejected the signature",
@@ -313,6 +313,12 @@ const KIKKO_ERRORS: Record<string, string> = {
   "302": "This document is already signed by this account",
   "303": "There is no signature to withdraw",
   "304": "This document already has the maximum number of signatures",
+  "401": "Enter an amount greater than zero",
+  "402": "The swap pool does not trade this token",
+  "403": "The price moved before your swap went through. Nothing was swapped; get a new quote and try again",
+  "404": "The swap pool cannot fill this amount. Try a different amount",
+  "405": "Choose two different tokens",
+  "406": "This amount is too large to swap",
 };
 
 /**

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { Address, Keypair, nativeToScVal, StrKey, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, nativeToScVal, scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
 import {
   keyHash,
   keypairFromSeed,
@@ -29,6 +29,7 @@ const PASSPHRASE = "Test SDF Network ; September 2015";
 const TREASURY = StrKey.encodeContract(Buffer.alloc(32, 9));
 const VAULT = StrKey.encodeContract(Buffer.alloc(32, 8));
 const XLM = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+const POOL = StrKey.encodeContract(Buffer.alloc(32, 4));
 
 function deployment(features = true): Deployment {
   return {
@@ -45,7 +46,8 @@ function deployment(features = true): Deployment {
       ? {
           treasuryWasmHash: "11".repeat(32),
           records: StrKey.encodeContract(Buffer.alloc(32, 5)),
-          features: { agents: true, treasury: true, records: true },
+          swap: POOL,
+          features: { agents: true, treasury: true, records: true, swap: true },
         }
       : {}),
   };
@@ -208,7 +210,7 @@ describe("treasury proposals", () => {
     await expect(r.propose(transfer)).rejects.toThrow(/treasury actions/);
 
     const plain = new Relayer(deployment(false), Keypair.random(), { payers: 1, friendbotUrl: null });
-    expect(plain.info().features).toEqual({ agents: false, treasury: false, records: false });
+    expect(plain.info().features).toEqual({ agents: false, treasury: false, records: false, swap: false });
     await expect(plain.propose(transfer)).rejects.toThrow(/not available/);
     await expect(plain.agents(VAULT)).rejects.toThrow(/not available/);
     await expect(plain.documentRecords("00".repeat(32))).rejects.toThrow(/not available/);
@@ -315,6 +317,49 @@ describe("treasury membership index", () => {
     expect(b.treasuriesOf("k1")).toEqual(["T2"]);
     expect(b.treasuriesOf("k2")).toEqual(["T1"]);
     expect(b.treasuriesOf("none")).toEqual([]);
+  });
+});
+
+describe("swaps", () => {
+  const swap = { type: "swap" as const, account: VAULT, tokenIn: "XLM" as const, amountIn: "1000", minOut: "900" };
+
+  it("builds the pool call for a vault and lists the pool in info", async () => {
+    const r = new Relayer(deployment(), Keypair.random(), { payers: 1, friendbotUrl: null });
+    r.isKikkoAccount = async (a: string) => a === VAULT;
+    const hostFunction = (r as unknown as { hostFunction(a: unknown): Promise<{ func: xdr.HostFunction; signer: string }> })
+      .hostFunction.bind(r);
+    const { func, signer } = await hostFunction(swap);
+    expect(signer).toBe(VAULT);
+    const { fn, args } = callOf(func);
+    expect(fn).toBe("swap");
+    expect(args.map((a) => scValToNative(a))).toEqual([VAULT, XLM, 1000n, 900n]);
+    expect(r.info().swap).toBe(POOL);
+    expect(r.info().features.swap).toBe(true);
+
+    for (const bad of [
+      { ...swap, minOut: "0" },
+      { ...swap, minOut: undefined },
+      { ...swap, amountIn: "-1" },
+      { ...swap, tokenIn: "BTC" },
+      { ...swap, account: TREASURY },
+    ]) {
+      await expect(hostFunction(bad), JSON.stringify(bad)).rejects.toBeInstanceOf(BadRequest);
+    }
+    await expect(r.swapQuote("BTC", "10")).rejects.toBeInstanceOf(BadRequest);
+    await expect(r.swapQuote("XLM", "0")).rejects.toBeInstanceOf(BadRequest);
+  });
+
+  it("is off without a pool", async () => {
+    const r = new Relayer(deployment(false), Keypair.random(), { payers: 1, friendbotUrl: null });
+    r.isKikkoAccount = async () => true;
+    expect(r.info().swap).toBeUndefined();
+    expect(r.info().features.swap).toBe(false);
+    await expect(r.swapQuote("XLM", "10")).rejects.toThrow(/not available/);
+  });
+
+  it("explains pool errors", () => {
+    expect(simulationMessage("HostError: Error(Contract, #403)")).toMatch(/price moved/);
+    expect(simulationMessage("HostError: Error(Contract, #404)")).toMatch(/cannot fill/);
   });
 });
 

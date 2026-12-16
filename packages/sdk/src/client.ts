@@ -12,6 +12,8 @@ import type {
   ProposalsResponse,
   RelayerInfo,
   SubmitResponse,
+  SwapQuoteResponse,
+  TokenSymbol,
   TreasuriesResponse,
   TreasuryDeployResponse,
   TreasuryResponse,
@@ -138,6 +140,11 @@ export class RelayerClient {
   /** Retries running a proposal that has enough approvals. */
   executeProposal(id: string) {
     return this.request<Proposal>(`/api/proposals/${id}/execute`, {});
+  }
+
+  /** What `amountIn` stroops of `tokenIn` would get from the swap pool right now. */
+  swapQuote(tokenIn: TokenSymbol, amountIn: string) {
+    return this.request<SwapQuoteResponse>(`/api/swap/quote?tokenIn=${tokenIn}&amountIn=${encodeURIComponent(amountIn)}`);
   }
 
   /** On-chain signatures of a document hash (hex). */

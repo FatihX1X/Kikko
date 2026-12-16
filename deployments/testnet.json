@@ -16,6 +16,8 @@
   "features": {
     "agents": true,
     "treasury": true,
-    "records": true
-  }
+    "records": true,
+    "swap": true
+  },
+  "swap": "CBLE6FYDF5L7IUIOGVB55YGQ3OOOCLBC4X6YC4SECMFHUQMUEL3WOXD5"
 }

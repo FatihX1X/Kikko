@@ -56,15 +56,21 @@ type Phase = "form" | "preparing" | "review" | "signing" | "done" | "unsure";
 class SentUnsure extends Error {}
 
 export function Send() {
-  const { session, info, go, offline, health, networkMismatch } = useApp();
+  const { session, info, go, offline, health, networkMismatch, sendPrefill, clearSendPrefill } = useApp();
   const mounted = useMounted();
   const inflight = useRef(false);
   const address = session!.address;
   const { data, refresh } = useAccount(address);
 
-  const [token, setToken] = useState<TokenSymbol>("XLM");
-  const [to, setTo] = useState("");
-  const [amount, setAmount] = useState("");
+  // Paying a request from a link fills the form in once; the user still reviews and signs.
+  const [request] = useState(sendPrefill);
+  useEffect(() => {
+    if (sendPrefill) clearSendPrefill();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const [token, setToken] = useState<TokenSymbol>(request?.token ?? "XLM");
+  const [to, setTo] = useState(request?.to ?? "");
+  const [amount, setAmount] = useState(request?.amount ? fromStroops(request.amount) : "");
   const [phase, setPhase] = useState<Phase>("form");
   const [error, setError] = useState<string | null>(null);
   const [prepared, setPrepared] = useState<Prepared | null>(null);
@@ -245,6 +251,12 @@ export function Send() {
               <h2>Send</h2>
               <p className="muted">Gasless. The relayer pays the network fee.</p>
             </div>
+            {request && (
+              <Alert kind="info" title="Paying a request">
+                Filled in from a payment link{request.note ? `: “${request.note}”` : ""}. Check the recipient and
+                amount before you sign.
+              </Alert>
+            )}
             <form
               className="stack"
               onSubmit={(e) => {

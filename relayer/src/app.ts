@@ -117,6 +117,11 @@ export function createApp(relayer: Relayer) {
     handle((req) => relayer.approve(String(req.params.id), req.body)),
   );
   app.post("/api/proposals/:id/execute", submitLimit, handle((req) => relayer.executeProposal(String(req.params.id))));
+  app.get(
+    "/api/swap/quote",
+    readLimit,
+    handle((req) => relayer.swapQuote(req.query.tokenIn, req.query.amountIn)),
+  );
   app.get("/api/records/:document", readLimit, handle((req) => relayer.documentRecords(String(req.params.document))));
   app.post("/api/prepare", readLimit, handle((req) => relayer.prepare(req.body?.action)));
   app.post(

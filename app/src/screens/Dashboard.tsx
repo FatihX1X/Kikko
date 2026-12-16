@@ -27,7 +27,7 @@ function Action({ icon, label, to, disabled }: { icon: IconName; label: string; 
   );
 }
 
-function activityText(a: ActivityItem): string {
+function activityText(a: ActivityItem, pool?: string): string {
   let amount = "";
   try {
     if (a.amount !== null && a.token) amount = `${displayAmount(a.amount)} ${a.token}`;
@@ -35,6 +35,10 @@ function activityText(a: ActivityItem): string {
     amount = a.token ?? "";
   }
   const other = a.counterparty ? shortAddress(a.counterparty, 6, 4) : "";
+  // A swap shows up as two legs: tokens out to the pool and tokens back from it.
+  if (pool && a.counterparty === pool && (a.kind === "in" || a.kind === "out")) {
+    return a.kind === "out" ? `Swapped ${amount}`.trim() : `Got ${amount} from a swap`.trim();
+  }
   switch (a.kind) {
     case "in":
       return `Received ${amount}${other ? ` from ${other}` : ""}`.trim();
@@ -97,7 +101,7 @@ function ActivityList({ items, info }: { items: ActivityItem[]; info: RelayerInf
                 <Icon name={activityIcon(a.kind)} size={16} />
               </span>
               <div className="activity-main">
-                <span className="activity-text" title={a.counterparty ?? undefined}>{activityText(a)}</span>
+                <span className="activity-text" title={a.counterparty ?? undefined}>{activityText(a, info?.swap)}</span>
                 <span className="muted small">{relativeTime(a.time)}</span>
               </div>
               <ExplorerLink href={`${info.explorer}/tx/${a.hash}`}>View</ExplorerLink>
@@ -175,17 +179,18 @@ export function Dashboard() {
             {error && <Alert kind="error">{error}</Alert>}
           </section>
 
-          {!vaultGone && activity && info && <ActivityList items={activity} info={info} />}
-
           <section className="actions">
             <Action icon="send" label="Send" to="send" disabled={offline || vaultGone} />
             <Action icon="receive" label="Receive" to="receive" />
             <Action icon="deposit" label="Deposit" to="deposit" />
+            {info?.features?.swap === true && !!info.swap && <Action icon="swap" label="Swap" to="swap" disabled={offline || vaultGone} />}
             <Action icon="move" label="Move account" to="migrate" />
             {info?.features?.treasury === true && <Action icon="users" label="Treasury" to="treasury" disabled={offline || vaultGone} />}
             {info?.features?.records === true && !!info.records && <Action icon="doc" label="Signed records" to="records" disabled={offline || vaultGone} />}
             <Action icon="settings" label="Settings" to="settings" />
           </section>
+
+          {!vaultGone && activity && info && <ActivityList items={activity} info={info} />}
         </div>
 
         <aside className="panel security">

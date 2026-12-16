@@ -1,8 +1,8 @@
 // End-to-end check against testnet and a running relayer:
 //   create vault -> migrate from a classic account -> gasless send ->
 //   rotate key -> old key rejected -> recover with new phrase -> send again,
-// then, when the deployment has them: agent keys, an N-of-M treasury and
-// signed records.
+// then, when the deployment has them: agent keys, an N-of-M treasury,
+// signed records and XLM/USDC swaps.
 // Usage: npm run relayer   (in another terminal)
 //        npm run e2e
 import {
@@ -281,7 +281,7 @@ async function main() {
 }
 
 async function newFeatures(info: RelayerInfo, vault: string, owner: PqKeypair, recipient: string) {
-  const features = info.features ?? { agents: false, treasury: false, records: false };
+  const features = info.features ?? { agents: false, treasury: false, records: false, swap: false };
   const xlm = async (address: string) => BigInt((await client.account(address)).balances.XLM);
   const own = (action: Action) => client.execute(action, vault, owner, info.networkPassphrase);
 
@@ -410,6 +410,44 @@ async function newFeatures(info: RelayerInfo, vault: string, owner: PqKeypair, r
     const withdrawn = recs.attestations.find((a) => a.signer === vault);
     if (!withdrawn || withdrawn.revokedLedger === 0) throw new Error("withdrawal not recorded");
     console.log(`${recs.attestations.length} record(s); vault's withdrawn at ledger ${withdrawn.revokedLedger}`);
+  }
+
+  if (features.swap && info.swap) {
+    const pool = info.swap;
+    const balances = async () => (await client.account(vault)).balances;
+
+    step("swap: 10 XLM for USDC inside the vault, gasless");
+    const before = await balances();
+    const quote = await client.swapQuote("XLM", toStroops("10"));
+    const minOut = ((BigInt(quote.amountOut) * 99n) / 100n).toString();
+    const swapped = await own({ type: "swap", account: vault, tokenIn: "XLM", amountIn: toStroops("10"), minOut });
+    const after = await balances();
+    const gotUsdc = BigInt(after.USDC) - BigInt(before.USDC);
+    if (BigInt(before.XLM) - BigInt(after.XLM) !== BigInt(toStroops("10"))) throw new Error("vault did not pay exactly 10 XLM");
+    if (gotUsdc < BigInt(minOut)) throw new Error(`got ${gotUsdc} USDC stroops, less than ${minOut}`);
+    console.log(`tx ${swapped.hash}; 10 XLM -> ${fromStroops(gotUsdc)} USDC (quoted ${fromStroops(quote.amountOut)})`);
+
+    step("a swap that asks for more than the pool pays is refused, nothing moves");
+    const greedy = await client.swapQuote("XLM", toStroops("1"));
+    await expectFailure(() =>
+      own({ type: "swap", account: vault, tokenIn: "XLM", amountIn: toStroops("1"), minOut: (BigInt(greedy.amountOut) * 2n).toString() }),
+    );
+    const unchanged = await balances();
+    if (unchanged.XLM !== after.XLM || unchanged.USDC !== after.USDC) throw new Error("a refused swap moved funds");
+
+    step("swap the USDC back to XLM");
+    const back = await client.swapQuote("USDC", gotUsdc.toString());
+    await own({ type: "swap", account: vault, tokenIn: "USDC", amountIn: gotUsdc.toString(), minOut: ((BigInt(back.amountOut) * 99n) / 100n).toString() });
+    const end = await balances();
+    if (end.USDC !== before.USDC) throw new Error("USDC did not go back");
+    console.log(`back to ${fromStroops(end.XLM)} XLM (the pool keeps a 0.3% fee each way)`);
+
+    step("swaps show in the activity list as two legs with the pool");
+    const items = (await client.activity(vault)).items.filter((a) => a.counterparty === pool);
+    if (!items.some((a) => a.kind === "out" && a.token === "XLM") || !items.some((a) => a.kind === "in" && a.token === "USDC")) {
+      throw new Error("swap legs missing from activity");
+    }
+    console.log(`${items.length} swap leg(s) in activity`);
   }
 }
 

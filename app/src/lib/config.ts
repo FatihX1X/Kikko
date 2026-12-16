@@ -30,6 +30,8 @@ export const PINNED = {
   explorer: deployment.explorer,
   /** The signed-records registry, when this deployment has one. */
   records: (deployment as { records?: string }).records,
+  /** The XLM/USDC swap pool, when this deployment has one. */
+  swap: (deployment as { swap?: string }).swap,
   /** The fee payer's address. Only used as the source account of read-only simulations. */
   relayer: deployment.relayer,
 } as const;
@@ -44,6 +46,8 @@ export function pinInfo(i: RelayerInfo): RelayerInfo {
     tokens: { ...PINNED.tokens },
     usdcIssuer: PINNED.usdcIssuer,
     explorer: PINNED.explorer,
+    // The pool receives what you swap: never take its address from the relayer.
+    swap: PINNED.swap,
   };
 }
 

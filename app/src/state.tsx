@@ -23,6 +23,7 @@ import {
 import { infoDisagrees, pinInfo, relayer } from "./lib/config";
 import { readOnChainKeyHash, verifyVaultOnChain } from "./lib/chainRead";
 import { parseVerifyHash, VERIFY_HASH } from "./lib/verify";
+import { parsePayHash, type PayRequest, type PayRoute } from "./lib/payment";
 import { errorMessage, isAmbiguousSubmitError, isNetworkError, nextPaint, sleep, withRetry } from "./lib/format";
 import {
   clearVault,
@@ -42,16 +43,31 @@ export type Screen =
   | "settings"
   | "treasury"
   | "records"
+  | "swap"
   | "create"
   | "restore"
   /** Public page that explains Kikko, in a simple and a detailed version. */
   | "how"
   /** Public page: check who signed a file. Opened by `#/verify` or `#/verify/<hash>`. */
-  | "verify";
+  | "verify"
+  /** A payment request opened from a `#/pay/<address>?…` link. */
+  | "pay";
 
 /** True when the address bar points at the verification page. */
 function onVerifyHash(): boolean {
   return typeof window !== "undefined" && parseVerifyHash(window.location.hash) !== null;
+}
+
+/** The payment request in the address bar, if any. */
+function payRoute(): PayRoute | null {
+  return typeof window === "undefined" ? null : parsePayHash(window.location.hash);
+}
+
+/** The page a link opens, from the address bar. */
+function linkedScreen(): Screen | null {
+  if (onVerifyHash()) return "verify";
+  if (payRoute()) return "pay";
+  return null;
 }
 
 /** The unlocked account. The keypair lives in memory only and is never persisted. */
@@ -144,6 +160,15 @@ interface AppState {
   screen: Screen;
   go: (screen: Screen) => void;
 
+  /** The payment request opened from a link: null when none, `invalid` when the link is broken. */
+  payRoute: PayRoute | null;
+  /** Filled into the Send screen once, when paying a request from the vault. */
+  sendPrefill: PayRequest | null;
+  /** Opens Send filled in with `req`. */
+  payFromVault: (req: PayRequest) => void;
+  /** Called by Send once it has used the prefill. */
+  clearSendPrefill: () => void;
+
   /** Decrypts the keystore and keeps the keypair in memory. */
   unlock: (password: string) => Promise<void>;
   lock: () => void;
@@ -179,7 +204,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [vault, setVault] = useState<StoredVault | null>(() => loadVault());
   const [session, setSessionState] = useState<Session | null>(null);
-  const [screen, setScreen] = useState<Screen>(() => (onVerifyHash() ? "verify" : "home"));
+  const [screen, setScreen] = useState<Screen>(() => linkedScreen() ?? "home");
+  const [pay, setPay] = useState<PayRoute | null>(() => payRoute());
+  const [sendPrefill, setSendPrefill] = useState<PayRequest | null>(null);
   const sessionRef = useRef<Session | null>(null);
   const offlineRef = useRef(false);
   const busyRef = useRef(false);
@@ -267,23 +294,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [info === null, markOffline]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A verification link opened or typed while the app is running switches to that page;
-  // going back past it returns home.
+  // A verification or payment link opened or typed while the app is running switches to
+  // that page; going back past it returns home.
   useEffect(() => {
     const onHash = () => {
-      const toVerify = onVerifyHash();
-      setScreen((cur) => (toVerify ? "verify" : cur === "verify" ? "home" : cur));
+      const linked = linkedScreen();
+      if (linked === "pay") setPay(payRoute());
+      setScreen((cur) => linked ?? (cur === "verify" || cur === "pay" ? "home" : cur));
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // Leaving the verification page in the app (back link, lock, ...) drops its link from the address bar.
+  // Leaving a linked page in the app (back link, lock, ...) drops its link from the address bar.
   useEffect(() => {
-    if (screen !== "verify" && onVerifyHash()) {
+    const linked = linkedScreen();
+    if (linked && screen !== linked) {
       window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
     }
   }, [screen]);
+
+  const payFromVault = useCallback((req: PayRequest) => {
+    setSendPrefill(req);
+    setScreen("send");
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const clearSendPrefill = useCallback(() => setSendPrefill(null), []);
 
   const go = useCallback((s: Screen) => {
     // Give the verification page its own address, so it can be shared and the back button works.
@@ -497,13 +534,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
       session,
       screen,
       go,
+      payRoute: pay,
+      sendPrefill,
+      payFromVault,
+      clearSendPrefill,
       unlock,
       lock,
       forget,
       createVault,
       rotateKey,
     }),
-    [info, networkMismatch, infoError, offline, health, vault, session, screen, go, unlock, lock, forget, createVault, rotateKey],
+    [
+      info,
+      networkMismatch,
+      infoError,
+      offline,
+      health,
+      vault,
+      session,
+      screen,
+      go,
+      pay,
+      sendPrefill,
+      payFromVault,
+      clearSendPrefill,
+      unlock,
+      lock,
+      forget,
+      createVault,
+      rotateKey,
+    ],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

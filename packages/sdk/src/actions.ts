@@ -8,6 +8,8 @@ export interface ActionContext {
   tokens: Record<TokenSymbol, string>;
   /** The signed-records registry, for document actions. */
   records?: string;
+  /** The swap pool, for swaps. */
+  swap?: string;
 }
 
 /** The contract call an action makes. */
@@ -15,6 +17,8 @@ export interface ActionCall {
   contract: string;
   fn: string;
   args: xdr.ScVal[];
+  /** Calls made under this one that the signer must approve too. */
+  sub?: ActionCall[];
 }
 
 const address = (a: string) => nativeToScVal(a, { type: "address" });
@@ -30,6 +34,7 @@ export function actionSigner(action: Action): string {
   switch (action.type) {
     case "transfer":
       return action.from;
+    case "swap":
     case "rotate":
     case "addAgent":
     case "revokeAgent":
@@ -101,6 +106,24 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
       };
     case "setThreshold":
       return { contract: action.treasury, fn: "set_threshold", args: [xdr.ScVal.scvU32(action.threshold)] };
+    case "swap": {
+      if (!ctx.swap) throw new Error("No swap pool on this deployment");
+      const tokenIn = ctx.tokens[action.tokenIn];
+      if (!tokenIn) throw new Error("Unsupported token");
+      return {
+        contract: ctx.swap,
+        fn: "swap",
+        args: [address(action.account), address(tokenIn), i128(action.amountIn), i128(action.minOut)],
+        // The pool takes what the vault pays in, which the vault approves under the swap.
+        sub: [
+          {
+            contract: tokenIn,
+            fn: "transfer",
+            args: [address(action.account), address(ctx.swap), i128(action.amountIn)],
+          },
+        ],
+      };
+    }
     default:
       throw new Error("Unsupported action");
   }
@@ -117,10 +140,25 @@ export function callHostFunction(call: ActionCall): xdr.HostFunction {
   );
 }
 
+/** The authorization tree that approves `call` and the calls under it, and nothing else. */
+export function authorizedInvocation(call: ActionCall): xdr.SorobanAuthorizedInvocation {
+  return new xdr.SorobanAuthorizedInvocation({
+    function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+      new xdr.InvokeContractArgs({
+        contractAddress: new Address(call.contract).toScAddress(),
+        functionName: call.fn,
+        args: call.args,
+      }),
+    ),
+    subInvocations: (call.sub ?? []).map(authorizedInvocation),
+  });
+}
+
 /**
  * True only when an authorization entry asks the action's signer to approve
- * exactly this action's call, with nothing nested under it. Check this
- * before signing anything a relayer hands over.
+ * exactly this action's call, with nothing nested under it beyond what the
+ * action itself needs (a swap's payment into the pool). Check this before
+ * signing anything a relayer hands over.
  */
 export function entryMatchesAction(
   entry: xdr.SorobanAuthorizationEntry | string,
@@ -130,18 +168,7 @@ export function entryMatchesAction(
   try {
     const e = typeof entry === "string" ? decodeAuthEntry(entry) : entry;
     if (entrySigner(e) !== actionSigner(action)) return false;
-    const call = actionCall(action, ctx);
-    const expected = new xdr.SorobanAuthorizedInvocation({
-      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
-        new xdr.InvokeContractArgs({
-          contractAddress: new Address(call.contract).toScAddress(),
-          functionName: call.fn,
-          args: call.args,
-        }),
-      ),
-      subInvocations: [],
-    });
-    return e.rootInvocation.equals(expected);
+    return e.rootInvocation.equals(authorizedInvocation(actionCall(action, ctx)));
   } catch {
     return false;
   }

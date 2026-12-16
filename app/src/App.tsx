@@ -15,6 +15,8 @@ import { Treasury } from "./screens/Treasury";
 import { Records } from "./screens/Records";
 import { Verify } from "./screens/Verify";
 import { HowItWorks } from "./screens/HowItWorks";
+import { Swap } from "./screens/Swap";
+import { PayRequestScreen } from "./screens/PayRequest";
 
 function Header() {
   const { session, lock, go } = useApp();
@@ -124,6 +126,8 @@ function Body() {
   if (screen === "create") return <Create />;
   if (screen === "restore") return <Restore />;
   if (screen === "migrate") return <Migrate />;
+  // A payment link: payable from this vault, or from any Stellar wallet without one.
+  if (screen === "pay") return <PayRequestScreen />;
 
   if (!vault) return <Welcome />;
   if (!session) return <Unlock />;
@@ -141,6 +145,8 @@ function Body() {
       return info.features?.treasury === true ? <Treasury /> : <Dashboard />;
     case "records":
       return info.features?.records === true && info.records ? <Records /> : <Dashboard />;
+    case "swap":
+      return info.features?.swap === true && info.swap ? <Swap /> : <Dashboard />;
     default:
       return <Dashboard />;
   }

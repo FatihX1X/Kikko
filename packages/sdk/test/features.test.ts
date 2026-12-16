@@ -3,6 +3,7 @@ import { Address, Keypair, nativeToScVal, StrKey, xdr } from "@stellar/stellar-s
 import {
   actionCall,
   actionSigner,
+  authorizedInvocation,
   entryMatchesAction,
   toBase64 as toBase64Key,
   type Action,
@@ -178,6 +179,50 @@ describe("document proofs", () => {
     expect(verifyDocumentProof({ ...proof, document: toHex(new Uint8Array(32)) })).toBe(false);
     expect(verifyDocumentProof(JSON.parse("{}"))).toBe(false);
     expect(() => signDocument(new Uint8Array(10), kp)).toThrow();
+  });
+});
+
+describe("swap checks", () => {
+  const XLM_ID = StrKey.encodeContract(Buffer.alloc(32, 2));
+  const USDC_ID = StrKey.encodeContract(Buffer.alloc(32, 3));
+  const POOL = StrKey.encodeContract(Buffer.alloc(32, 5));
+  const ctx = { tokens: { XLM: XLM_ID, USDC: USDC_ID }, swap: POOL };
+  const swap: Action = { type: "swap", account: VAULT, tokenIn: "USDC", amountIn: "500", minOut: "200" };
+
+  function entry(root: xdr.SorobanAuthorizedInvocation, signer = VAULT) {
+    return new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+        new xdr.SorobanAddressCredentials({
+          address: new Address(signer).toScAddress(),
+          nonce: 3n,
+          signatureExpirationLedger: 0,
+          signature: xdr.ScVal.scvVoid(),
+        }),
+      ),
+      rootInvocation: root,
+    }).toXdr("base64");
+  }
+
+  it("signs the swap together with the payment into the pool, and nothing else", () => {
+    const call = actionCall(swap, ctx);
+    expect(call.contract).toBe(POOL);
+    expect(call.fn).toBe("swap");
+    expect(call.sub).toHaveLength(1);
+    expect(call.sub![0].contract).toBe(USDC_ID);
+    expect(call.sub![0].fn).toBe("transfer");
+    expect(entryMatchesAction(entry(authorizedInvocation(call)), swap, ctx)).toBe(true);
+
+    // Without the payment, with a bigger payment, to someone else, or a lower floor: refused.
+    expect(entryMatchesAction(entry(authorizedInvocation({ ...call, sub: [] })), swap, ctx)).toBe(false);
+    const other = actionCall({ ...swap, amountIn: "501" } as Action, ctx);
+    expect(entryMatchesAction(entry(authorizedInvocation({ ...call, sub: other.sub })), swap, ctx)).toBe(false);
+    const thief = Keypair.random().publicKey();
+    const stolen = { ...call.sub![0], args: [call.sub![0].args[0], nativeToScVal(thief, { type: "address" }), call.sub![0].args[2]] };
+    expect(entryMatchesAction(entry(authorizedInvocation({ ...call, sub: [stolen] })), swap, ctx)).toBe(false);
+    expect(entryMatchesAction(entry(authorizedInvocation(actionCall({ ...swap, minOut: "1" } as Action, ctx))), swap, ctx)).toBe(false);
+    expect(entryMatchesAction(entry(authorizedInvocation(call), StrKey.encodeContract(Buffer.alloc(32, 9))), swap, ctx)).toBe(false);
+    // No pool on this deployment: nothing matches.
+    expect(entryMatchesAction(entry(authorizedInvocation(call)), swap, { tokens: ctx.tokens })).toBe(false);
   });
 });
 
