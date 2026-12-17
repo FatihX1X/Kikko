@@ -26,6 +26,8 @@ import {
   type RelayerInfo,
   type SubmitResponse,
   type SwapQuoteResponse,
+  type SwapPoolResponse,
+  type DepositQuoteResponse,
   type TokenSymbol,
   type TreasuriesResponse,
   type TreasuryApproval,
@@ -43,6 +45,8 @@ export class BadRequest extends Error {}
 const TOKENS: TokenSymbol[] = ["XLM", "USDC"];
 /** The swap pool's fee, as set in its contract. */
 const SWAP_FEE_PER_MILLE = 3;
+/** The swap pool's oldest usable price, in seconds, as set in its contract. */
+const SWAP_MAX_PRICE_AGE = 25 * 60 * 60;
 const MAX_I128 = (1n << 127n) - 1n;
 const MAINTAIN_EVERY_MS = 10 * 60_000;
 const EXTEND_EVERY_MS = 6 * 60 * 60_000;
@@ -310,6 +314,23 @@ export class Relayer {
         await this.requireVault(action.account);
         return action.account;
       }
+      case "addLiquidity": {
+        this.require("swap");
+        const xlm = parseAmountOrZero(action.amountXlm);
+        const usdc = parseAmountOrZero(action.amountUsdc);
+        if (xlm === 0n && usdc === 0n) throw new BadRequest("Invalid amount");
+        // Like a swap, a deposit names the least it accepts.
+        parseAmount(action.minShares);
+        await this.requireVault(action.account);
+        return action.account;
+      }
+      case "removeLiquidity":
+        this.require("swap");
+        parseAmount(action.shares);
+        parseAmountOrZero(action.minXlm);
+        parseAmountOrZero(action.minUsdc);
+        await this.requireVault(action.account);
+        return action.account;
       case "rotate":
         decodePublicKey(action.newPublicKey);
         await this.requireVault(action.account);
@@ -472,6 +493,38 @@ export class Relayer {
           });
         leg("out", action.tokenIn, BigInt(action.amountIn).toString());
         if (typeof returnValue === "bigint") leg("in", tokenOut, returnValue.toString());
+        return;
+      }
+      case "addLiquidity":
+      case "removeLiquidity": {
+        const pool = this.deployment.swap!;
+        const kind = action.type === "addLiquidity" ? "out" : "in";
+        const amounts: [TokenSymbol, unknown][] =
+          action.type === "addLiquidity"
+            ? [
+                ["XLM", action.amountXlm],
+                ["USDC", action.amountUsdc],
+              ]
+            : Array.isArray(returnValue)
+              ? [
+                  ["XLM", returnValue[0]],
+                  ["USDC", returnValue[1]],
+                ]
+              : [];
+        for (const [token, raw] of amounts) {
+          const amount = BigInt(raw as string | bigint);
+          if (amount <= 0n) continue;
+          this.activityStore.add(action.account, {
+            hash,
+            ledger,
+            time: base.time,
+            id: activityId(hash, kind, token),
+            kind,
+            token,
+            amount: amount.toString(),
+            counterparty: pool,
+          });
+        }
         return;
       }
       case "rotate":
@@ -740,11 +793,12 @@ export class Relayer {
     const symbolIn = tokenIn as TokenSymbol;
     const amount = parseAmount(amountIn);
     const pool = this.deployment.swap!;
-    const [out, reserves] = await Promise.all([
+    const [out, reserves, prices] = await Promise.all([
       this.view<bigint>(
         invokeContract(pool, "quote", [addr(this.deployment.tokens[symbolIn]), nativeToScVal(amount, { type: "i128" })]),
       ),
       this.view<[bigint, bigint]>(invokeContract(pool, "reserves", [])),
+      this.poolPrices(),
     ]);
     return {
       tokenIn: symbolIn,
@@ -754,7 +808,63 @@ export class Relayer {
       // The pool was created with XLM as token A and USDC as token B.
       reserves: { XLM: BigInt(reserves[0]).toString(), USDC: BigInt(reserves[1]).toString() },
       feePerMille: SWAP_FEE_PER_MILLE,
+      ...prices,
     };
+  }
+
+  /** The feed prices the pool trades at, and when they were produced. */
+  private async poolPrices(): Promise<Pick<SwapPoolResponse, "prices" | "priceUpdated">> {
+    const p = await this.view<RawPrices>(invokeContract(this.deployment.swap!, "prices", []));
+    return {
+      prices: { XLM: BigInt(p.price_a).toString(), USDC: BigInt(p.price_b).toString() },
+      priceUpdated: { XLM: Number(p.updated_a), USDC: Number(p.updated_b) },
+    };
+  }
+
+  /** The pool's holdings, prices and shares; with `account`'s part when given. */
+  async swapPool(account: unknown): Promise<SwapPoolResponse> {
+    this.require("swap");
+    const pool = this.deployment.swap!;
+    if (account !== undefined) checkAddress(account, "Invalid account");
+    const [reserves, total, prices] = await Promise.all([
+      this.view<[bigint, bigint]>(invokeContract(pool, "reserves", [])),
+      this.view<bigint>(invokeContract(pool, "total_shares", [])),
+      this.poolPrices(),
+    ]);
+    const res: SwapPoolResponse = {
+      reserves: { XLM: BigInt(reserves[0]).toString(), USDC: BigInt(reserves[1]).toString() },
+      totalShares: BigInt(total).toString(),
+      ...prices,
+      maxPriceAge: SWAP_MAX_PRICE_AGE,
+      feePerMille: SWAP_FEE_PER_MILLE,
+    };
+    if (typeof account === "string") {
+      const shares = BigInt(await this.view<bigint>(invokeContract(pool, "shares_of", [addr(account)])));
+      let withdraw = { XLM: "0", USDC: "0" };
+      if (shares > 0n) {
+        const [a, b] = await this.view<[bigint, bigint]>(
+          invokeContract(pool, "preview_withdraw", [nativeToScVal(shares, { type: "i128" })]),
+        );
+        withdraw = { XLM: BigInt(a).toString(), USDC: BigInt(b).toString() };
+      }
+      res.account = { address: account, shares: shares.toString(), withdraw };
+    }
+    return res;
+  }
+
+  /** Pool shares a deposit of these stroops would get right now. */
+  async depositQuote(xlm: unknown, usdc: unknown): Promise<DepositQuoteResponse> {
+    this.require("swap");
+    const a = parseAmountOrZero(xlm);
+    const b = parseAmountOrZero(usdc);
+    if (a === 0n && b === 0n) throw new BadRequest("Invalid amount");
+    const shares = await this.view<bigint>(
+      invokeContract(this.deployment.swap!, "preview_deposit", [
+        nativeToScVal(a, { type: "i128" }),
+        nativeToScVal(b, { type: "i128" }),
+      ]),
+    );
+    return { shares: BigInt(shares).toString() };
   }
 
   // ------------------------------------------------------------ records
@@ -786,6 +896,13 @@ interface RawAgentInfo {
   expires_ledger: number;
   period_start: number;
   spent: bigint[];
+}
+
+interface RawPrices {
+  price_a: bigint;
+  price_b: bigint;
+  updated_a: bigint;
+  updated_b: bigint;
 }
 
 interface RawAttestation {
@@ -828,6 +945,11 @@ function checkU32(n: unknown, message: string): number {
 function hex32(h: unknown, message: string): Buffer {
   if (typeof h !== "string" || !HEX32.test(h.toLowerCase())) throw new BadRequest(message);
   return Buffer.from(h.toLowerCase(), "hex");
+}
+
+/** An amount that may also be "0". */
+export function parseAmountOrZero(s: unknown): bigint {
+  return s === "0" ? 0n : parseAmount(s);
 }
 
 export function parseAmount(s: unknown): bigint {

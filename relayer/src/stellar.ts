@@ -315,10 +315,13 @@ const KIKKO_ERRORS: Record<string, string> = {
   "304": "This document already has the maximum number of signatures",
   "401": "Enter an amount greater than zero",
   "402": "The swap pool does not trade this token",
-  "403": "The price moved before your swap went through. Nothing was swapped; get a new quote and try again",
-  "404": "The swap pool cannot fill this amount. Try a different amount",
+  "403": "The price moved before this went through. Nothing was moved; get a new quote and try again",
+  "404": "The swap pool cannot fill this amount. Try a smaller amount",
   "405": "Choose two different tokens",
   "406": "This amount is too large to swap",
+  "407": "The price feed has no price right now, so the pool is not trading. Try again later",
+  "408": "The price feed has not updated for too long, so the pool is not trading. Try again later",
+  "409": "You do not have that many pool shares",
 };
 
 /**

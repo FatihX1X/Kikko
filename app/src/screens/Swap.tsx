@@ -4,8 +4,9 @@ import { CoinLogo } from "../components/CoinLogo";
 import { useApp } from "../state";
 import { Alert, BackLink, BusyPanel, Button, ExplorerLink, Field, Icon, Page, Spinner } from "../components/ui";
 import { relayer } from "../lib/config";
-import { displayAmount, errorMessage, normalizeAmount } from "../lib/format";
-import { minimumOut, rateText, SLIPPAGE_BPS } from "../lib/swap";
+import { displayAmount, errorMessage, normalizeAmount, relativeTime } from "../lib/format";
+import { formatPrice, minimumOut, rateText, SLIPPAGE_BPS } from "../lib/swap";
+import { Liquidity, PoolTabs } from "./Liquidity";
 import { useAccount } from "../lib/useAccount";
 import { useOwnerAction } from "../lib/useOwnerAction";
 
@@ -21,6 +22,7 @@ export function Swap() {
   const address = session!.address;
   const { data, refresh } = useAccount(address);
   const owner = useOwnerAction();
+  const [tab, setTab] = useState<"swap" | "pool">("swap");
 
   const [tokenIn, setTokenIn] = useState<TokenSymbol>("XLM");
   const tokenOut: TokenSymbol = tokenIn === "XLM" ? "USDC" : "XLM";
@@ -110,6 +112,8 @@ export function Swap() {
     owner.reset();
   }
 
+  if (tab === "pool") return <Liquidity onTab={setTab} />;
+
   if (owner.busy) {
     return (
       <Page>
@@ -173,9 +177,12 @@ export function Swap() {
 
         {!done && !owner.unsure && !review && (
           <>
+            <PoolTabs tab="swap" onTab={setTab} />
             <div className="panel-head">
               <h2>Swap</h2>
-              <p className="muted">Trade XLM and USDC inside your vault. Gasless, with one post-quantum signature.</p>
+              <p className="muted">
+                Trade XLM and USDC inside your vault at the market price. Gasless, with one post-quantum signature.
+              </p>
             </div>
             <form
               className="stack"
@@ -233,6 +240,7 @@ export function Swap() {
                 </div>
                 {quote && <span className="muted small">{rateText(quote)}</span>}
               </div>
+              {quote && <PriceSource quote={quote} />}
 
               {quoteError && <Alert kind="error">{quoteError}</Alert>}
               {offline && (
@@ -285,6 +293,12 @@ export function Swap() {
                 <span>{rateText(quote)}</span>
               </div>
               <div className="kv">
+                <span>Market price</span>
+                <span>
+                  1 XLM = {formatPrice(quote.prices.XLM)} · 1 USDC = {formatPrice(quote.prices.USDC)}
+                </span>
+              </div>
+              <div className="kv">
                 <span>Pool fee</span>
                 <span>{(quote.feePerMille / 10).toFixed(1)}%</span>
               </div>
@@ -311,5 +325,17 @@ export function Swap() {
         )}
       </div>
     </Page>
+  );
+}
+
+/** Where the price comes from, and how fresh it is. */
+function PriceSource({ quote }: { quote: SwapQuoteResponse }) {
+  const updated = relativeTime(new Date(quote.priceUpdated.XLM * 1000).toISOString());
+  return (
+    <p className="muted small price-source">
+      <Icon name="spark" size={14} /> Market price from an on-chain price feed: 1 XLM = {formatPrice(quote.prices.XLM)},
+      1 USDC = {formatPrice(quote.prices.USDC)}. The XLM price was updated {updated}; the feed updates whenever a
+      price moves 0.5%, and at least once a day.
+    </p>
   );
 }

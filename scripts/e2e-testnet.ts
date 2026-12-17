@@ -426,6 +426,11 @@ async function newFeatures(info: RelayerInfo, vault: string, owner: PqKeypair, r
     if (BigInt(before.XLM) - BigInt(after.XLM) !== BigInt(toStroops("10"))) throw new Error("vault did not pay exactly 10 XLM");
     if (gotUsdc < BigInt(minOut)) throw new Error(`got ${gotUsdc} USDC stroops, less than ${minOut}`);
     console.log(`tx ${swapped.hash}; 10 XLM -> ${fromStroops(gotUsdc)} USDC (quoted ${fromStroops(quote.amountOut)})`);
+    // The pool pays the feed's market price less 0.3%, not a price of its own.
+    const market = (BigInt(toStroops("10")) * BigInt(quote.prices.XLM)) / BigInt(quote.prices.USDC);
+    const fair = (market * 997n) / 1000n;
+    if (gotUsdc > fair || gotUsdc < (fair * 99n) / 100n) throw new Error(`swap paid ${gotUsdc}, market less fee is ${fair}`);
+    console.log(`market price: 1 XLM = ${fromStroops(BigInt(quote.prices.XLM) / 100_000_000_000n)} USD`);
 
     step("a swap that asks for more than the pool pays is refused, nothing moves");
     const greedy = await client.swapQuote("XLM", toStroops("1"));
@@ -441,6 +446,24 @@ async function newFeatures(info: RelayerInfo, vault: string, owner: PqKeypair, r
     const end = await balances();
     if (end.USDC !== before.USDC) throw new Error("USDC did not go back");
     console.log(`back to ${fromStroops(end.XLM)} XLM (the pool keeps a 0.3% fee each way)`);
+
+    step("liquidity: the vault adds 20 XLM to the pool and takes it out again");
+    const lpBefore = await balances();
+    const preview = await client.depositQuote(toStroops("20"), "0");
+    await own({ type: "addLiquidity", account: vault, amountXlm: toStroops("20"), amountUsdc: "0", minShares: ((BigInt(preview.shares) * 99n) / 100n).toString() });
+    let mine = (await client.swapPool(vault)).account;
+    if (!mine || BigInt(mine.shares) <= 0n) throw new Error("no pool shares after adding liquidity");
+    console.log(`got ${mine.shares} shares, worth ${fromStroops(mine.withdraw.XLM)} XLM + ${fromStroops(mine.withdraw.USDC)} USDC`);
+    await expectFailure(() =>
+      own({ type: "removeLiquidity", account: vault, shares: (BigInt(mine!.shares) + 1n).toString(), minXlm: "0", minUsdc: "0" }),
+    );
+    await own({ type: "removeLiquidity", account: vault, shares: mine.shares, minXlm: "0", minUsdc: "0" });
+    mine = (await client.swapPool(vault)).account;
+    if (mine?.shares !== "0") throw new Error("shares left after taking everything out");
+    const lpAfter = await balances();
+    console.log(
+      `back: ${fromStroops(BigInt(lpAfter.XLM) - BigInt(lpBefore.XLM) + BigInt(toStroops("20")))} XLM and ${fromStroops(BigInt(lpAfter.USDC) - BigInt(lpBefore.USDC))} USDC`,
+    );
 
     step("swaps show in the activity list as two legs with the pool");
     const items = (await client.activity(vault)).items.filter((a) => a.counterparty === pool);

@@ -122,6 +122,12 @@ export function createApp(relayer: Relayer) {
     readLimit,
     handle((req) => relayer.swapQuote(req.query.tokenIn, req.query.amountIn)),
   );
+  app.get("/api/swap/pool", readLimit, handle((req) => relayer.swapPool(req.query.account)));
+  app.get(
+    "/api/swap/deposit-quote",
+    readLimit,
+    handle((req) => relayer.depositQuote(req.query.xlm, req.query.usdc)),
+  );
   app.get("/api/records/:document", readLimit, handle((req) => relayer.documentRecords(String(req.params.document))));
   app.post("/api/prepare", readLimit, handle((req) => relayer.prepare(req.body?.action)));
   app.post(

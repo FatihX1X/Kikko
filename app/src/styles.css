@@ -2129,3 +2129,15 @@ input[type="file"] {
   border-top: 1px solid var(--line);
   padding-top: 18px;
 }
+.pool-tabs {
+  width: 100%;
+}
+.pool-tabs button {
+  flex: 1;
+}
+.price-source {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  line-height: 1.45;
+}

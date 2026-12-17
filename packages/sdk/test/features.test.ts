@@ -224,6 +224,32 @@ describe("swap checks", () => {
     // No pool on this deployment: nothing matches.
     expect(entryMatchesAction(entry(authorizedInvocation(call)), swap, { tokens: ctx.tokens })).toBe(false);
   });
+
+  it("a deposit approves only the tokens it puts in, into the pool", () => {
+    const both: Action = { type: "addLiquidity", account: VAULT, amountXlm: "70", amountUsdc: "30", minShares: "5" };
+    const call = actionCall(both, ctx);
+    expect(call.fn).toBe("deposit");
+    expect(call.sub!.map((c) => c.contract)).toEqual([XLM_ID, USDC_ID]);
+    expect(entryMatchesAction(entry(authorizedInvocation(call)), both, ctx)).toBe(true);
+    // A deposit of one token approves only that one.
+    const usdcOnly: Action = { ...both, amountXlm: "0" } as Action;
+    expect(actionCall(usdcOnly, ctx).sub!.map((c) => c.contract)).toEqual([USDC_ID]);
+    expect(entryMatchesAction(entry(authorizedInvocation(call)), usdcOnly, ctx)).toBe(false);
+    // A payment to someone other than the pool is refused.
+    const thief = Keypair.random().publicKey();
+    const stolen = call.sub!.map((c) => ({ ...c, args: [c.args[0], nativeToScVal(thief, { type: "address" }), c.args[2]] }));
+    expect(entryMatchesAction(entry(authorizedInvocation({ ...call, sub: stolen })), both, ctx)).toBe(false);
+  });
+
+  it("a withdrawal approves nothing under it", () => {
+    const out: Action = { type: "removeLiquidity", account: VAULT, shares: "9", minXlm: "1", minUsdc: "0" };
+    const call = actionCall(out, ctx);
+    expect(call.fn).toBe("withdraw");
+    expect(call.sub ?? []).toHaveLength(0);
+    expect(entryMatchesAction(entry(authorizedInvocation(call)), out, ctx)).toBe(true);
+    const sneaky = { ...call, sub: actionCall(swap, ctx).sub };
+    expect(entryMatchesAction(entry(authorizedInvocation(sneaky)), out, ctx)).toBe(false);
+  });
 });
 
 describe("action checks", () => {

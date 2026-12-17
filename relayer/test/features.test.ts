@@ -349,17 +349,59 @@ describe("swaps", () => {
     await expect(r.swapQuote("XLM", "0")).rejects.toBeInstanceOf(BadRequest);
   });
 
+  it("builds deposits and withdrawals for a vault", async () => {
+    const r = new Relayer(deployment(), Keypair.random(), { payers: 1, friendbotUrl: null });
+    r.isKikkoAccount = async (a: string) => a === VAULT;
+    const hostFunction = (r as unknown as { hostFunction(a: unknown): Promise<{ func: xdr.HostFunction; signer: string }> })
+      .hostFunction.bind(r);
+    const add = { type: "addLiquidity" as const, account: VAULT, amountXlm: "0", amountUsdc: "500", minShares: "10" };
+    const dep = await hostFunction(add);
+    expect(dep.signer).toBe(VAULT);
+    expect(callOf(dep.func).fn).toBe("deposit");
+    expect(callOf(dep.func).args.map((a) => scValToNative(a))).toEqual([VAULT, 0n, 500n, 10n]);
+    const remove = { type: "removeLiquidity" as const, account: VAULT, shares: "7", minXlm: "0", minUsdc: "3" };
+    const wd = await hostFunction(remove);
+    expect(callOf(wd.func).fn).toBe("withdraw");
+    expect(callOf(wd.func).args.map((a) => scValToNative(a))).toEqual([VAULT, 7n, 0n, 3n]);
+
+    for (const bad of [
+      { ...add, amountXlm: "0", amountUsdc: "0" },
+      { ...add, minShares: "0" },
+      { ...add, amountUsdc: "-5" },
+      { ...add, account: TREASURY },
+      { ...remove, shares: "0" },
+      { ...remove, minXlm: "x" },
+      { ...remove, account: TREASURY },
+    ]) {
+      await expect(hostFunction(bad), JSON.stringify(bad)).rejects.toBeInstanceOf(BadRequest);
+    }
+    await expect(r.depositQuote("0", "0")).rejects.toBeInstanceOf(BadRequest);
+    await expect(r.swapPool("nope")).rejects.toBeInstanceOf(BadRequest);
+  });
+
   it("is off without a pool", async () => {
     const r = new Relayer(deployment(false), Keypair.random(), { payers: 1, friendbotUrl: null });
     r.isKikkoAccount = async () => true;
     expect(r.info().swap).toBeUndefined();
     expect(r.info().features.swap).toBe(false);
     await expect(r.swapQuote("XLM", "10")).rejects.toThrow(/not available/);
+    await expect(r.swapPool(undefined)).rejects.toThrow(/not available/);
+    await expect(
+      (r as unknown as { hostFunction(a: unknown): Promise<unknown> }).hostFunction({
+        type: "addLiquidity",
+        account: VAULT,
+        amountXlm: "1",
+        amountUsdc: "0",
+        minShares: "1",
+      }),
+    ).rejects.toThrow(/not available/);
   });
 
   it("explains pool errors", () => {
     expect(simulationMessage("HostError: Error(Contract, #403)")).toMatch(/price moved/);
     expect(simulationMessage("HostError: Error(Contract, #404)")).toMatch(/cannot fill/);
+    expect(simulationMessage("HostError: Error(Contract, #408)")).toMatch(/not updated/);
+    expect(simulationMessage("HostError: Error(Contract, #409)")).toMatch(/pool shares/);
   });
 });
 

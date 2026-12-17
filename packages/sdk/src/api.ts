@@ -96,6 +96,26 @@ export type Action =
       amountIn: string;
       /** Fewest stroops of the other token to accept; the swap fails below it. */
       minOut: string;
+    }
+  | {
+      /** Add liquidity to the swap pool from a vault: either token or both. */
+      type: "addLiquidity";
+      account: string;
+      /** Stroops, integer strings; one of them may be "0". */
+      amountXlm: string;
+      amountUsdc: string;
+      /** Fewest pool shares to accept; the deposit fails below it. */
+      minShares: string;
+    }
+  | {
+      /** Take liquidity out of the swap pool to a vault. */
+      type: "removeLiquidity";
+      account: string;
+      /** Pool shares to give back, integer string. */
+      shares: string;
+      /** Fewest stroops of each token to accept; the withdrawal fails below them. */
+      minXlm: string;
+      minUsdc: string;
     };
 
 export interface DeployRequest {
@@ -304,6 +324,38 @@ export interface SwapQuoteResponse {
   reserves: Record<TokenSymbol, string>;
   /** Fee kept by the pool, in thousandths of the amount paid in. */
   feePerMille: number;
+  /** The price feed's USD price per whole token, times 10^18 (integer strings). */
+  prices: Record<TokenSymbol, string>;
+  /** When the feed produced each price, Unix seconds. */
+  priceUpdated: Record<TokenSymbol, number>;
+}
+
+/** The swap pool, and an account's part of it when one was asked for. */
+export interface SwapPoolResponse {
+  /** What the pool holds, in stroops. */
+  reserves: Record<TokenSymbol, string>;
+  /** All pool shares out, integer string. */
+  totalShares: string;
+  /** The price feed's USD price per whole token, times 10^18 (integer strings). */
+  prices: Record<TokenSymbol, string>;
+  /** When the feed produced each price, Unix seconds. */
+  priceUpdated: Record<TokenSymbol, number>;
+  /** The pool stops trading on a price older than this, in seconds. */
+  maxPriceAge: number;
+  /** Fee on swaps and deposits, in thousandths. */
+  feePerMille: number;
+  account?: {
+    address: string;
+    /** Pool shares held, integer string. */
+    shares: string;
+    /** What those shares take out right now, in stroops. */
+    withdraw: Record<TokenSymbol, string>;
+  };
+}
+
+export interface DepositQuoteResponse {
+  /** Pool shares a deposit of these amounts gets right now, integer string. */
+  shares: string;
 }
 
 export interface ApiError {

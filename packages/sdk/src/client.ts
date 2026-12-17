@@ -13,6 +13,8 @@ import type {
   RelayerInfo,
   SubmitResponse,
   SwapQuoteResponse,
+  SwapPoolResponse,
+  DepositQuoteResponse,
   TokenSymbol,
   TreasuriesResponse,
   TreasuryDeployResponse,
@@ -145,6 +147,18 @@ export class RelayerClient {
   /** What `amountIn` stroops of `tokenIn` would get from the swap pool right now. */
   swapQuote(tokenIn: TokenSymbol, amountIn: string) {
     return this.request<SwapQuoteResponse>(`/api/swap/quote?tokenIn=${tokenIn}&amountIn=${encodeURIComponent(amountIn)}`);
+  }
+
+  /** The swap pool, with `account`'s shares when given. */
+  swapPool(account?: string) {
+    return this.request<SwapPoolResponse>(`/api/swap/pool${account ? `?account=${encodeURIComponent(account)}` : ""}`);
+  }
+
+  /** Pool shares a deposit of these stroops would get right now. */
+  depositQuote(amountXlm: string, amountUsdc: string) {
+    return this.request<DepositQuoteResponse>(
+      `/api/swap/deposit-quote?xlm=${encodeURIComponent(amountXlm)}&usdc=${encodeURIComponent(amountUsdc)}`,
+    );
   }
 
   /** On-chain signatures of a document hash (hex). */

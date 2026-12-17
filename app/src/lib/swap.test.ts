@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { minimumOut, rateText, SLIPPAGE_BPS } from "./swap";
+import {
+  formatPrice,
+  formatUsd,
+  minimumOut,
+  percentOf,
+  poolMove,
+  rateText,
+  sharePercent,
+  SLIPPAGE_BPS,
+  usdValue,
+} from "./swap";
 import { describeAction } from "./describe";
 
 describe("swap helpers", () => {
@@ -25,5 +35,43 @@ describe("swap helpers", () => {
     expect(describeAction({ type: "swap", account: vault, tokenIn: "XLM", amountIn: "50000000", minOut: "1" })).toBe(
       "Swap 5 XLM for USDC",
     );
+  });
+});
+
+describe("pool helpers", () => {
+  const XLM_USD = "118269975607455400"; // $0.1182..., as the feed gives it
+
+  it("values tokens in dollars", () => {
+    // 1,000 XLM at $0.11827 = $118.26
+    expect(formatUsd(usdValue("10000000000", XLM_USD))).toBe("$118.26");
+    expect(formatUsd(12_345_678_900_000n)).toBe("$1,234,567.89");
+    expect(formatPrice(XLM_USD)).toBe("$0.1182");
+    expect(formatPrice("999803390000000000")).toBe("$0.9998");
+  });
+
+  it("shows a share of the pool and parts of an amount", () => {
+    expect(sharePercent("1", "4")).toBe("25.00%");
+    expect(sharePercent("1", "3")).toBe("33.33%");
+    expect(sharePercent("5", "0")).toBe("0%");
+    expect(percentOf("1001", 50)).toBe(500n);
+    expect(percentOf("1001", 100)).toBe(1001n);
+  });
+
+  it("tells swaps from liquidity moves by the other legs of the transaction", () => {
+    const pool = "CPOOL";
+    const legs = [
+      { hash: "a", kind: "out", counterparty: pool },
+      { hash: "a", kind: "in", counterparty: pool },
+      { hash: "b", kind: "out", counterparty: pool },
+      { hash: "b", kind: "out", counterparty: pool },
+      { hash: "c", kind: "in", counterparty: pool },
+      { hash: "d", kind: "out", counterparty: "GSOMEONE" },
+    ];
+    expect(poolMove(legs[0], legs, pool)).toBe("swap");
+    expect(poolMove(legs[1], legs, pool)).toBe("swap");
+    expect(poolMove(legs[2], legs, pool)).toBe("add");
+    expect(poolMove(legs[4], legs, pool)).toBe("remove");
+    expect(poolMove(legs[5], legs, pool)).toBeNull();
+    expect(poolMove(legs[0], legs, undefined)).toBeNull();
   });
 });

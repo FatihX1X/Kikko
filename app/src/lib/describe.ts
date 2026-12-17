@@ -110,6 +110,10 @@ export function describeAction(action: Action): string {
       return `Withdraw signature on document ${formatId(action.document)}`;
     case "rotate":
       return "Rotate the owner key";
+    case "addLiquidity":
+      return "Add liquidity to the swap pool";
+    case "removeLiquidity":
+      return "Take liquidity out of the swap pool";
     case "swap":
       try {
         return `Swap ${displayAmount(action.amountIn)} ${action.tokenIn} for ${action.tokenIn === "XLM" ? "USDC" : "XLM"}`;

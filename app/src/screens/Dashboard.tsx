@@ -13,6 +13,7 @@ import {
   type IconName,
 } from "../components/ui";
 import { displayAmount, relativeTime, shortAddress } from "../lib/format";
+import { poolMove } from "../lib/swap";
 import { useAccount } from "../lib/useAccount";
 
 function Action({ icon, label, to, disabled }: { icon: IconName; label: string; to: Screen; disabled?: boolean }) {
@@ -27,7 +28,7 @@ function Action({ icon, label, to, disabled }: { icon: IconName; label: string; 
   );
 }
 
-function activityText(a: ActivityItem, pool?: string): string {
+function activityText(a: ActivityItem, all: ActivityItem[], pool?: string): string {
   let amount = "";
   try {
     if (a.amount !== null && a.token) amount = `${displayAmount(a.amount)} ${a.token}`;
@@ -35,9 +36,14 @@ function activityText(a: ActivityItem, pool?: string): string {
     amount = a.token ?? "";
   }
   const other = a.counterparty ? shortAddress(a.counterparty, 6, 4) : "";
-  // A swap shows up as two legs: tokens out to the pool and tokens back from it.
-  if (pool && a.counterparty === pool && (a.kind === "in" || a.kind === "out")) {
-    return a.kind === "out" ? `Swapped ${amount}`.trim() : `Got ${amount} from a swap`.trim();
+  // Transfers with the swap pool are swaps or liquidity moves, told apart by the other legs.
+  switch (poolMove(a, all, pool)) {
+    case "swap":
+      return a.kind === "out" ? `Swapped ${amount}`.trim() : `Got ${amount} from a swap`.trim();
+    case "add":
+      return `Added ${amount} to the swap pool`.trim();
+    case "remove":
+      return `Took ${amount} out of the swap pool`.trim();
   }
   switch (a.kind) {
     case "in":
@@ -101,7 +107,7 @@ function ActivityList({ items, info }: { items: ActivityItem[]; info: RelayerInf
                 <Icon name={activityIcon(a.kind)} size={16} />
               </span>
               <div className="activity-main">
-                <span className="activity-text" title={a.counterparty ?? undefined}>{activityText(a, info?.swap)}</span>
+                <span className="activity-text" title={a.counterparty ?? undefined}>{activityText(a, items, info?.swap)}</span>
                 <span className="muted small">{relativeTime(a.time)}</span>
               </div>
               <ExplorerLink href={`${info.explorer}/tx/${a.hash}`}>View</ExplorerLink>

@@ -35,6 +35,8 @@ export function actionSigner(action: Action): string {
     case "transfer":
       return action.from;
     case "swap":
+    case "addLiquidity":
+    case "removeLiquidity":
     case "rotate":
     case "addAgent":
     case "revokeAgent":
@@ -124,6 +126,35 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
         ],
       };
     }
+    case "addLiquidity": {
+      if (!ctx.swap) throw new Error("No swap pool on this deployment");
+      const pool = ctx.swap;
+      // The pool takes each token it is given, in pool order (XLM, then USDC), under the deposit.
+      const legs: [string, string][] = [
+        [ctx.tokens.XLM, action.amountXlm],
+        [ctx.tokens.USDC, action.amountUsdc],
+      ];
+      return {
+        contract: pool,
+        fn: "deposit",
+        args: [address(action.account), i128(action.amountXlm), i128(action.amountUsdc), i128(action.minShares)],
+        sub: legs
+          .filter(([, amount]) => BigInt(amount) > 0n)
+          .map(([token, amount]) => ({
+            contract: token,
+            fn: "transfer",
+            args: [address(action.account), address(pool), i128(amount)],
+          })),
+      };
+    }
+    case "removeLiquidity":
+      if (!ctx.swap) throw new Error("No swap pool on this deployment");
+      // The pool pays out on its own authority: the vault approves nothing under it.
+      return {
+        contract: ctx.swap,
+        fn: "withdraw",
+        args: [address(action.account), i128(action.shares), i128(action.minXlm), i128(action.minUsdc)],
+      };
     default:
       throw new Error("Unsupported action");
   }
