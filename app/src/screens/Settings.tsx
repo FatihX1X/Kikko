@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { decryptSecret, generateMnemonic } from "@kikko/sdk";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { decryptSecret, generateMnemonic, keyFingerprint } from "@kikko/sdk";
 import { useApp } from "../state";
 import {
   Alert,
@@ -14,114 +14,180 @@ import {
   useOnTabHidden,
   Page,
   AddressChip,
+  type IconName,
 } from "../components/ui";
 import { errorMessage } from "../lib/format";
 import { useMounted } from "../lib/useMounted";
 import { RELAYER_URL } from "../lib/config";
 import { AgentKeys } from "./AgentKeys";
 
-type View = "main" | "rotate";
+type View = "main" | "phrase" | "rotate" | "agents" | "device" | "about";
 
 export function Settings() {
   const [view, setView] = useState<View>("main");
-  return view === "rotate" ? <Rotate onExit={() => setView("main")} /> : <Main onRotate={() => setView("rotate")} />;
+  const back = () => setView("main");
+  // Each sub-page gets its own key, so it rises in like a new screen.
+  return (
+    <div key={view} className="screen-enter">
+      {view === "main" && <Menu onOpen={setView} />}
+      {view === "phrase" && (
+        <SubPage title="Recovery phrase" text="Re-enter your password to see your 24 words. Make sure no one is watching." onBack={back}>
+          <RevealPhrase />
+        </SubPage>
+      )}
+      {view === "rotate" && <Rotate onExit={back} />}
+      {view === "agents" && (
+        <Page>
+          <AgentKeys onBack={back} />
+        </Page>
+      )}
+      {view === "device" && <Device onBack={back} />}
+      {view === "about" && <About onBack={back} />}
+    </div>
+  );
 }
 
 /* ------------------------------------------------------------------ */
 
-function Main({ onRotate }: { onRotate: () => void }) {
-  const { go, lock, forget, info, vault } = useApp();
-  const [confirmForget, setConfirmForget] = useState(false);
+function MenuRow({
+  icon,
+  title,
+  text,
+  onClick,
+  danger,
+}: {
+  icon: IconName;
+  title: string;
+  text: string;
+  onClick: () => void;
+  danger?: boolean;
+}) {
+  return (
+    <li>
+      <button type="button" className={`menu-row${danger ? " menu-row-danger" : ""}`} onClick={onClick}>
+        <span className="menu-row-icon">
+          <Icon name={icon} size={18} />
+        </span>
+        <span className="menu-row-body">
+          <strong>{title}</strong>
+          <span>{text}</span>
+        </span>
+        <Icon name="chevron" size={16} />
+      </button>
+    </li>
+  );
+}
 
+function Menu({ onOpen }: { onOpen: (v: View) => void }) {
+  const { go, info } = useApp();
   return (
     <Page>
-      <div className="stack">
-        <div className="panel stack">
-          <BackLink onClick={() => go("home")} />
-          <div className="panel-head">
-            <h2>Settings</h2>
-          </div>
+      <div className="panel stack settings-menu">
+        <BackLink onClick={() => go("home")} />
+        <div className="panel-head">
+          <h2>Settings</h2>
         </div>
-
-        <RevealPhrase />
-
-        <section className="panel stack">
-          <div className="panel-head">
-            <h3>Rotate key</h3>
-            <p className="muted">
-              Switch your vault to a brand-new recovery phrase and key. Your address and funds stay the
-              same. The old phrase stops working.
-            </p>
-          </div>
-          <div>
-            <Button variant="ghost" onClick={onRotate}>
-              <Icon name="refresh" size={16} /> Rotate key
-            </Button>
-          </div>
-        </section>
-
-        {info?.features?.agents === true && <AgentKeys />}
-
-        <section className="panel stack">
-          <div className="panel-head">
-            <h3>This device</h3>
-            <p className="muted">Locking clears your key from memory. You will need your password to unlock again.</p>
-          </div>
-          <div className="row">
-            <Button variant="ghost" onClick={lock}>
-              <Icon name="lock" size={16} /> Lock now
-            </Button>
-            {!confirmForget && (
-              <Button variant="danger" onClick={() => setConfirmForget(true)}>
-                Forget this device
-              </Button>
-            )}
-          </div>
-          {confirmForget && (
-            <div className="stack confirm-box">
-              <Alert kind="warn" title="Remove the vault from this browser?">
-                The encrypted phrase is deleted from this device. Your funds remain on Stellar, and you
-                can only get back in with your 24-word recovery phrase.
-              </Alert>
-              <div className="row">
-                <Button variant="ghost" onClick={() => setConfirmForget(false)}>
-                  Cancel
-                </Button>
-                <Button variant="danger" onClick={forget}>
-                  Yes, forget this device
-                </Button>
-              </div>
-            </div>
+        <ul className="menu-list">
+          <MenuRow icon="eye" title="Recovery phrase" text="See your 24 words" onClick={() => onOpen("phrase")} />
+          <MenuRow icon="refresh" title="Rotate key" text="Switch to a new phrase, same address" onClick={() => onOpen("rotate")} />
+          {info?.features?.agents === true && (
+            <MenuRow icon="key" title="Agent keys" text="Let apps spend within limits you set" onClick={() => onOpen("agents")} />
           )}
-        </section>
-
-        <section className="panel stack">
-          <div className="panel-head">
-            <h3>About</h3>
-          </div>
-          {vault && (
-            <div className="kv">
-              <span>Vault</span>
-              <AddressChip address={vault.address} />
-            </div>
-          )}
-          <div className="kv">
-            <span>Network</span>
-            <span>{info?.network ?? "–"}</span>
-          </div>
-          <div className="kv">
-            <span>Relayer</span>
-            <code className="break">{RELAYER_URL}</code>
-          </div>
-          {info && (
-            <div className="kv">
-              <span>Factory</span>
-              <AddressChip address={info.factory} />
-            </div>
-          )}
-        </section>
+          <MenuRow icon="lock" title="This device" text="Lock, or remove the vault from this browser" onClick={() => onOpen("device")} />
+          <MenuRow icon="globe" title="About" text="Network and service details" onClick={() => onOpen("about")} />
+        </ul>
       </div>
     </Page>
+  );
+}
+
+function SubPage({ title, text, onBack, children }: { title: string; text?: string; onBack: () => void; children: ReactNode }) {
+  return (
+    <Page>
+      <div className="panel stack">
+        <BackLink onClick={onBack}>Settings</BackLink>
+        <div className="panel-head">
+          <h2>{title}</h2>
+          {text && <p className="muted">{text}</p>}
+        </div>
+        {children}
+      </div>
+    </Page>
+  );
+}
+
+function Device({ onBack }: { onBack: () => void }) {
+  const { lock, forget, session } = useApp();
+  const [confirmForget, setConfirmForget] = useState(false);
+  return (
+    <SubPage
+      title="This device"
+      text="Locking clears your key from memory. You will need your password to unlock again."
+      onBack={onBack}
+    >
+      {session && (
+        <div className="kv">
+          <span>Key fingerprint</span>
+          <code className="fingerprint">{keyFingerprint(session.keypair.publicKey)}</code>
+        </div>
+      )}
+      <div className="row">
+        <Button variant="ghost" onClick={lock}>
+          <Icon name="lock" size={16} /> Lock now
+        </Button>
+        {!confirmForget && (
+          <Button variant="danger" onClick={() => setConfirmForget(true)}>
+            Forget this device
+          </Button>
+        )}
+      </div>
+      {confirmForget && (
+        <div className="stack confirm-box">
+          <Alert kind="warn" title="Remove the vault from this browser?">
+            The encrypted phrase is deleted from this device. Your funds remain on Stellar, and you can only
+            get back in with your 24-word recovery phrase.
+          </Alert>
+          <div className="row">
+            <Button variant="ghost" onClick={() => setConfirmForget(false)}>
+              Cancel
+            </Button>
+            <Button variant="danger" onClick={forget}>
+              Yes, forget this device
+            </Button>
+          </div>
+        </div>
+      )}
+    </SubPage>
+  );
+}
+
+function About({ onBack }: { onBack: () => void }) {
+  const { info, vault } = useApp();
+  return (
+    <SubPage title="About" onBack={onBack}>
+      <div>
+        {vault && (
+          <div className="kv">
+            <span>Vault</span>
+            <AddressChip address={vault.address} />
+          </div>
+        )}
+        <div className="kv">
+          <span>Network</span>
+          <span>{info?.network ?? "–"}</span>
+        </div>
+        <div className="kv">
+          <span>Relayer</span>
+          <code className="break">{RELAYER_URL}</code>
+        </div>
+        {info && (
+          <div className="kv">
+            <span>Factory</span>
+            <AddressChip address={info.factory} />
+          </div>
+        )}
+      </div>
+    </SubPage>
   );
 }
 
@@ -164,11 +230,7 @@ function RevealPhrase() {
   }
 
   return (
-    <section className="panel stack">
-      <div className="panel-head">
-        <h3>Recovery phrase</h3>
-        <p className="muted">Re-enter your password to see your 24 words. Make sure no one is watching.</p>
-      </div>
+    <div className="stack">
       {phrase ? (
         <>
           <MnemonicGrid mnemonic={phrase} />
@@ -204,7 +266,7 @@ function RevealPhrase() {
           </div>
         </form>
       )}
-    </section>
+    </div>
   );
 }
 

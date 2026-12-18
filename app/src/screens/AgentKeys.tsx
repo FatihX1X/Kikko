@@ -8,7 +8,7 @@ import {
   type TokenSymbol,
 } from "@kikko/sdk";
 import { useApp } from "../state";
-import { Alert, Button, CopyButton, ExplorerLink, Field, Icon, Spinner } from "../components/ui";
+import { Alert, BackLink, Button, CopyButton, ExplorerLink, Field, Icon, Spinner } from "../components/ui";
 import { displayAmount, errorMessage, shortAddress } from "../lib/format";
 import { formatId } from "../lib/describe";
 import { relayer } from "../lib/config";
@@ -26,7 +26,7 @@ import {
 } from "../lib/agents";
 
 /** Agent keys section of Settings: list, remove and create. */
-export function AgentKeys() {
+export function AgentKeys({ onBack }: { onBack?: () => void } = {}) {
   const { session, info } = useApp();
   const mounted = useMounted();
   const vault = session!.address;
@@ -77,8 +77,9 @@ export function AgentKeys() {
 
   return (
     <section className="panel stack">
+      {onBack && <BackLink onClick={onBack}>Settings</BackLink>}
       <div className="panel-head">
-        <h3>Agent keys</h3>
+        {onBack ? <h2>Agent keys</h2> : <h3>Agent keys</h3>}
         <p className="muted">
           Let a program spend from this vault within limits you set. You can remove a key at any time.
         </p>
