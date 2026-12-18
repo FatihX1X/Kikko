@@ -1,5 +1,6 @@
 import { useApp } from "../state";
 import { Icon, Page, type IconName } from "../components/ui";
+import { HexField } from "../components/HexField";
 import { loadRecovery } from "../lib/storage";
 
 function Choice({
@@ -8,17 +9,24 @@ function Choice({
   text,
   onClick,
   primary,
+  index,
 }: {
   icon: IconName;
   title: string;
   text: string;
   onClick: () => void;
   primary?: boolean;
+  index: number;
 }) {
   return (
-    <button type="button" className={`choice${primary ? " choice-primary" : ""}`} onClick={onClick}>
+    <button
+      type="button"
+      className={`choice${primary ? " choice-primary" : ""}`}
+      onClick={onClick}
+      style={{ animationDelay: `${320 + index * 70}ms` }}
+    >
       <span className="choice-icon">
-        <Icon name={icon} size={22} />
+        <Icon name={icon} size={20} />
       </span>
       <span className="choice-body">
         <strong>{title}</strong>
@@ -29,94 +37,108 @@ function Choice({
   );
 }
 
+const HEADLINE = "A vault that a quantum computer cannot open.";
+
 export function Welcome() {
   const { go } = useApp();
   const recovering = loadRecovery();
+  // Each choice rises in a moment after the one above it.
+  let n = 0;
   return (
-    <Page>
-      <div className="hero">
-        <span className="eyebrow">
-          <Icon name="shield" size={14} /> ML-DSA-65 · FIPS 204
-        </span>
-        <h1>
-          A vault that a quantum computer cannot open.
-        </h1>
-        <p className="lead">
-          Kikko is a Stellar account with no Ed25519 key behind it. Your funds can only move with a
-          post-quantum signature made in this browser. Network fees are on us.
-        </p>
-      </div>
+    <>
+      <HexField className="welcome-bg" />
+      <Page wide className="welcome">
+        <div className="welcome-hero">
+          <span className="eyebrow">
+            <Icon name="shield" size={14} /> Quantum-safe wallet for Stellar
+          </span>
+          <h1 aria-label={HEADLINE}>
+            {HEADLINE.split(" ").map((word, i) => (
+              <span key={i} className="word" style={{ animationDelay: `${80 + i * 55}ms` }} aria-hidden="true">
+                {word}{" "}
+              </span>
+            ))}
+          </h1>
+          <p className="lead">
+            Your funds stay safe even against the computers of the future. Your keys never leave this
+            browser, and network fees are on us.
+          </p>
+          <ul className="pillars">
+            <li>
+              <Icon name="key" size={16} />
+              <span>Keys stay on your device</span>
+            </li>
+            <li>
+              <Icon name="spark" size={16} />
+              <span>No network fees</span>
+            </li>
+            <li>
+              <Icon name="shield" size={16} />
+              <span>Recover with 24 words</span>
+            </li>
+          </ul>
+        </div>
 
-      <div className="choices">
-        {recovering && (
-          <Choice
-            primary
-            icon="users"
-            title="Continue your recovery"
-            text="See whether your trusted people have approved, and finish."
-            onClick={() => go("recover")}
-          />
-        )}
-        <Choice
-          primary
-          icon="shield"
-          title="Create a vault"
-          text="Generate a 24-word recovery phrase and a new post-quantum account."
-          onClick={() => go("create")}
-        />
-        <Choice
-          icon="key"
-          title="Restore your vault"
-          text="With your 24-word recovery phrase, or with your passkey if you backed it up."
-          onClick={() => go("restore")}
-        />
-        {!recovering && (
-          <Choice
-            icon="users"
-            title="Lost your phrase?"
-            text="Get your vault back with the help of your trusted people."
-            onClick={() => go("recover")}
-          />
-        )}
-        <Choice
-          icon="move"
-          title="Move an existing Stellar account"
-          text="Protect the funds of a normal wallet in one transaction."
-          onClick={() => go("migrate")}
-        />
-        <Choice
-          icon="check"
-          title="Verify a signed file"
-          text="Check who signed a file and when. No wallet needed."
-          onClick={() => go("verify")}
-        />
-      </div>
-
-      <ul className="pillars">
-        <li>
-          <Icon name="key" size={16} />
-          <span>Keys never leave your device</span>
-        </li>
-        <li>
-          <Icon name="spark" size={16} />
-          <span>Gasless transactions</span>
-        </li>
-        <li>
-          <Icon name="shield" size={16} />
-          <span>Recover with 24 words</span>
-        </li>
-      </ul>
-
-      <button type="button" className="choice hiw-teaser" onClick={() => go("how")}>
-        <span className="choice-icon">
-          <Icon name="spark" size={20} />
-        </span>
-        <span className="choice-body">
-          <strong>New here? See how Kikko works</strong>
-          <span>A 1-minute plain-language tour, plus a detailed technical version.</span>
-        </span>
-        <Icon name="back" size={16} />
-      </button>
-    </Page>
+        <div className="welcome-card">
+          <div className="choices">
+            {recovering && (
+              <Choice
+                index={n++}
+                primary
+                icon="users"
+                title="Continue your recovery"
+                text="See whether your trusted people have approved, and finish."
+                onClick={() => go("recover")}
+              />
+            )}
+            <Choice
+              index={n++}
+              primary={!recovering}
+              icon="shield"
+              title="Create a vault"
+              text="A new wallet with a 24-word recovery phrase."
+              onClick={() => go("create")}
+            />
+            <Choice
+              index={n++}
+              icon="key"
+              title="Restore your vault"
+              text="With your recovery phrase, or your passkey if you backed it up."
+              onClick={() => go("restore")}
+            />
+            {!recovering && (
+              <Choice
+                index={n++}
+                icon="users"
+                title="Lost your phrase?"
+                text="Get your vault back with help from your trusted people."
+                onClick={() => go("recover")}
+              />
+            )}
+            <Choice
+              index={n++}
+              icon="move"
+              title="Move a Stellar account"
+              text="Bring a regular wallet's funds here in one step."
+              onClick={() => go("migrate")}
+            />
+            <Choice
+              index={n++}
+              icon="check"
+              title="Verify a signed file"
+              text="See who signed a file and when. No wallet needed."
+              onClick={() => go("verify")}
+            />
+            <Choice
+              index={n++}
+              icon="spark"
+              title="New here? See how it works"
+              text="A one-minute tour in plain words."
+              onClick={() => go("how")}
+            />
+          </div>
+        </div>
+      </Page>
+    </>
   );
 }

@@ -2636,7 +2636,7 @@ input[type="file"] {
   border-top: 0;
 }
 .welcome-card .choice {
-  padding: 15px 6px;
+  padding: 12px 6px;
   border-radius: 8px;
   animation: rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
