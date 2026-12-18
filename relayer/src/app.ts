@@ -95,6 +95,7 @@ export function createApp(relayer: Relayer) {
     readLimit,
     handle(async (req) => ({ address: await relayer.lookup(String(req.params.keyHash)) })),
   );
+  app.get("/api/legacy/:keyHash", readLimit, handle((req) => relayer.legacyVaults(String(req.params.keyHash))));
   app.post("/api/deploy", deployLimit, handle((req) => relayer.deploy(req.body?.publicKey)));
   app.get("/api/agents/:vault", readLimit, handle((req) => relayer.agents(String(req.params.vault))));
   app.get("/api/vault/:vault/security", readLimit, handle((req) => relayer.security(String(req.params.vault))));

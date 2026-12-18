@@ -227,6 +227,11 @@ export interface LookupResponse {
   address: string | null;
 }
 
+/** Vaults this key owns from earlier deployments, with what they still hold. */
+export interface LegacyVaultsResponse {
+  vaults: { address: string; balances: Record<TokenSymbol, string> }[];
+}
+
 export interface ActivityItem {
   /** Unique event id from the RPC. */
   id: string;

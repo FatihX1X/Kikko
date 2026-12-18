@@ -2,6 +2,7 @@ import { keyFingerprint, keyHash, toHex, type ActivityItem, type RelayerInfo, ty
 import { CoinLogo } from "../components/CoinLogo";
 import { useEffect, useMemo, useState } from "react";
 import { relayer } from "../lib/config";
+import { LegacyFunds } from "../components/LegacyFunds";
 import { useApp, type Screen } from "../state";
 import {
   Alert,
@@ -206,6 +207,7 @@ export function Dashboard() {
             {error && <Alert kind="error">{error}</Alert>}
           </section>
 
+          {!vaultGone && <LegacyFunds onMoved={() => void refresh()} />}
           {recoveryUnderway && (
             <Alert kind="warn" title="Someone is recovering this vault">
               Trusted people approved handing this vault to a new key. If this is not you, stop it now.{" "}

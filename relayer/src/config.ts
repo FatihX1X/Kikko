@@ -11,6 +11,11 @@ export interface Deployment {
   explorer: string;
   relayer: string;
   factory: string;
+  /**
+   * Factories of earlier deployments. Their vaults still belong to their
+   * owners; the relayer only sponsors moving their funds into a current vault.
+   */
+  legacyFactories?: string[];
   accountWasmHash: string;
   tokens: Record<TokenSymbol, string>;
   usdcIssuer: string;

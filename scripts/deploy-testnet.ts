@@ -127,7 +127,8 @@ async function main() {
     USDC: await ensureAssetContract(kp, new Asset("USDC", USDC_ISSUER)),
   };
   // --keep-swap keeps the current swap pool (it does not depend on the factory) and its liquidity.
-  const current = process.argv.includes("--keep-swap") ? loadCurrentDeployment() : null;
+  const previous = loadCurrentDeployment();
+  const current = process.argv.includes("--keep-swap") ? previous : null;
   const swap =
     current?.swap ??
     (await setupSwapPool({ chain, deployer: kp, tokens, usdcIssuer: USDC_ISSUER, feed: TESTNET_PRICE_FEED }));
@@ -139,6 +140,10 @@ async function main() {
     explorer: "https://stellar.expert/explorer/testnet",
     relayer: kp.publicKey(),
     factory,
+    // Vaults of earlier factories keep their funds; the wallet offers to move them over.
+    legacyFactories: [...new Set([...(previous?.legacyFactories ?? []), ...(previous?.factory ? [previous.factory] : [])])].filter(
+      (f) => f !== factory,
+    ),
     accountWasmHash: Buffer.from(accountWasmHash).toString("hex"),
     tokens,
     usdcIssuer: USDC_ISSUER,

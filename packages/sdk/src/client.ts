@@ -7,6 +7,7 @@ import type {
   DeployResponse,
   DocumentRecordsResponse,
   HealthResponse,
+  LegacyVaultsResponse,
   LookupResponse,
   OpenCall,
   PrepareResponse,
@@ -62,6 +63,11 @@ export class RelayerClient {
 
   lookup(publicKey: Uint8Array) {
     return this.request<LookupResponse>(`/api/lookup/${toHex(keyHash(publicKey))}`);
+  }
+
+  /** Vaults this key owns from earlier deployments, whose funds can be moved over. */
+  legacyVaults(publicKey: Uint8Array) {
+    return this.request<LegacyVaultsResponse>(`/api/legacy/${toHex(keyHash(publicKey))}`);
   }
 
   prepare(action: Action) {

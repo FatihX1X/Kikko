@@ -22,6 +22,7 @@ import {
   type DeployResponse,
   type DocumentRecordsResponse,
   type HealthResponse,
+  type LegacyVaultsResponse,
   type OpenCall,
   type PrepareResponse,
   type Proposal,
@@ -207,6 +208,30 @@ export class Relayer {
     );
   }
 
+  /** Whether `address` is a vault of an earlier deployment. */
+  async isLegacyVault(address: string): Promise<boolean> {
+    if (!StrKey.isValidContract(address)) return false;
+    for (const factory of this.deployment.legacyFactories ?? []) {
+      if (await this.view<boolean>(invokeContract(factory, "is_account", [addr(address)]))) return true;
+    }
+    return false;
+  }
+
+  /** The vaults a key owns from earlier deployments, and what they hold. */
+  async legacyVaults(keyHashHex: string): Promise<LegacyVaultsResponse> {
+    if (!HEX32.test(keyHashHex)) throw new BadRequest("Invalid key hash");
+    const vaults: LegacyVaultsResponse["vaults"] = [];
+    for (const factory of this.deployment.legacyFactories ?? []) {
+      const address = await this.view<string | undefined>(
+        invokeContract(factory, "account_of", [xdr.ScVal.scvBytes(Buffer.from(keyHashHex, "hex"))]),
+      ).catch(() => undefined);
+      if (!address) continue;
+      const [xlm, usdc] = await Promise.all([this.balance("XLM", String(address)), this.balance("USDC", String(address))]);
+      vaults.push({ address: String(address), balances: { XLM: xlm, USDC: usdc } });
+    }
+    return { vaults };
+  }
+
   async isTreasury(address: string): Promise<boolean> {
     if (!this.features.treasury || !StrKey.isValidContract(address)) return false;
     return this.view<boolean>(invokeContract(this.deployment.factory, "is_treasury", [addr(address)]));
@@ -312,6 +337,13 @@ export class Relayer {
         checkAddress(action.to, "Invalid recipient");
         if (action.to === action.from) throw new BadRequest("Cannot send to yourself");
         parseAmount(action.amount);
+        // A vault of an earlier deployment may only move its funds into a current vault.
+        if (await this.isLegacyVault(action.from)) {
+          if (!(await this.isKikkoAccount(action.to))) {
+            throw new BadRequest("A vault from before the update can only move its funds into your current vault");
+          }
+          return action.from;
+        }
         await this.requireKikkoSigner(action.from, "Sender is not a Kikko account");
         return action.from;
       }

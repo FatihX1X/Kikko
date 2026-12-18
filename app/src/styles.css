@@ -2172,3 +2172,7 @@ input[type="file"] {
   flex: 1;
   border-top: 1px solid var(--line-2);
 }
+.legacy-error {
+  color: var(--shu);
+  margin-top: 6px;
+}

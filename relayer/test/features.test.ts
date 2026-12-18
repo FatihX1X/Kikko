@@ -401,6 +401,41 @@ describe("vault security", () => {
   });
 });
 
+describe("vaults from before an update", () => {
+  const OLD = StrKey.encodeContract(Buffer.alloc(32, 2));
+  const OLD_FACTORY = StrKey.encodeContract(Buffer.alloc(32, 1));
+  function relayer() {
+    const r = new Relayer({ ...deployment(), legacyFactories: [OLD_FACTORY] }, Keypair.random(), { payers: 1, friendbotUrl: null });
+    r.isKikkoAccount = async (a: string) => a === VAULT;
+    (r as unknown as Record<string, unknown>).view = async (func: xdr.HostFunction) => {
+      const { fn, args } = callOf(func);
+      if (fn === "is_account") return scValToNative(args[0]) === OLD;
+      if (fn === "account_of") return OLD;
+      if (fn === "balance") return 2_690_094_048n;
+      throw new Error(fn);
+    };
+    const hostFunction = (r as unknown as { hostFunction(a: unknown): Promise<{ func: xdr.HostFunction; signer: string }> })
+      .hostFunction.bind(r);
+    return { r, hostFunction };
+  }
+
+  it("lists them with what they hold", async () => {
+    const { r } = relayer();
+    expect(await r.legacyVaults("ab".repeat(32))).toEqual({
+      vaults: [{ address: OLD, balances: { XLM: "2690094048", USDC: "2690094048" } }],
+    });
+    await expect(r.legacyVaults("nope")).rejects.toBeInstanceOf(BadRequest);
+  });
+
+  it("sponsors moving their funds into a current vault, and nothing else", async () => {
+    const { hostFunction } = relayer();
+    const move = { type: "transfer", token: "XLM", from: OLD, to: VAULT, amount: "100" };
+    expect((await hostFunction(move)).signer).toBe(OLD);
+    await expect(hostFunction({ ...move, to: Keypair.random().publicKey() })).rejects.toThrow(/current vault/);
+    await expect(hostFunction({ type: "swap", account: OLD, tokenIn: "XLM", amountIn: "10", minOut: "1" })).rejects.toBeInstanceOf(BadRequest);
+  });
+});
+
 describe("treasury membership index", () => {
   it("tracks joins and leaves and survives restarts", () => {
     const file = join(tempDir(), "activity.json");
