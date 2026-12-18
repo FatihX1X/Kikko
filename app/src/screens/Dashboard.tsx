@@ -1,8 +1,6 @@
-import { keyFingerprint, keyHash, toHex, type ActivityItem, type RelayerInfo, type SecurityResponse } from "@kikko/sdk";
+import { keyHash, toHex, type ActivityItem, type RelayerInfo, type SecurityResponse } from "@kikko/sdk";
 import { CoinLogo } from "../components/CoinLogo";
-import { useEffect, useMemo, useState } from "react";
-import { relayer } from "../lib/config";
-import { LegacyFunds } from "../components/LegacyFunds";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp, type Screen } from "../state";
 import {
   Alert,
@@ -11,21 +9,23 @@ import {
   ExplorerLink,
   Icon,
   Page,
-  Spinner,
+  Skeleton,
   type IconName,
 } from "../components/ui";
-import { displayAmount, relativeTime, shortAddress } from "../lib/format";
+import { relayer } from "../lib/config";
+import { LegacyFunds } from "../components/LegacyFunds";
 import { poolMove } from "../lib/swap";
+import { displayAmount, relativeTime, shortAddress } from "../lib/format";
 import { useAccount } from "../lib/useAccount";
 
 function Action({ icon, label, to, disabled }: { icon: IconName; label: string; to: Screen; disabled?: boolean }) {
   const { go } = useApp();
   return (
-    <button type="button" className="action" onClick={() => go(to)} disabled={disabled} title={disabled ? "Unavailable right now" : undefined}>
-      <span className="action-icon">
+    <button type="button" className="tile" onClick={() => go(to)} disabled={disabled} title={disabled ? "Unavailable right now" : undefined}>
+      <span className="tile-icon">
         <Icon name={icon} size={20} />
       </span>
-      <span>{label}</span>
+      <span className="tile-label">{label}</span>
     </button>
   );
 }
@@ -100,44 +100,145 @@ function activityIcon(kind: string): IconName {
 }
 
 function ActivityList({ items, info }: { items: ActivityItem[]; info: RelayerInfo }) {
-  const shown = items.filter((a) => a && typeof a.hash === "string").slice(0, 10);
-  return (
-    <section className="panel stack" aria-label="Recent activity">
-      <div className="panel-title">
-        <h3>Recent activity</h3>
+  const shown = items.filter((a) => a && typeof a.hash === "string").slice(0, 20);
+  if (shown.length === 0) {
+    return (
+      <div className="empty">
+        <span className="empty-icon">
+          <Icon name="wallet" size={22} />
+        </span>
+        <p className="muted">No activity yet. Receive or send funds and it will show up here.</p>
       </div>
-      {shown.length === 0 ? (
-        <p className="muted activity-empty">No activity yet. Receive or send funds and it will show up here.</p>
-      ) : (
-        <ul className="activity">
-          {shown.map((a) => (
-            <li key={a.id || `${a.hash}-${a.kind}`} className={`activity-item activity-${a.kind}`}>
-              <span className="activity-icon">
-                <Icon name={activityIcon(a.kind)} size={16} />
-              </span>
-              <div className="activity-main">
-                <span className="activity-text" title={a.counterparty ?? undefined}>{activityText(a, items, info?.swap)}</span>
-                <span className="muted small">{relativeTime(a.time)}</span>
-              </div>
-              <ExplorerLink href={`${info.explorer}/tx/${a.hash}`}>View</ExplorerLink>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+    );
+  }
+  return (
+    <ul className="activity">
+      {shown.map((a, i) => (
+        <li
+          key={a.id || `${a.hash}-${a.kind}`}
+          className={`activity-item activity-${a.kind}`}
+          style={{ animationDelay: `${Math.min(i, 10) * 35}ms` }}
+        >
+          <span className="activity-icon">
+            <Icon name={activityIcon(a.kind)} size={15} />
+          </span>
+          <div className="activity-main">
+            <span className="activity-text" title={a.counterparty ?? undefined}>{activityText(a, items, info?.swap)}</span>
+            <span className="muted small">{relativeTime(a.time)}</span>
+          </div>
+          <ExplorerLink href={`${info.explorer}/tx/${a.hash}`}>View</ExplorerLink>
+        </li>
+      ))}
+    </ul>
   );
 }
 
-function TokenRow({ symbol, name, amount, loading }: { symbol: string; name: string; amount?: string; loading: boolean }) {
+function ActivitySkeleton() {
   return (
-    <div className="token-row">
+    <ul className="activity" aria-hidden="true">
+      {[0, 1, 2, 3].map((i) => (
+        <li key={i} className="activity-item">
+          <Skeleton width={30} height={30} />
+          <div className="activity-main">
+            <Skeleton width="60%" height={13} />
+            <Skeleton width="25%" height={11} />
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const usdPrice = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 4, maximumFractionDigits: 4 });
+
+/** Stroops to a plain number, for showing a value (never for sending). */
+function units(stroops: string | undefined): number {
+  if (!stroops) return 0;
+  const n = Number(stroops) / 1e7;
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** The XLM price in USDC, read from the swap pool's reserves. Null when there is no pool. */
+function useXlmPrice(info: RelayerInfo | null): number | null {
+  const [price, setPrice] = useState<number | null>(null);
+  const hasPool = info?.features?.swap === true && !!info.swap;
+  useEffect(() => {
+    if (!hasPool) return;
+    let cancelled = false;
+    relayer
+      .swapQuote("XLM", "10000000")
+      .then((q) => {
+        const x = Number(q.reserves.XLM);
+        const u = Number(q.reserves.USDC);
+        if (!cancelled && x > 0 && u > 0) setPrice(u / x);
+      })
+      .catch(() => {
+        /* no price: values are simply not shown */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasPool]);
+  return hasPool ? price : null;
+}
+
+/** Counts smoothly from the last shown value to the new one. */
+function useCountUp(target: number | null, ms = 700): number | null {
+  const [shown, setShown] = useState<number | null>(target);
+  const from = useRef(0);
+  useEffect(() => {
+    if (target === null) {
+      setShown(null);
+      return;
+    }
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const start = performance.now();
+    const a = from.current;
+    let raf = 0;
+    const step = (t: number) => {
+      const k = reduce ? 1 : Math.min(1, (t - start) / ms);
+      const eased = 1 - Math.pow(1 - k, 3);
+      const v = a + (target - a) * eased;
+      setShown(v);
+      from.current = v;
+      if (k < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [target, ms]);
+  return shown;
+}
+
+function TokenRow({
+  symbol,
+  name,
+  amount,
+  price,
+  index,
+}: {
+  symbol: string;
+  name: string;
+  amount?: string;
+  price: number | null;
+  index: number;
+}) {
+  return (
+    <div className="token-row" style={{ animationDelay: `${index * 60}ms` }}>
       <CoinLogo symbol={symbol} />
       <div className="token-name">
         <strong>{symbol}</strong>
-        <span>{name}</span>
+        <span>{price !== null ? usdPrice.format(price) : name}</span>
       </div>
       <div className="token-amount">
-        {amount === undefined ? (loading ? <Spinner size={14} /> : "–") : displayAmount(amount)}
+        {amount === undefined ? (
+          <Skeleton width={90} height={20} />
+        ) : (
+          <>
+            <span>{displayAmount(amount)}</span>
+            {price !== null && <small>{usd.format(units(amount) * price)}</small>}
+          </>
+        )}
       </div>
     </div>
   );
@@ -148,6 +249,7 @@ export function Dashboard() {
   const address = session!.address;
   const publicKey = session!.keypair.publicKey;
   const { data, activity, error, loading, readOnly, refresh } = useAccount(address, { activity: true });
+  const localHash = useMemo(() => toHex(keyHash(publicKey)), [publicKey]);
   const [security, setSecurity] = useState<SecurityResponse | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -161,144 +263,137 @@ export function Dashboard() {
   }, [address]);
   const recoveryUnderway = !!security && (!!security.recovery || security.votes.length > 0);
   const waitingSends = security?.scheduled.length ?? 0;
-  const fingerprint = useMemo(() => keyFingerprint(publicKey), [publicKey]);
-  const localHash = useMemo(() => toHex(keyHash(publicKey)), [publicKey]);
+  const xlmPrice = useXlmPrice(info);
 
   const keyMismatch = !!data?.keyHash && data.keyHash !== localHash;
   // The relayer answered and says this address is not a vault: a testnet reset wiped it.
   const vaultGone = !!data && !readOnly && data.isKikko === false;
 
+  const total =
+    data && xlmPrice !== null ? units(data.balances.XLM) * xlmPrice + units(data.balances.USDC) : null;
+  const shownTotal = useCountUp(total);
+  // The refresh icon turns only for a refresh the user asked for, not the quiet background one.
+  const [manual, setManual] = useState(false);
+  useEffect(() => {
+    if (!loading) setManual(false);
+  }, [loading]);
+
   return (
-    <Page wide>
-      <div className="dash">
-        <div className="stack">
-          <section className="panel balance-card">
-            <div className="panel-title">
-              <h2>Your vault</h2>
-              <button type="button" className="icon-btn" onClick={() => void refresh()} aria-label="Refresh balances" disabled={loading}>
-                {loading ? <Spinner size={16} /> : <Icon name="refresh" size={16} />}
-              </button>
-            </div>
-            <div className="address-row">
-              <AddressChip address={address} />
-              {info && <ExplorerLink href={`${info.explorer}/contract/${address}`}>Explorer</ExplorerLink>}
-            </div>
-            {vaultGone ? (
-              <Alert kind="warn" title="Vault not found">
-                This vault no longer exists on testnet (testnet resets wipe it). Create a new one with
-                Restore, using the same phrase.
-              </Alert>
-            ) : (
-              <div className="tokens">
-                <TokenRow symbol="XLM" name="Stellar Lumens" amount={data?.balances.XLM} loading={loading} />
-                <TokenRow symbol="USDC" name="USD Coin" amount={data?.balances.USDC} loading={loading} />
-              </div>
-            )}
-            {vaultGone && (
-              <Button onClick={() => go("restore")}>
-                <Icon name="key" size={16} /> Restore with my phrase
-              </Button>
-            )}
-            {readOnly && !vaultGone && (
-              <p className="muted small">
-                Balances are read directly from Stellar because the Kikko service is unavailable.
-              </p>
-            )}
-            {error && <Alert kind="error">{error}</Alert>}
-          </section>
-
-          {!vaultGone && <LegacyFunds onMoved={() => void refresh()} />}
-          {recoveryUnderway && (
-            <Alert kind="warn" title="Someone is recovering this vault">
-              Trusted people approved handing this vault to a new key. If this is not you, stop it now.{" "}
-              <button type="button" className="text-btn" onClick={() => go("security")}>
-                Open Security
-              </button>
-            </Alert>
-          )}
-          {waitingSends > 0 && (
-            <Alert kind="info">
-              {waitingSends} scheduled {waitingSends === 1 ? "send is" : "sends are"} waiting to go out.{" "}
-              <button type="button" className="text-btn" onClick={() => go("security")}>
-                See or cancel
-              </button>
-            </Alert>
-          )}
-
-          <section className="actions">
-            <Action icon="send" label="Send" to="send" disabled={offline || vaultGone} />
-            <Action icon="receive" label="Receive" to="receive" />
-            <Action icon="deposit" label="Deposit" to="deposit" />
-            {info?.features?.swap === true && !!info.swap && <Action icon="swap" label="Swap" to="swap" disabled={offline || vaultGone} />}
-            <Action icon="move" label="Move account" to="migrate" />
-            {info?.features?.treasury === true && <Action icon="users" label="Treasury" to="treasury" disabled={offline || vaultGone} />}
-            {info?.features?.records === true && !!info.records && <Action icon="doc" label="Signed records" to="records" disabled={offline || vaultGone} />}
-            <Action icon="shield" label="Security" to="security" />
-            <Action icon="settings" label="Settings" to="settings" />
-          </section>
-
-          {!vaultGone && activity && info && <ActivityList items={activity} info={info} />}
+    <Page wide className="dash-fit">
+      <section className="panel hero-card">
+        <div className="hero-top">
+          <div className="address-row">
+            <AddressChip address={address} />
+            {info && <ExplorerLink href={`${info.explorer}/contract/${address}`}>Explorer</ExplorerLink>}
+          </div>
+          <button
+            type="button"
+            className={`icon-btn${manual && loading ? " spinning" : ""}`}
+            onClick={() => {
+              setManual(true);
+              void refresh();
+            }}
+            aria-label="Refresh balances"
+            disabled={loading}
+          >
+            <Icon name="refresh" size={16} />
+          </button>
         </div>
 
-        <aside className="panel security">
-          <div className="security-head">
-            <span className="shield-badge">
-              <Icon name="shield" size={22} />
-            </span>
-            <div>
-              <h3>Post-quantum protected</h3>
-              <span className="muted">ML-DSA-65 (FIPS 204)</span>
-            </div>
-          </div>
-          <ul className="checks">
-            <li>
-              <Icon name="check" size={16} />
-              <span>No Ed25519 key behind this account</span>
-            </li>
-            <li>
-              <Icon name="check" size={16} />
-              <span>Fees sponsored. You pay 0 XLM</span>
-            </li>
-            <li>
-              <Icon name="check" size={16} />
-              <span>Key held in memory only while unlocked</span>
-            </li>
-            {data?.keyHash && !keyMismatch && (
-              <li>
-                <Icon name="check" size={16} />
-                <span>On-chain key matches this device</span>
-              </li>
+        <div className="hero-balance">
+          <span className="hero-label">Total balance</span>
+          <span className="hero-total">
+            {shownTotal !== null ? (
+              usd.format(shownTotal)
+            ) : data ? (
+              <span className="hero-total-tokens">
+                {displayAmount(data.balances.XLM ?? "0", 2)} XLM · {displayAmount(data.balances.USDC ?? "0", 2)} USDC
+              </span>
+            ) : (
+              <Skeleton width={200} height={40} />
             )}
-          </ul>
-          {keyMismatch && (
-            <Alert kind="warn" title="Key mismatch">
-              The key on-chain differs from the key on this device. If you rotated your key elsewhere,
-              restore from your newest recovery phrase.
-            </Alert>
+          </span>
+          <span className="hero-note">
+            <Icon name="shield" size={14} /> Protected vault · No network fees
+          </span>
+        </div>
+
+        {vaultGone && (
+          <Alert kind="warn" title="Vault not found">
+            This vault no longer exists on testnet (testnet resets wipe it). Create a new one with Restore,
+            using the same phrase.{" "}
+            <button type="button" className="text-btn" onClick={() => go("restore")}>
+              Restore with my phrase
+            </button>
+          </Alert>
+        )}
+        {keyMismatch && (
+          <Alert kind="warn" title="Key mismatch">
+            The key on-chain differs from the key on this device. If you rotated your key elsewhere, restore
+            from your newest recovery phrase.
+          </Alert>
+        )}
+        {error && <Alert kind="error">{error}</Alert>}
+        {recoveryUnderway && (
+          <Alert kind="warn" title="Someone is recovering this vault">
+            Trusted people approved handing this vault to a new key. If this is not you, stop it now.{" "}
+            <button type="button" className="text-btn" onClick={() => go("security")}>
+              Open Security
+            </button>
+          </Alert>
+        )}
+        {waitingSends > 0 && (
+          <Alert kind="info">
+            {waitingSends} scheduled {waitingSends === 1 ? "send is" : "sends are"} waiting to go out.{" "}
+            <button type="button" className="text-btn" onClick={() => go("security")}>
+              See or cancel
+            </button>
+          </Alert>
+        )}
+        {!vaultGone && <LegacyFunds onMoved={() => void refresh()} />}
+
+        <nav className="tiles" aria-label="Actions">
+          <Action icon="send" label="Send" to="send" disabled={offline || vaultGone} />
+          <Action icon="receive" label="Receive" to="receive" />
+          <Action icon="deposit" label="Deposit" to="deposit" />
+          {info?.features?.swap === true && !!info.swap && <Action icon="swap" label="Swap" to="swap" disabled={offline || vaultGone} />}
+          <Action icon="move" label="Move account" to="migrate" />
+          {info?.features?.treasury === true && <Action icon="users" label="Treasury" to="treasury" disabled={offline || vaultGone} />}
+          {info?.features?.records === true && !!info.records && <Action icon="doc" label="Records" to="records" disabled={offline || vaultGone} />}
+          <Action icon="shield" label="Security" to="security" />
+          <Action icon="settings" label="Settings" to="settings" />
+        </nav>
+      </section>
+
+      <div className="dash-grid">
+        <section className="panel dash-panel" aria-label="Assets">
+          <div className="dash-panel-head">
+            <h3>Assets</h3>
+            {readOnly && !vaultGone && <span className="muted small">Read from Stellar directly</span>}
+          </div>
+          {!vaultGone && (
+            <div className="tokens">
+              <TokenRow index={0} symbol="XLM" name="Stellar Lumens" amount={data?.balances.XLM} price={xlmPrice} />
+              <TokenRow index={1} symbol="USDC" name="USD Coin" amount={data?.balances.USDC} price={xlmPrice !== null ? 1 : null} />
+            </div>
           )}
-          <div className="kv">
-            <span>Key fingerprint</span>
-            <code className="fingerprint">{fingerprint}</code>
+        </section>
+
+        <section className="panel dash-panel" aria-label="Recent activity">
+          <div className="dash-panel-head">
+            <h3>Recent activity</h3>
           </div>
-          <div className="kv">
-            <span>Network</span>
-            <span>{info?.network ?? "Stellar testnet"}</span>
+          <div className="dash-scroll">
+            {vaultGone ? null : activity && info ? (
+              <ActivityList items={activity} info={info} />
+            ) : loading ? (
+              <ActivitySkeleton />
+            ) : (
+              <p className="muted small">Activity is not available right now.</p>
+            )}
           </div>
-          <div className="mini-cta">
-            <p className="muted">Got a regular Stellar account? Move everything to this vault in one minute.</p>
-            <MoveButton />
-          </div>
-        </aside>
+        </section>
       </div>
     </Page>
-  );
-}
-
-function MoveButton() {
-  const { go } = useApp();
-  return (
-    <Button variant="ghost" onClick={() => go("migrate")}>
-      <Icon name="move" size={16} /> Move an account
-    </Button>
   );
 }

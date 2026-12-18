@@ -30,6 +30,8 @@ const ICONS = {
   users:
     "M9 11a3 3 0 100-6 3 3 0 000 6zM4 19a5 5 0 0110 0M17 11a2.5 2.5 0 100-5M16 14.2A4.5 4.5 0 0120.5 18.5",
   spark: "M12 3v4m0 10v4M3 12h4m10 0h4M6 6l2.5 2.5m7 7L18 18M18 6l-2.5 2.5m-7 7L6 18",
+  chevron: "M6 9l6 6 6-6",
+  globe: "M12 21a9 9 0 100-18 9 9 0 000 18zM3 12h18M12 3c2.5 2.6 3.7 5.6 3.7 9s-1.2 6.4-3.7 9c-2.5-2.6-3.7-5.6-3.7-9S9.5 5.6 12 3z",
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -231,12 +233,38 @@ export function Stepper({ steps, current }: { steps: string[]; current: number }
   );
 }
 
+/** A thin bar: fills to `value` (0 to 1), or sweeps back and forth when the end is unknown. */
+export function ProgressBar({ value, label }: { value?: number; label?: string }) {
+  const known = typeof value === "number";
+  const pct = known ? Math.max(0, Math.min(1, value)) * 100 : undefined;
+  return (
+    <div
+      className={`progress${known ? "" : " progress-indeterminate"}`}
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={known ? 0 : undefined}
+      aria-valuemax={known ? 100 : undefined}
+      aria-valuenow={known ? Math.round(pct!) : undefined}
+    >
+      <span className="progress-fill" style={known ? { width: `${pct}%` } : undefined} />
+    </div>
+  );
+}
+
+/** A grey placeholder that shimmers while the real value loads. */
+export function Skeleton({ width = "100%", height = 14 }: { width?: number | string; height?: number | string }) {
+  return <span className="skeleton" style={{ width, height }} aria-hidden="true" />;
+}
+
 export function BusyPanel({ title, detail }: { title: string; detail?: string }) {
   return (
-    <div className="busy-panel">
-      <Spinner size={34} />
+    <div className="busy-panel" aria-live="polite">
+      <span className="busy-mark">
+        <Spinner size={34} />
+      </span>
       <h3>{title}</h3>
       {detail && <p className="muted">{detail}</p>}
+      <ProgressBar label={title} />
     </div>
   );
 }
@@ -244,11 +272,13 @@ export function BusyPanel({ title, detail }: { title: string; detail?: string })
 export function Page({
   children,
   wide,
+  className = "",
 }: {
   children: ReactNode;
   wide?: boolean;
+  className?: string;
 }) {
-  return <section className={`page${wide ? " page-wide" : ""}`}>{children}</section>;
+  return <section className={`page${wide ? " page-wide" : ""} ${className}`.trim()}>{children}</section>;
 }
 
 /* ------------------------------------------------------------------ */

@@ -1,5 +1,6 @@
+import { useEffect, useRef, useState } from "react";
 import { useApp } from "./state";
-import { Button, Icon, Page, Spinner, Wordmark, Alert } from "./components/ui";
+import { Button, BusyPanel, Icon, Page, Wordmark, Alert } from "./components/ui";
 import { shortAddress } from "./lib/format";
 import { Welcome } from "./screens/Welcome";
 import { Create } from "./screens/Create";
@@ -21,6 +22,75 @@ import { Security } from "./screens/Security";
 import { Recover } from "./screens/Recover";
 import { ApproveRecovery } from "./screens/ApproveRecovery";
 
+/** The network picker. Only testnet works today; mainnet is listed, but cannot be chosen yet. */
+function NetworkMenu() {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div className="net" ref={ref}>
+      <button
+        type="button"
+        className={`net-btn${open ? " open" : ""}`}
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+      >
+        <span className="net-dot" />
+        <span>Testnet</span>
+        <Icon name="chevron" size={14} />
+      </button>
+      {open && (
+        <div className="net-menu" role="menu">
+          <span className="net-menu-label">Network</span>
+          <button type="button" role="menuitemradio" aria-checked="true" className="net-item on" onClick={() => setOpen(false)}>
+            <span className="net-dot" />
+            <span className="net-item-name">Testnet</span>
+            <Icon name="check" size={15} />
+          </button>
+          <button type="button" role="menuitemradio" aria-checked="false" className="net-item" disabled>
+            <span className="net-dot net-dot-off" />
+            <span className="net-item-name">Mainnet</span>
+            <span className="net-soon">Soon</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A thin bar that sweeps across the top whenever the screen changes. */
+function RouteProgress() {
+  const { screen } = useApp();
+  const [run, setRun] = useState(0);
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    setRun((n) => n + 1);
+  }, [screen]);
+  if (run === 0) return null;
+  return <span key={run} className="route-progress" aria-hidden="true" />;
+}
+
 function Header() {
   const { session, lock, go } = useApp();
   return (
@@ -29,9 +99,7 @@ function Header() {
         <button type="button" className="brand-btn" onClick={() => go("home")} aria-label="Kikko home">
           <Wordmark />
         </button>
-        <span className="badge badge-net">
-          <span className="dot" /> Testnet
-        </span>
+        <NetworkMenu />
         <span className="spacer" />
         <Button variant="quiet" onClick={() => go("how")} aria-label="How it works">
           <Icon name="spark" size={16} />
@@ -49,6 +117,7 @@ function Header() {
           </>
         )}
       </div>
+      <RouteProgress />
     </header>
   );
 }
@@ -89,6 +158,16 @@ function StatusBanners() {
 }
 
 function Body() {
+  const { screen } = useApp();
+  // Keyed by screen, so each new screen fades and rises in.
+  return (
+    <div key={screen} className="screen-enter">
+      <Screens />
+    </div>
+  );
+}
+
+function Screens() {
   const { info, infoError, reloadInfo, vault, session, screen, go } = useApp();
 
   // Public and walletless: works with no vault, no session and even with the Kikko service down.
@@ -117,10 +196,7 @@ function Body() {
   if (!info) {
     return (
       <Page>
-        <div className="busy-panel">
-          <Spinner size={34} />
-          <h3>Connecting to Stellar…</h3>
-        </div>
+        <BusyPanel title="Connecting to Stellar…" />
       </Page>
     );
   }
@@ -186,7 +262,7 @@ export function App() {
       </main>
       <footer className="footer">
         <span>
-          Kikko · post-quantum vault for Stellar ·{" "}
+          Kikko ·{" "}
           <button type="button" className="text-btn footer-link" onClick={() => go("how")}>
             How it works
           </button>
