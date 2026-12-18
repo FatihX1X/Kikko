@@ -6,7 +6,7 @@ import { useMounted } from "../lib/useMounted";
 
 /** Password form that unlocks the stored vault. Also used inside the migration wizard. */
 export function UnlockForm({ onUnlocked }: { onUnlocked?: () => void }) {
-  const { vault, unlock, forget } = useApp();
+  const { vault, unlock, unlockWithPasskey, forget } = useApp();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -34,8 +34,32 @@ export function UnlockForm({ onUnlocked }: { onUnlocked?: () => void }) {
     }
   }
 
+  async function withPasskey() {
+    if (inflight.current) return;
+    inflight.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      await unlockWithPasskey();
+      if (!mounted.current) return;
+      onUnlocked?.();
+    } catch (e) {
+      if (mounted.current) {
+        setError(errorMessage(e));
+        setBusy(false);
+      }
+    } finally {
+      inflight.current = false;
+    }
+  }
+
   return (
     <div className="stack">
+      {vault?.passkey && (
+        <Button block busy={busy} onClick={() => void withPasskey()}>
+          <Icon name="key" size={16} /> Unlock with fingerprint, face or passkey
+        </Button>
+      )}
       {vault && (
         <div className="kv">
           <span>Vault</span>

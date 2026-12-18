@@ -7,3 +7,4 @@ export * from "./amount.js";
 export * from "./documents.js";
 export * from "./agents.js";
 export * from "./actions.js";
+export * from "./passkey.js";

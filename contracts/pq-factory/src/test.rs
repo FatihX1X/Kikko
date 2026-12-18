@@ -31,7 +31,7 @@ fn hash(env: &Env, public_key: &BytesN<PUBLIC_KEY_LEN>) -> BytesN<32> {
 fn setup(env: &Env) -> PqFactoryClient<'_> {
     let wasm = env.deployer().upload_contract_wasm(account::WASM);
     let treasury_wasm = env.deployer().upload_contract_wasm(treasury::WASM);
-    let id = env.register(PqFactory, PqFactoryArgs::__constructor(&wasm, &treasury_wasm));
+    let id = env.register(PqFactory, PqFactoryArgs::__constructor(&wasm, &treasury_wasm, &Address::generate(env)));
     PqFactoryClient::new(env, &id)
 }
 
@@ -242,4 +242,22 @@ fn migrate_into_a_treasury() {
 
     factory.migrate(&classic, &t, &vec![&env, token.clone()], &vec![&env, 200i128]);
     assert_eq!(TokenClient::new(&env, &token).balance(&t), 200);
+}
+
+#[test]
+fn only_the_admin_changes_the_code_new_vaults_get() {
+    let env = Env::default();
+    let wasm = env.deployer().upload_contract_wasm(account::WASM);
+    let treasury_wasm = env.deployer().upload_contract_wasm(treasury::WASM);
+    let admin = Address::generate(&env);
+    let id = env.register(PqFactory, PqFactoryArgs::__constructor(&wasm, &treasury_wasm, &admin));
+    let factory = PqFactoryClient::new(&env, &id);
+    assert_eq!(factory.account_wasm(), wasm);
+
+    let other = BytesN::random(&env);
+    assert!(factory.try_set_account_wasm(&other).is_err());
+    env.mock_all_auths();
+    factory.set_account_wasm(&other);
+    assert_eq!(env.auths()[0].0, admin);
+    assert_eq!(factory.account_wasm(), other);
 }

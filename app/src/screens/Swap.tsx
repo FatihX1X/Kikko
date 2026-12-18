@@ -333,7 +333,7 @@ function PriceSource({ quote }: { quote: SwapQuoteResponse }) {
   const updated = relativeTime(new Date(quote.priceUpdated.XLM * 1000).toISOString());
   return (
     <p className="muted small price-source">
-      <Icon name="spark" size={14} /> Market price from an on-chain price feed: 1 XLM = {formatPrice(quote.prices.XLM)},
+      <Icon name="spark" size={14} /> Market price from Chainlink's on-chain price feed: 1 XLM = {formatPrice(quote.prices.XLM)},
       1 USDC = {formatPrice(quote.prices.USDC)}. The XLM price was updated {updated}; the feed updates whenever a
       price moves 0.5%, and at least once a day.
     </p>

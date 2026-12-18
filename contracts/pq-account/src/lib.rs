@@ -13,7 +13,13 @@
 //! The owner can also hand out agent keys: separate ML-DSA keys that may only
 //! make token transfers, only of allowed tokens, within a spending limit per
 //! period, optionally only to listed recipients, and only until they expire.
+//!
+//! The `security` module adds a waiting period for large sends, recovery by
+//! guardians, a passkey backup and code updates.
 #![no_std]
+
+mod security;
+pub use security::*;
 
 soroban_sdk::contractmeta!(key = "Description", val = "Kikko vault: an account that only moves funds with an ML-DSA-65 signature");
 
@@ -60,6 +66,15 @@ pub enum DataKey {
     Agent(BytesN<32>),
     /// An agent's spending in its current period.
     AgentSpend(BytesN<32>),
+    Guard,
+    GuardSpend,
+    GuardChange,
+    Scheduled,
+    NextTransfer,
+    Guardians,
+    Votes,
+    Recovery,
+    Backup,
 }
 
 #[contracterror]
@@ -79,6 +94,22 @@ pub enum AccountError {
     AgentExists = 109,
     TooManyAgents = 110,
     AgentIsOwner = 111,
+    // Security errors.
+    GuardLimitExceeded = 112,
+    InvalidGuard = 113,
+    NoGuard = 114,
+    NotReady = 115,
+    UnknownTransfer = 116,
+    InvalidTransfer = 117,
+    TooManyScheduled = 118,
+    TurnOffGuardFirst = 119,
+    NoGuardChange = 120,
+    InvalidGuardians = 121,
+    NotAGuardian = 122,
+    NoRecovery = 123,
+    WrongRecoveryKey = 124,
+    NotEnoughApprovals = 125,
+    BackupTooLarge = 126,
 }
 
 /// How much of one token an agent may send per period.
@@ -164,7 +195,7 @@ pub fn key_hash(env: &Env, public_key: &BytesN<PUBLIC_KEY_LEN>) -> BytesN<32> {
     env.crypto().sha256(&bytes).to_bytes()
 }
 
-fn extend_instance(env: &Env) {
+pub(crate) fn extend_instance(env: &Env) {
     env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
 }
 
@@ -172,7 +203,7 @@ fn extend_persistent(env: &Env, key: &DataKey) {
     env.storage().persistent().extend_ttl(key, TTL_THRESHOLD, TTL_EXTEND_TO);
 }
 
-fn agent_ids(env: &Env) -> Vec<BytesN<32>> {
+pub(crate) fn agent_ids(env: &Env) -> Vec<BytesN<32>> {
     env.storage().instance().get(&DataKey::Agents).unwrap_or(Vec::new(env))
 }
 
@@ -214,10 +245,15 @@ impl PqAccount {
         env.storage().instance().get(&DataKey::Factory).unwrap()
     }
 
-    /// Replaces the owner key. Must be authorized by the current key.
+    /// Replaces the owner key. Must be authorized by the current key. Not
+    /// while a guard is on: turning it off waits its delay, so a stolen key
+    /// cannot lock the owner out at once.
     pub fn rotate_key(env: Env, new_public_key: BytesN<PUBLIC_KEY_LEN>) -> Result<(), AccountError> {
         let this = env.current_contract_address();
         this.require_auth();
+        if security::guard_of(&env).is_some() {
+            return Err(AccountError::TurnOffGuardFirst);
+        }
 
         let old_public_key = Self::public_key(env.clone());
         if old_public_key == new_public_key {
@@ -230,6 +266,8 @@ impl PqAccount {
         }
 
         env.storage().instance().set(&DataKey::Owner, &new_public_key);
+        // The passkey backup holds the old phrase.
+        env.storage().instance().remove(&DataKey::Backup);
         extend_instance(&env);
 
         FactoryClient::new(&env, &Self::factory(env.clone())).reindex(
@@ -466,10 +504,12 @@ impl CustomAccountInterface for PqAccount {
         if let Ok(owner) = BytesN::<SIGNATURE_LEN>::try_from_val(&env, &signature) {
             Self::check_owner(&env, signature_payload, owner)?;
         } else if let Ok(agent) = AgentSignature::try_from_val(&env, &signature) {
-            Self::check_agent(&env, signature_payload, agent, auth_contexts)?;
+            Self::check_agent(&env, signature_payload, agent, auth_contexts.clone())?;
         } else {
             return Err(AccountError::BadSignature);
         }
+        // Owner and agents alike stay within the guard's daily allowance.
+        security::charge_guard(&env, &auth_contexts)?;
         extend_instance(&env);
         Ok(())
     }
@@ -477,3 +517,5 @@ impl CustomAccountInterface for PqAccount {
 
 #[cfg(test)]
 mod test;
+#[cfg(test)]
+mod security_test;

@@ -3,7 +3,8 @@
 //   2. uploads the vault, treasury, factory and records wasm,
 //   3. creates the factory and the signed-records registry and extends their life,
 //   4. makes sure the USDC asset contract exists,
-//   5. creates the XLM/USDC swap pool and fills it with liquidity,
+//   5. creates the XLM/USDC swap pool and fills it with liquidity (or, with
+//      --keep-swap, keeps the current one),
 //   6. writes the public ids to deployments/testnet.json.
 // Build the contracts first: `cd contracts && stellar contract build`.
 // Re-run it after a testnet reset.
@@ -78,6 +79,11 @@ async function keepAlive(kp: Keypair, contracts: string[], code: Uint8Array[]) {
   await chain.extendTtl(keys, KEEP_ALIVE_LEDGERS, kp);
 }
 
+/** The deployment this one replaces, if there is one. */
+function loadCurrentDeployment(): Deployment | null {
+  return existsSync(DEPLOYMENT_FILE) ? (JSON.parse(readFileSync(DEPLOYMENT_FILE, "utf8")) as Deployment) : null;
+}
+
 async function main() {
   const kp = await relayerKey();
   await ensureFunded(kp);
@@ -104,6 +110,8 @@ async function main() {
   const factory = await create(factoryWasmHash, [
     nativeToScVal(accountWasmHash, { type: "bytes" }),
     nativeToScVal(treasuryWasmHash, { type: "bytes" }),
+    // The deployer may change the code new vaults get; vaults only move to it when their owner signs.
+    nativeToScVal(kp.publicKey(), { type: "address" }),
   ]);
   console.log("creating signed-records registry");
   const records = await create(recordsWasmHash, [nativeToScVal(factory, { type: "address" })]);
@@ -118,7 +126,11 @@ async function main() {
     XLM: await ensureAssetContract(kp, Asset.native()),
     USDC: await ensureAssetContract(kp, new Asset("USDC", USDC_ISSUER)),
   };
-  const swap = await setupSwapPool({ chain, deployer: kp, tokens, usdcIssuer: USDC_ISSUER, feed: TESTNET_PRICE_FEED });
+  // --keep-swap keeps the current swap pool (it does not depend on the factory) and its liquidity.
+  const current = process.argv.includes("--keep-swap") ? loadCurrentDeployment() : null;
+  const swap =
+    current?.swap ??
+    (await setupSwapPool({ chain, deployer: kp, tokens, usdcIssuer: USDC_ISSUER, feed: TESTNET_PRICE_FEED }));
 
   const deployment: Deployment = {
     network: "testnet",
@@ -133,7 +145,7 @@ async function main() {
     treasuryWasmHash: Buffer.from(treasuryWasmHash).toString("hex"),
     records,
     swap,
-    priceFeed: TESTNET_PRICE_FEED,
+    priceFeed: current?.priceFeed ?? TESTNET_PRICE_FEED,
     features: { agents: true, treasury: true, records: true, swap: true },
   };
   mkdirSync(dirname(DEPLOYMENT_FILE), { recursive: true });

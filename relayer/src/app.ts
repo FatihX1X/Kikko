@@ -97,6 +97,9 @@ export function createApp(relayer: Relayer) {
   );
   app.post("/api/deploy", deployLimit, handle((req) => relayer.deploy(req.body?.publicKey)));
   app.get("/api/agents/:vault", readLimit, handle((req) => relayer.agents(String(req.params.vault))));
+  app.get("/api/vault/:vault/security", readLimit, handle((req) => relayer.security(String(req.params.vault))));
+  app.get("/api/vault/:vault/backup", readLimit, handle((req) => relayer.backup(String(req.params.vault))));
+  app.post("/api/vault/run", submitLimit, handle((req) => relayer.runOpen(req.body?.call)));
   app.post(
     "/api/treasury/deploy",
     deployLimit,

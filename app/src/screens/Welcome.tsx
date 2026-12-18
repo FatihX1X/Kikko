@@ -1,5 +1,6 @@
 import { useApp } from "../state";
 import { Icon, Page, type IconName } from "../components/ui";
+import { loadRecovery } from "../lib/storage";
 
 function Choice({
   icon,
@@ -30,6 +31,7 @@ function Choice({
 
 export function Welcome() {
   const { go } = useApp();
+  const recovering = loadRecovery();
   return (
     <Page>
       <div className="hero">
@@ -46,6 +48,15 @@ export function Welcome() {
       </div>
 
       <div className="choices">
+        {recovering && (
+          <Choice
+            primary
+            icon="users"
+            title="Continue your recovery"
+            text="See whether your trusted people have approved, and finish."
+            onClick={() => go("recover")}
+          />
+        )}
         <Choice
           primary
           icon="shield"
@@ -55,10 +66,18 @@ export function Welcome() {
         />
         <Choice
           icon="key"
-          title="Restore from recovery phrase"
-          text="Bring back an existing Kikko vault on this device."
+          title="Restore your vault"
+          text="With your 24-word recovery phrase, or with your passkey if you backed it up."
           onClick={() => go("restore")}
         />
+        {!recovering && (
+          <Choice
+            icon="users"
+            title="Lost your phrase?"
+            text="Get your vault back with the help of your trusted people."
+            onClick={() => go("recover")}
+          />
+        )}
         <Choice
           icon="move"
           title="Move an existing Stellar account"

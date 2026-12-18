@@ -180,6 +180,18 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
           <Feature icon="refresh" title="Change your key">
             Replace your key with a new one and keep the same vault address.
           </Feature>
+          <Feature icon="lock" title="Waiting period">
+            Set how much can leave in a day. Larger sends wait, for example 24 hours, and you can cancel them.
+          </Feature>
+          <Feature icon="users" title="Trusted people">
+            Lost your 24 words? People you chose can together hand your vault to a new key.
+          </Feature>
+          <Feature icon="key" title="Fingerprint or face">
+            Unlock with your device's own lock, and bring your vault to a new device with your passkey.
+          </Feature>
+          <Feature icon="swap" title="Swap at the market price">
+            Trade XLM and USDC inside your vault at Chainlink's market price, or add to the pool and earn its fees.
+          </Feature>
         </div>
       </div>
 
@@ -187,8 +199,16 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
         <h3>Common questions</h3>
         <div className="hiw-qas">
           <Qa q="What if I lose my phone or computer?">
-            Open Kikko anywhere and choose <b>Restore from recovery phrase</b>. Your 24 words make the same key
-            again, and Kikko finds your vault from it.
+            Open Kikko anywhere and choose <b>Restore your vault</b>. Your 24 words make the same key again, and
+            Kikko finds your vault from it. If you backed up with a passkey, your passkey alone is enough.
+          </Qa>
+          <Qa q="What if I lose my 24 words?">
+            If you named trusted people in <b>Security</b>, choose <b>Lost your phrase?</b>. They approve a new key
+            from their own vaults; after a waiting time you are back in, with the same address and funds.
+          </Qa>
+          <Qa q="What if someone steals my device or my key?">
+            Turn on the <b>waiting period</b> in Security. Then a thief can take at most one day's limit; anything
+            more waits, and you can cancel it.
           </Qa>
           <Qa q="What if I forget my password?">
             The password only locks the copy of your key on this device. Use your 24 words to restore, then
@@ -237,6 +257,8 @@ const TOC = [
   ["treasury", "N-of-M treasury"],
   ["records", "Signed records"],
   ["migrate", "Migration and rotation"],
+  ["security", "Waiting period and recovery"],
+  ["passkey", "Passkeys"],
   ["sizes", "Sizes and costs"],
 ] as const;
 
@@ -529,7 +551,52 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="sizes" n="11" title="Sizes and costs">
+      <Section id="security" n="11" title="Waiting period and recovery">
+        <ul className="hiw-list">
+          <li>
+            <b>Daily limit:</b> the vault checks every signature it accepts, the owner's and its agents', against a
+            per-token allowance for 24 hours. Transfers, approvals and burns out of the vault count. Going over
+            refuses the whole authorization.
+          </li>
+          <li>
+            <b>Scheduled sends:</b> larger amounts go through <code>schedule_transfer</code> and pay out after the
+            delay; anyone may trigger the payout then, and the owner can cancel until then.
+          </li>
+          <li>
+            <b>No quick way around it:</b> loosening the limit, shortening the delay or turning it off waits the
+            current delay, and the owner key cannot be replaced while it is on.
+          </li>
+          <li>
+            <b>Recovery:</b> up to 5 guardians, which are other Kikko vaults, approve the hash of a new key with their
+            own ML-DSA signatures. Once enough agree, it waits the recovery delay (never less than the waiting
+            period); the owner can stop it. Finishing replaces the key, cancels everything waiting and removes all
+            agents.
+          </li>
+          <li>
+            <b>Updates:</b> a vault can move to newer account code, but only to the code its factory offers, and only
+            with the owner's signature.
+          </li>
+        </ul>
+      </Section>
+
+      <Section id="passkey" n="12" title="Passkeys">
+        <ul className="hiw-list">
+          <li>
+            A passkey never signs for the vault: the vault only accepts ML-DSA. Kikko uses the passkey's PRF
+            extension to get a 32-byte secret that only the passkey can produce, after your fingerprint, face or PIN.
+          </li>
+          <li>
+            HKDF-SHA-256 turns it into an AES-256-GCM key that seals the phrase's 32 bytes of entropy (61 bytes in
+            all). Both resist quantum computers.
+          </li>
+          <li>
+            The sealed phrase unlocks the vault on this device, and can be stored on the vault itself. The passkey's
+            user handle is the vault address, so on a new device the passkey alone finds and opens it.
+          </li>
+        </ul>
+      </Section>
+
+      <Section id="sizes" n="13" title="Sizes and costs">
         <div className="hiw-table" role="table">
           <div className="hiw-tr hiw-th" role="row">
             <span role="columnheader" />

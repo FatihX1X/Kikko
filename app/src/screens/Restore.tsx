@@ -23,7 +23,9 @@ type Phase = "phrase" | "lookup" | "found" | "missing" | "saving" | "done";
 
 /** Restore flow. With `onDone` it runs embedded (inside the migration wizard). */
 export function Restore({ onDone, onBack }: { onDone?: () => void; onBack?: () => void }) {
-  const { go, info, createVault } = useApp();
+  const { go, info, createVault, openPasskeyBackup } = useApp();
+  const [fromPasskey, setFromPasskey] = useState<Awaited<ReturnType<typeof openPasskeyBackup>> | null>(null);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [text, setText] = useState("");
   const [phase, setPhase] = useState<Phase>("phrase");
   const [stage, setStage] = useState<VaultStage>("derive");
@@ -69,6 +71,25 @@ export function Restore({ onDone, onBack }: { onDone?: () => void; onBack?: () =
     }
   }
 
+  async function restoreWithPasskey() {
+    if (inflight.current) return;
+    inflight.current = true;
+    setError(null);
+    setPasskeyBusy(true);
+    try {
+      const found = await openPasskeyBackup();
+      if (!mounted.current) return;
+      setFromPasskey(found);
+      setFoundAddress(found.address);
+      setPhase("found");
+    } catch (e) {
+      if (mounted.current) setError(errorMessage(e));
+    } finally {
+      inflight.current = false;
+      if (mounted.current) setPasskeyBusy(false);
+    }
+  }
+
   async function save(password: string) {
     if (inflight.current) return;
     inflight.current = true;
@@ -76,8 +97,9 @@ export function Restore({ onDone, onBack }: { onDone?: () => void; onBack?: () =
     const previous: Phase = foundAddress ? "found" : "missing";
     setPhase("saving");
     try {
-      const created = await createVault(normalized, password, {
+      const created = await createVault(fromPasskey?.mnemonic ?? normalized, password, {
         knownAddress: foundAddress ?? undefined,
+        passkey: fromPasskey?.passkey,
         onStage: (st) => mounted.current && setStage(st),
       });
       if (mounted.current) setAddress(created);
@@ -92,7 +114,11 @@ export function Restore({ onDone, onBack }: { onDone?: () => void; onBack?: () =
   }
 
   const back = () => {
-    if (phase === "found" || phase === "missing") setPhase("phrase");
+    if (phase === "found" || phase === "missing") {
+      setFromPasskey(null);
+      setFoundAddress(null);
+      setPhase("phrase");
+    }
     else if (onBack) onBack();
     else go("home");
   };
@@ -139,6 +165,16 @@ export function Restore({ onDone, onBack }: { onDone?: () => void; onBack?: () =
               Find my vault
             </Button>
           </form>
+          <div className="or-divider">
+            <span>or</span>
+          </div>
+          <Button variant="ghost" block busy={passkeyBusy} onClick={() => void restoreWithPasskey()}>
+            <Icon name="key" size={16} /> Restore with my passkey
+          </Button>
+          <p className="muted small">
+            Works if you backed up your vault with a passkey in Security. Your passkey syncs through your phone or
+            password manager.
+          </p>
         </>
       )}
 

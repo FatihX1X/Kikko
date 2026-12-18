@@ -1,5 +1,5 @@
 import { Address, nativeToScVal, xdr } from "@stellar/stellar-sdk";
-import type { Action, TokenSymbol } from "./api.js";
+import type { Action, OpenCall, TokenSymbol } from "./api.js";
 import { decodeAuthEntry, entrySigner, scStruct } from "./auth.js";
 import { fromBase64, fromHex } from "./keys.js";
 
@@ -23,6 +23,7 @@ export interface ActionCall {
 
 const address = (a: string) => nativeToScVal(a, { type: "address" });
 const i128 = (v: string) => nativeToScVal(BigInt(v), { type: "i128" });
+const u64 = (v: string | number) => nativeToScVal(BigInt(v), { type: "u64" });
 const bytes32 = (hex: string) => {
   const b = fromHex(hex.toLowerCase());
   if (b.length !== 32) throw new Error("Expected 32 bytes");
@@ -37,6 +38,15 @@ export function actionSigner(action: Action): string {
     case "swap":
     case "addLiquidity":
     case "removeLiquidity":
+    case "setGuard":
+    case "cancelGuardChange":
+    case "scheduleTransfer":
+    case "cancelTransfer":
+    case "setGuardians":
+    case "approveRecovery":
+    case "cancelRecovery":
+    case "setBackup":
+    case "upgradeVault":
     case "rotate":
     case "addAgent":
     case "revokeAgent":
@@ -155,8 +165,69 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
         fn: "withdraw",
         args: [address(action.account), i128(action.shares), i128(action.minXlm), i128(action.minUsdc)],
       };
+    case "setGuard":
+      return {
+        contract: action.account,
+        fn: "set_guard",
+        args: [
+          xdr.ScVal.scvVec(
+            action.limits.map((l) => scStruct({ amount: i128(l.amount), token: address(ctx.tokens[l.token]) })),
+          ),
+          u64(action.delay),
+        ],
+      };
+    case "cancelGuardChange":
+      return { contract: action.account, fn: "cancel_guard_change", args: [] };
+    case "scheduleTransfer":
+      return {
+        contract: action.account,
+        fn: "schedule_transfer",
+        args: [address(ctx.tokens[action.token]), address(action.to), i128(action.amount)],
+      };
+    case "cancelTransfer":
+      return { contract: action.account, fn: "cancel_transfer", args: [u64(action.id)] };
+    case "setGuardians":
+      return {
+        contract: action.account,
+        fn: "set_guardians",
+        args: [
+          xdr.ScVal.scvVec(action.guardians.map(address)),
+          xdr.ScVal.scvU32(action.threshold),
+          u64(action.delay),
+        ],
+      };
+    case "approveRecovery":
+      return {
+        contract: action.vault,
+        fn: "approve_recovery",
+        args: [address(action.account), bytes32(action.keyHash)],
+      };
+    case "cancelRecovery":
+      return { contract: action.account, fn: "cancel_recovery", args: [] };
+    case "setBackup":
+      return { contract: action.account, fn: "set_backup", args: [xdr.ScVal.scvBytes(fromBase64(action.data))] };
+    case "upgradeVault":
+      return { contract: action.account, fn: "upgrade", args: [] };
     default:
       throw new Error("Unsupported action");
+  }
+}
+
+/** The vault call for an open call (one that needs no signature). */
+export function openCall(call: OpenCall): ActionCall {
+  switch (call.fn) {
+    case "execute_transfer":
+      return { contract: call.vault, fn: "execute_transfer", args: [u64(call.id)] };
+    case "finish_guard_change":
+      return { contract: call.vault, fn: "finish_guard_change", args: [] };
+    case "finish_recovery":
+      return {
+        contract: call.vault,
+        fn: "finish_recovery",
+        args: [xdr.ScVal.scvBytes(fromBase64(call.newPublicKey))],
+      };
+    default:
+      throw new Error("Unsupported call");
   }
 }
 

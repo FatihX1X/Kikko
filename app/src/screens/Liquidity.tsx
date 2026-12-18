@@ -334,7 +334,7 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
 
             {owner.error && <Alert kind="error">{owner.error}</Alert>}
             <Alert kind="info" title="Good to know">
-              The pool trades at the price feed's market price. When the market moves faster than the feed updates,
+              The pool trades at the market price from Chainlink's price feed. When the market moves faster than the feed updates,
               traders can buy from the pool a little below the market, and providers carry that. Gasless, like
               everything in your vault.
             </Alert>

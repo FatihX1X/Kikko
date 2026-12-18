@@ -1,6 +1,7 @@
-import { keyFingerprint, keyHash, toHex, type ActivityItem, type RelayerInfo } from "@kikko/sdk";
+import { keyFingerprint, keyHash, toHex, type ActivityItem, type RelayerInfo, type SecurityResponse } from "@kikko/sdk";
 import { CoinLogo } from "../components/CoinLogo";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { relayer } from "../lib/config";
 import { useApp, type Screen } from "../state";
 import {
   Alert,
@@ -64,6 +65,10 @@ function activityText(a: ActivityItem, all: ActivityItem[], pool?: string): stri
       return "Signature withdrawn";
     case "treasury":
       return "Treasury updated";
+    case "security":
+      return "Security settings changed";
+    case "recovered":
+      return "Vault recovered by trusted people";
     default:
       return "Activity";
   }
@@ -85,6 +90,9 @@ function activityIcon(kind: string): IconName {
       return "doc";
     case "treasury":
       return "users";
+    case "security":
+    case "recovered":
+      return "shield";
     default:
       return "shield";
   }
@@ -139,6 +147,19 @@ export function Dashboard() {
   const address = session!.address;
   const publicKey = session!.keypair.publicKey;
   const { data, activity, error, loading, readOnly, refresh } = useAccount(address, { activity: true });
+  const [security, setSecurity] = useState<SecurityResponse | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    relayer
+      .security(address)
+      .then((s) => !cancelled && setSecurity(s))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [address]);
+  const recoveryUnderway = !!security && (!!security.recovery || security.votes.length > 0);
+  const waitingSends = security?.scheduled.length ?? 0;
   const fingerprint = useMemo(() => keyFingerprint(publicKey), [publicKey]);
   const localHash = useMemo(() => toHex(keyHash(publicKey)), [publicKey]);
 
@@ -185,6 +206,23 @@ export function Dashboard() {
             {error && <Alert kind="error">{error}</Alert>}
           </section>
 
+          {recoveryUnderway && (
+            <Alert kind="warn" title="Someone is recovering this vault">
+              Trusted people approved handing this vault to a new key. If this is not you, stop it now.{" "}
+              <button type="button" className="text-btn" onClick={() => go("security")}>
+                Open Security
+              </button>
+            </Alert>
+          )}
+          {waitingSends > 0 && (
+            <Alert kind="info">
+              {waitingSends} scheduled {waitingSends === 1 ? "send is" : "sends are"} waiting to go out.{" "}
+              <button type="button" className="text-btn" onClick={() => go("security")}>
+                See or cancel
+              </button>
+            </Alert>
+          )}
+
           <section className="actions">
             <Action icon="send" label="Send" to="send" disabled={offline || vaultGone} />
             <Action icon="receive" label="Receive" to="receive" />
@@ -193,6 +231,7 @@ export function Dashboard() {
             <Action icon="move" label="Move account" to="migrate" />
             {info?.features?.treasury === true && <Action icon="users" label="Treasury" to="treasury" disabled={offline || vaultGone} />}
             {info?.features?.records === true && !!info.records && <Action icon="doc" label="Signed records" to="records" disabled={offline || vaultGone} />}
+            <Action icon="shield" label="Security" to="security" />
             <Action icon="settings" label="Settings" to="settings" />
           </section>
 

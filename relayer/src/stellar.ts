@@ -141,7 +141,7 @@ export class Chain {
       try {
         const fee = INCLUSION_FEES[Math.min(attempt, INCLUSION_FEES.length - 1)];
         const tx = this.build(await this.getAccount(signer.publicKey()), op, fee);
-        const sim = await this.simulateLive(tx, restore);
+        const sim = withFeeMargin(await this.simulateLive(tx, restore));
         if (BigInt(sim.minResourceFee) > this.maxFee) {
           throw new RejectedError("Transaction is too expensive to sponsor");
         }
@@ -187,6 +187,18 @@ export class Chain {
     const prepared = rpc.assembleTransaction(tx, sim).build();
     prepared.sign(signer);
     return this.send(prepared);
+  }
+
+  /** Hex hash of the wasm a contract runs now. */
+  async contractWasmHash(contractId: string): Promise<string> {
+    const res = await this.server.getLedgerEntries(new Contract(contractId).getFootprint());
+    const entry = res.entries[0];
+    if (!entry) throw new Error("Contract not found");
+    // The instance entry's value is the contract instance, whose executable names the wasm.
+    const data = entry.val as unknown as {
+      contractData(): { val(): { instance(): { executable(): { wasmHash(): Buffer } } } };
+    };
+    return data.contractData().val().instance().executable().wasmHash().toString("hex");
   }
 
   /** Ledger keys of a contract's instance and its wasm code. */
@@ -282,6 +294,20 @@ function rpcError(e: unknown): Error {
   return e instanceof Error ? e : new Error(message);
 }
 
+/**
+ * Raises the resource fee a simulation asks for by a fifth. Rent and event
+ * costs can come out a little higher when the transaction runs than when it
+ * was simulated (an entry's lifetime crossing its extension threshold in
+ * between, say), and a fee short by a single stroop fails the transaction.
+ * The unused part of this fee is refunded, so the margin costs nothing.
+ */
+export function withFeeMargin<T extends rpc.Api.SimulateTransactionSuccessResponse>(sim: T): T {
+  const fee = BigInt(sim.minResourceFee);
+  const raised = fee + fee / 5n;
+  sim.transactionData.setResourceFee(raised);
+  return { ...sim, minResourceFee: raised.toString() };
+}
+
 // Stellar Asset Contract errors a wallet user can act on.
 const TOKEN_ERRORS: Record<string, string> = {
   "10": "Insufficient balance",
@@ -302,6 +328,21 @@ const KIKKO_ERRORS: Record<string, string> = {
   "109": "This agent key is already added",
   "110": "This vault already has the maximum number of agent keys",
   "111": "The owner key cannot be used as an agent key",
+  "112": "This would go over the vault's daily limit. Larger sends wait out the waiting period: send it as a scheduled send instead",
+  "113": "Invalid waiting-period settings: check the limits and the waiting time",
+  "114": "This vault has no waiting period set",
+  "115": "Its waiting time is not over yet",
+  "116": "There is no such scheduled send (it may have been paid out or cancelled)",
+  "117": "Invalid scheduled send: check the amount and the recipient",
+  "118": "This vault already has the maximum number of scheduled sends waiting",
+  "119": "The key cannot be changed while a waiting period is on. Turn the waiting period off first; that waits too",
+  "120": "There is no waiting-period change to finish or cancel",
+  "121": "Invalid trusted people: name 1 to 5 other Kikko vaults, approvals between 1 and their number, and a waiting time",
+  "122": "This vault is not one of the trusted people of that vault",
+  "123": "There is no recovery waiting for this vault",
+  "124": "This key is not the one the trusted people approved",
+  "125": "Not enough trusted people approve this key any more",
+  "126": "The backup is too large",
   "201": "Invalid treasury setup: check the signers and the number of approvals",
   "202": "Not enough approvals yet",
   "203": "An approval came from someone who is not a signer of this treasury",
@@ -319,8 +360,8 @@ const KIKKO_ERRORS: Record<string, string> = {
   "404": "The swap pool cannot fill this amount. Try a smaller amount",
   "405": "Choose two different tokens",
   "406": "This amount is too large to swap",
-  "407": "The price feed has no price right now, so the pool is not trading. Try again later",
-  "408": "The price feed has not updated for too long, so the pool is not trading. Try again later",
+  "407": "The Chainlink price feed has no price right now, so the pool is not trading. Try again later",
+  "408": "The Chainlink price feed has not updated for too long, so the pool is not trading. Try again later",
   "409": "You do not have that many pool shares",
 };
 

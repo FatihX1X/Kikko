@@ -1,6 +1,7 @@
 import { Account, Keypair, nativeToScVal, StrKey, xdr } from "@stellar/stellar-sdk";
 import {
   actionCall,
+  openCall,
   applyTreasuryApprovals,
   callHostFunction,
   decodeAuthEntry,
@@ -17,13 +18,16 @@ import {
   type ActivityResponse,
   type AgentInfo,
   type AgentsResponse,
+  type BackupResponse,
   type DeployResponse,
   type DocumentRecordsResponse,
   type HealthResponse,
+  type OpenCall,
   type PrepareResponse,
   type Proposal,
   type RelayerFeatures,
   type RelayerInfo,
+  type SecurityResponse,
   type SubmitResponse,
   type SwapQuoteResponse,
   type SwapPoolResponse,
@@ -56,6 +60,12 @@ const MAX_TREASURY_SIGNERS = 10;
 const MAX_AGENT_TOKENS = 4;
 const MAX_AGENT_RECIPIENTS = 10;
 const HEX32 = /^[0-9a-f]{64}$/;
+/** Vault security limits, as set in the account contract. */
+const MIN_DELAY = 60;
+const MAX_DELAY = 30 * 24 * 60 * 60;
+const MAX_GUARDIANS = 5;
+const MAX_BACKUP_LEN = 256;
+const MAX_U64 = (1n << 64n) - 1n;
 
 export interface RelayerOptions {
   /** Number of fee-paying accounts (the main key plus derived ones). */
@@ -335,6 +345,76 @@ export class Relayer {
         decodePublicKey(action.newPublicKey);
         await this.requireVault(action.account);
         return action.account;
+      case "setGuard": {
+        if (!Array.isArray(action.limits) || action.limits.length > MAX_AGENT_TOKENS) {
+          throw new BadRequest(`Give a limit for at most ${MAX_AGENT_TOKENS} tokens`);
+        }
+        const seen = new Set<string>();
+        for (const l of action.limits) {
+          if (!TOKENS.includes(l?.token)) throw new BadRequest("Unsupported token");
+          if (seen.has(l.token)) throw new BadRequest("Each token can have only one limit");
+          seen.add(l.token);
+          parseAmountOrZero(l.amount);
+        }
+        // Turning the guard off sends a delay of 0, which the contract ignores.
+        if (action.limits.length > 0) checkDelay(action.delay);
+        else checkU32(action.delay, "Invalid waiting time");
+        await this.requireVault(action.account);
+        return action.account;
+      }
+      case "scheduleTransfer":
+        if (!TOKENS.includes(action.token)) throw new BadRequest("Unsupported token");
+        checkAddress(action.to, "Invalid recipient");
+        if (action.to === action.account) throw new BadRequest("Cannot send to yourself");
+        parseAmount(action.amount);
+        await this.requireVault(action.account);
+        return action.account;
+      case "cancelTransfer":
+        parseU64(action.id, "Invalid scheduled send");
+        await this.requireVault(action.account);
+        return action.account;
+      case "setGuardians": {
+        const list = action.guardians;
+        if (!Array.isArray(list) || list.length > MAX_GUARDIANS) {
+          throw new BadRequest(`Name at most ${MAX_GUARDIANS} trusted people`);
+        }
+        if (new Set(list).size !== list.length) throw new BadRequest("The same vault is listed twice");
+        if (list.length > 0) {
+          const t = checkU32(action.threshold, "Invalid number of approvals");
+          if (t < 1 || t > list.length) throw new BadRequest("Approvals needed must be between 1 and the number of trusted people");
+          checkDelay(action.delay);
+          for (const g of list) {
+            checkAddress(g, "Invalid trusted person");
+            if (g === action.account) throw new BadRequest("A vault cannot be its own trusted person");
+            // Only Kikko vaults: their approvals are post-quantum signatures too.
+            if (!(await this.isKikkoAccount(g))) throw new BadRequest(`${g.slice(0, 6)}… is not a Kikko vault`);
+          }
+        }
+        await this.requireVault(action.account);
+        return action.account;
+      }
+      case "approveRecovery":
+        hex32(action.keyHash, "Invalid key");
+        await this.requireVault(action.vault);
+        await this.requireVault(action.account);
+        return action.account;
+      case "cancelGuardChange":
+      case "cancelRecovery":
+      case "upgradeVault":
+        await this.requireVault(action.account);
+        return action.account;
+      case "setBackup": {
+        if (typeof action.data !== "string") throw new BadRequest("Invalid backup");
+        let data: Uint8Array;
+        try {
+          data = fromBase64(action.data);
+        } catch {
+          throw new BadRequest("Invalid backup");
+        }
+        if (data.length > MAX_BACKUP_LEN) throw new BadRequest("The backup is too large");
+        await this.requireVault(action.account);
+        return action.account;
+      }
       case "addAgent": {
         this.require("agents");
         decodePublicKey(action.publicKey);
@@ -529,6 +609,19 @@ export class Relayer {
       }
       case "rotate":
         return note(action.account, "rotate");
+      case "setGuard":
+      case "cancelGuardChange":
+      case "setGuardians":
+      case "cancelRecovery":
+      case "setBackup":
+      case "upgradeVault":
+        return note(action.account, "security", action.type);
+      case "scheduleTransfer":
+        return note(action.account, "security", `schedule-${String(returnValue ?? "")}`);
+      case "cancelTransfer":
+        return note(action.account, "security", `cancel-${action.id}`);
+      case "approveRecovery":
+        return note(action.account, "security", `approve-${action.vault}`);
       case "addAgent":
         return note(action.account, "agent_added");
       case "revokeAgent":
@@ -867,6 +960,110 @@ export class Relayer {
     return { shares: BigInt(shares).toString() };
   }
 
+  // ----------------------------------------------------------- security
+
+  /** A vault's guard, scheduled sends, guardians, recovery and backup. */
+  async security(vault: string): Promise<SecurityResponse> {
+    await this.requireVault(vault);
+    const call = (fn: string) => this.view<unknown>(invokeContract(vault, fn, []));
+    const [guard, change, scheduled, guardians, votes, recovery, backup, code] = await Promise.all([
+      call("guard") as Promise<RawGuardInfo>,
+      call("guard_change") as Promise<RawGuardChange | undefined>,
+      call("scheduled") as Promise<RawScheduled[]>,
+      call("guardians") as Promise<RawGuardians | undefined>,
+      call("recovery_votes") as Promise<Map<string, Uint8Array> | Record<string, Uint8Array>>,
+      call("recovery") as Promise<RawRecovery | undefined>,
+      call("backup") as Promise<Uint8Array | undefined>,
+      Promise.all([
+        this.chain.contractWasmHash(vault),
+        this.view<Uint8Array>(invokeContract(this.deployment.factory, "account_wasm", [])),
+      ]).catch(() => null),
+    ]);
+    const symbolOf = (token: string) =>
+      (Object.entries(this.deployment.tokens) as [TokenSymbol, string][]).find(([, id]) => id === token)?.[0] ?? null;
+    const limits = (list: RawLimit[], spent: bigint[] = []) =>
+      list.map((l, i) => ({
+        token: symbolOf(String(l.token)),
+        tokenContract: String(l.token),
+        amount: BigInt(l.amount).toString(),
+        spent: BigInt(spent[i] ?? 0n).toString(),
+      }));
+    const now = Math.floor(Date.now() / 1000);
+    // A finished 24 hours counts as nothing spent, as the contract will count it.
+    const periodOver = now >= Number(guard.period_start) + 24 * 60 * 60;
+    const voteEntries = votes instanceof Map ? [...votes.entries()] : Object.entries(votes ?? {});
+    return {
+      vault,
+      now,
+      guard:
+        guard.limits.length > 0
+          ? { limits: limits(guard.limits, periodOver ? [] : guard.spent), delay: Number(guard.delay), periodStart: Number(guard.period_start) }
+          : null,
+      guardChange: change
+        ? { limits: limits(change.limits), delay: Number(change.delay), readyAt: Number(change.ready_at) }
+        : null,
+      scheduled: scheduled.map((t) => ({
+        id: BigInt(t.id).toString(),
+        token: symbolOf(String(t.token)),
+        tokenContract: String(t.token),
+        to: String(t.to),
+        amount: BigInt(t.amount).toString(),
+        readyAt: Number(t.ready_at),
+      })),
+      guardians: guardians
+        ? { guardians: guardians.guardians.map(String), threshold: guardians.threshold, delay: Number(guardians.delay) }
+        : null,
+      votes: voteEntries.map(([guardian, hash]) => ({ guardian: String(guardian), keyHash: toHex(new Uint8Array(hash)) })),
+      recovery: recovery ? { keyHash: toHex(new Uint8Array(recovery.key_hash)), readyAt: Number(recovery.ready_at) } : null,
+      hasBackup: !!backup && backup.length > 0,
+      upToDate: code ? code[0] === toHex(new Uint8Array(code[1])) : true,
+    };
+  }
+
+  /** A vault's passkey-encrypted backup. */
+  async backup(vault: string): Promise<BackupResponse> {
+    if (!StrKey.isValidContract(vault)) throw new BadRequest("Invalid vault");
+    await this.requireVault(vault);
+    const data = await this.view<Uint8Array | undefined>(invokeContract(vault, "backup", []));
+    return { data: data && data.length > 0 ? Buffer.from(data).toString("base64") : null };
+  }
+
+  /**
+   * Submits a vault call anyone may make: a scheduled send or guard change
+   * whose wait is over, or a recovery the guardians approved. The contract
+   * checks the wait and the approvals; no signature is involved.
+   */
+  async runOpen(call: OpenCall): Promise<SubmitResponse> {
+    switch (call?.fn) {
+      case "execute_transfer":
+        parseU64(call.id, "Invalid scheduled send");
+        break;
+      case "finish_guard_change":
+        break;
+      case "finish_recovery":
+        decodePublicKey(call.newPublicKey);
+        break;
+      default:
+        throw new BadRequest("Unsupported call");
+    }
+    await this.requireVault(call.vault);
+    const func = callHostFunction(openCall(call));
+    // Simulate first, so a call that is not ready fails with its reason and costs nothing.
+    const tx = this.chain.build(new Account(this.mainKey, "0"), this.chain.invokeOp(func));
+    const sim = await this.chain.simulateLive(tx, this.restorer);
+    if ((sim.result?.auth ?? []).length > 0) throw new BadRequest("This call needs a signature");
+    const sent = await this.pool.run((payer) => this.chain.submit(this.chain.invokeOp(func), payer));
+    const ledger = sent.ledger || sim.latestLedger;
+    const base = { hash: sent.hash, ledger, time: new Date().toISOString(), token: null, amount: null, counterparty: null };
+    if (call.fn === "finish_recovery") {
+      this.activityStore.add(call.vault, { ...base, id: activityId(sent.hash, "recovered", null), kind: "recovered" });
+    } else if (call.fn === "finish_guard_change") {
+      this.activityStore.add(call.vault, { ...base, id: activityId(sent.hash, "security", call.fn), kind: "security" });
+    }
+    // A paid-out send shows up through the transfer follower like any other.
+    return sent.pending ? { hash: sent.hash, ledger: 0, pending: true } : { hash: sent.hash, ledger: sent.ledger };
+  }
+
   // ------------------------------------------------------------ records
 
   async documentRecords(docHex: string): Promise<DocumentRecordsResponse> {
@@ -896,6 +1093,43 @@ interface RawAgentInfo {
   expires_ledger: number;
   period_start: number;
   spent: bigint[];
+}
+
+interface RawLimit {
+  token: string;
+  amount: bigint;
+}
+
+interface RawGuardInfo {
+  limits: RawLimit[];
+  delay: bigint;
+  period_start: bigint;
+  spent: bigint[];
+}
+
+interface RawGuardChange {
+  limits: RawLimit[];
+  delay: bigint;
+  ready_at: bigint;
+}
+
+interface RawScheduled {
+  id: bigint;
+  token: string;
+  to: string;
+  amount: bigint;
+  ready_at: bigint;
+}
+
+interface RawGuardians {
+  guardians: string[];
+  threshold: number;
+  delay: bigint;
+}
+
+interface RawRecovery {
+  key_hash: Uint8Array;
+  ready_at: bigint;
 }
 
 interface RawPrices {
@@ -945,6 +1179,20 @@ function checkU32(n: unknown, message: string): number {
 function hex32(h: unknown, message: string): Buffer {
   if (typeof h !== "string" || !HEX32.test(h.toLowerCase())) throw new BadRequest(message);
   return Buffer.from(h.toLowerCase(), "hex");
+}
+
+function checkDelay(n: unknown): number {
+  if (typeof n !== "number" || !Number.isInteger(n) || n < MIN_DELAY || n > MAX_DELAY) {
+    throw new BadRequest("The waiting time must be between a minute and 30 days");
+  }
+  return n;
+}
+
+function parseU64(s: unknown, message: string): bigint {
+  if (typeof s !== "string" || !/^\d{1,20}$/.test(s)) throw new BadRequest(message);
+  const v = BigInt(s);
+  if (v > MAX_U64) throw new BadRequest(message);
+  return v;
 }
 
 /** An amount that may also be "0". */

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { Address, Keypair, nativeToScVal, scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, nativeToScVal, rpc, scValToNative, SorobanDataBuilder, StrKey, xdr } from "@stellar/stellar-sdk";
 import {
   keyHash,
   keypairFromSeed,
@@ -15,7 +15,7 @@ import { ActivityStore } from "../src/activity.js";
 import type { Deployment } from "../src/config.js";
 import { ProposalStore } from "../src/proposals.js";
 import { BadRequest, Relayer } from "../src/relayer.js";
-import { eventErrorCodes, simulationMessage } from "../src/stellar.js";
+import { eventErrorCodes, simulationMessage, withFeeMargin } from "../src/stellar.js";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -303,6 +303,104 @@ describe("agent actions", () => {
   });
 });
 
+describe("vault security", () => {
+  const GUARDIAN = StrKey.encodeContract(Buffer.alloc(32, 3));
+  function vaultRelayer() {
+    const r = new Relayer(deployment(), Keypair.random(), { payers: 1, friendbotUrl: null });
+    r.isKikkoAccount = async (a: string) => a === VAULT || a === GUARDIAN;
+    const hostFunction = (r as unknown as { hostFunction(a: unknown): Promise<{ func: xdr.HostFunction; signer: string }> })
+      .hostFunction.bind(r);
+    return { r, hostFunction };
+  }
+
+  it("builds the guard, scheduled sends, guardians and backup for the owner", async () => {
+    const { hostFunction } = vaultRelayer();
+    const guard = await hostFunction({ type: "setGuard", account: VAULT, limits: [{ token: "XLM", amount: "100" }], delay: 86_400 });
+    expect(guard.signer).toBe(VAULT);
+    expect(callOf(guard.func).fn).toBe("set_guard");
+    expect(scValToNative(callOf(guard.func).args[1])).toBe(86_400n);
+    const off = await hostFunction({ type: "setGuard", account: VAULT, limits: [], delay: 0 });
+    expect(callOf(off.func).args.map((a) => scValToNative(a))).toEqual([[], 0n]);
+    const to = Keypair.random().publicKey();
+    const scheduled = await hostFunction({ type: "scheduleTransfer", account: VAULT, token: "XLM", to, amount: "500" });
+    expect(callOf(scheduled.func).args.map((a) => scValToNative(a))).toEqual([XLM, to, 500n]);
+    const guardians = await hostFunction({ type: "setGuardians", account: VAULT, guardians: [GUARDIAN], threshold: 1, delay: 3600 });
+    expect(callOf(guardians.func).fn).toBe("set_guardians");
+    const approve = await hostFunction({ type: "approveRecovery", account: GUARDIAN, vault: VAULT, keyHash: "ab".repeat(32) });
+    expect(approve.signer).toBe(GUARDIAN);
+    const backup = await hostFunction({ type: "setBackup", account: VAULT, data: toBase64(new Uint8Array(61)) });
+    expect(callOf(backup.func).fn).toBe("set_backup");
+  });
+
+  it("refuses bad security settings before simulating", async () => {
+    const { hostFunction } = vaultRelayer();
+    const bad = [
+      { type: "setGuard", account: VAULT, limits: [{ token: "XLM", amount: "100" }], delay: 59 },
+      { type: "setGuard", account: VAULT, limits: [{ token: "XLM", amount: "100" }], delay: 31 * 86_400 },
+      { type: "setGuard", account: VAULT, limits: [{ token: "BTC", amount: "1" }], delay: 3600 },
+      { type: "setGuard", account: VAULT, limits: [{ token: "XLM", amount: "-1" }], delay: 3600 },
+      { type: "scheduleTransfer", account: VAULT, token: "XLM", to: VAULT, amount: "5" },
+      { type: "scheduleTransfer", account: VAULT, token: "XLM", to: "nope", amount: "5" },
+      { type: "cancelTransfer", account: VAULT, id: "-1" },
+      { type: "setGuardians", account: VAULT, guardians: [VAULT], threshold: 1, delay: 3600 },
+      { type: "setGuardians", account: VAULT, guardians: [GUARDIAN, GUARDIAN], threshold: 1, delay: 3600 },
+      { type: "setGuardians", account: VAULT, guardians: [GUARDIAN], threshold: 2, delay: 3600 },
+      { type: "setGuardians", account: VAULT, guardians: [TREASURY], threshold: 1, delay: 3600 },
+      { type: "approveRecovery", account: GUARDIAN, vault: TREASURY, keyHash: "ab".repeat(32) },
+      { type: "approveRecovery", account: GUARDIAN, vault: VAULT, keyHash: "xyz" },
+      { type: "setBackup", account: VAULT, data: toBase64(new Uint8Array(257)) },
+      { type: "upgradeVault", account: TREASURY },
+    ];
+    for (const action of bad) {
+      await expect(hostFunction(action), JSON.stringify(action).slice(0, 90)).rejects.toBeInstanceOf(BadRequest);
+    }
+  });
+
+  it("only runs the open calls it knows, without a signature", async () => {
+    const { r } = vaultRelayer();
+    await expect(r.runOpen({ fn: "upgrade", vault: VAULT } as never)).rejects.toThrow(/Unsupported/);
+    await expect(r.runOpen({ fn: "execute_transfer", vault: VAULT, id: "x" })).rejects.toBeInstanceOf(BadRequest);
+    await expect(r.runOpen({ fn: "finish_recovery", vault: VAULT, newPublicKey: "AAAA" })).rejects.toBeInstanceOf(BadRequest);
+    await expect(r.runOpen({ fn: "finish_guard_change", vault: TREASURY })).rejects.toBeInstanceOf(BadRequest);
+  });
+
+  it("reports the vault's security state", async () => {
+    const { r } = vaultRelayer();
+    const now = Math.floor(Date.now() / 1000);
+    const f = r as unknown as Record<string, unknown>;
+    f.view = async (func: xdr.HostFunction) => {
+      const { fn } = callOf(func);
+      if (fn === "guard") return { limits: [{ token: XLM, amount: 1000n }], delay: 86_400n, period_start: BigInt(now - 60), spent: [300n] };
+      if (fn === "guard_change") return undefined;
+      if (fn === "scheduled") return [{ id: 2n, token: XLM, to: VAULT, amount: 5000n, ready_at: BigInt(now + 100) }];
+      if (fn === "guardians") return { guardians: [GUARDIAN], threshold: 1, delay: 3600n };
+      if (fn === "recovery_votes") return new Map([[GUARDIAN, Buffer.alloc(32, 0xab)]]);
+      if (fn === "recovery") return { key_hash: Buffer.alloc(32, 0xab), ready_at: BigInt(now + 3600) };
+      if (fn === "backup") return Buffer.alloc(61);
+      if (fn === "account_wasm") return Buffer.alloc(32, 1);
+      throw new Error(fn);
+    };
+    r.chain.contractWasmHash = async () => "01".repeat(32);
+    const s = await r.security(VAULT);
+    expect(s.guard).toEqual({ limits: [{ token: "XLM", tokenContract: XLM, amount: "1000", spent: "300" }], delay: 86_400, periodStart: now - 60 });
+    expect(s.scheduled[0]).toMatchObject({ id: "2", token: "XLM", amount: "5000" });
+    expect(s.guardians).toEqual({ guardians: [GUARDIAN], threshold: 1, delay: 3600 });
+    expect(s.votes).toEqual([{ guardian: GUARDIAN, keyHash: "ab".repeat(32) }]);
+    expect(s.recovery?.keyHash).toBe("ab".repeat(32));
+    expect(s.hasBackup).toBe(true);
+    expect(s.upToDate).toBe(true);
+    r.chain.contractWasmHash = async () => "02".repeat(32);
+    expect((await r.security(VAULT)).upToDate).toBe(false);
+  });
+
+  it("explains security errors", () => {
+    expect(simulationMessage("HostError: Error(Auth, InvalidAction)\n failed with Error(Contract, #112)")).toMatch(/daily limit/);
+    expect(simulationMessage("HostError: Error(Contract, #119)")).toMatch(/waiting period is on/);
+    expect(simulationMessage("HostError: Error(Contract, #115)")).toMatch(/not over/);
+    expect(simulationMessage("HostError: Error(Contract, #122)")).toMatch(/trusted people/);
+  });
+});
+
 describe("treasury membership index", () => {
   it("tracks joins and leaves and survives restarts", () => {
     const file = join(tempDir(), "activity.json");
@@ -402,6 +500,15 @@ describe("swaps", () => {
     expect(simulationMessage("HostError: Error(Contract, #404)")).toMatch(/cannot fill/);
     expect(simulationMessage("HostError: Error(Contract, #408)")).toMatch(/not updated/);
     expect(simulationMessage("HostError: Error(Contract, #409)")).toMatch(/pool shares/);
+  });
+});
+
+describe("fees", () => {
+  it("leaves a fifth of room on the resource fee, refunded if unused", () => {
+    const sim = { minResourceFee: "100000", transactionData: new SorobanDataBuilder().setResourceFee(100_000n) } as unknown as rpc.Api.SimulateTransactionSuccessResponse;
+    const raised = withFeeMargin(sim);
+    expect(raised.minResourceFee).toBe("120000");
+    expect(raised.transactionData.build().resourceFee.toString()).toBe("120000");
   });
 });
 

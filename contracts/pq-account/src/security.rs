@@ -1,0 +1,751 @@
+//! Vault security: a waiting period for large sends, recovery by trusted
+//! people (guardians), an encrypted passkey backup and code updates.
+//!
+//! **Waiting period (guard).** The owner sets, per token, how much may leave
+//! the vault in 24 hours, and a delay. Every signature the vault checks (the
+//! owner's and its agents') is charged against that allowance; anything over
+//! it is refused and must be sent with `schedule_transfer` instead, which
+//! only pays out after the delay and can be cancelled until then. Loosening
+//! the guard (a higher allowance, a shorter delay, or turning it off) also
+//! waits the delay, and the owner key cannot be replaced while a guard is on.
+//! So whoever takes a device or a key can move at most one day's allowance
+//! before the owner notices.
+//!
+//! **Recovery.** The owner names up to five guardians, which are other Kikko
+//! vaults, and how many of them must agree. When enough of them approve the
+//! same new key, the recovery waits its delay (or the guard's, if longer),
+//! during which the owner can still cancel it; then anyone can finish it.
+//! Finishing replaces the owner key, cancels everything that was waiting and
+//! removes all agents. Guardians sign with their own vaults, so recovery is
+//! post-quantum too.
+
+use soroban_sdk::{
+    auth::Context, contractclient, contractevent, contractimpl, contracttype, symbol_short,
+    token::TokenClient, Address, Bytes, BytesN, ContractExecutable, Env, Map, MuxedAddress,
+    TryFromVal, Vec,
+};
+
+use crate::{
+    agent_ids, extend_instance, key_hash, AccountError, AgentLimit, DataKey, FactoryClient,
+    PqAccount, PqAccountArgs, PqAccountClient, PUBLIC_KEY_LEN,
+};
+
+/// The guard's allowance runs over this many seconds.
+pub const GUARD_PERIOD: u64 = 24 * 60 * 60;
+/// Shortest and longest delay for the guard and for recovery, in seconds.
+pub const MIN_DELAY: u64 = 60;
+pub const MAX_DELAY: u64 = 30 * 24 * 60 * 60;
+/// Most transfers waiting at once.
+pub const MAX_SCHEDULED: u32 = 10;
+pub const MAX_GUARDIANS: u32 = 5;
+/// Largest passkey backup, in bytes.
+pub const MAX_BACKUP_LEN: u32 = 256;
+
+/// How much may leave the vault per 24 hours, and how long larger sends and
+/// looser settings wait.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct Guard {
+    /// One allowance per guarded token. An amount of 0 makes every send of it wait.
+    pub limits: Vec<AgentLimit>,
+    /// Seconds.
+    pub delay: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct GuardSpend {
+    pub period_start: u64,
+    /// Sent per entry of `Guard::limits`, in the same order.
+    pub spent: Vec<i128>,
+}
+
+/// A looser guard waiting to take effect; no limits means turning it off.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct GuardChange {
+    pub limits: Vec<AgentLimit>,
+    pub delay: u64,
+    pub ready_at: u64,
+}
+
+/// What `guard()` returns. No limits (and a delay of 0) means no guard.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct GuardInfo {
+    pub limits: Vec<AgentLimit>,
+    pub delay: u64,
+    pub period_start: u64,
+    pub spent: Vec<i128>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct ScheduledTransfer {
+    pub id: u64,
+    pub token: Address,
+    pub to: Address,
+    pub amount: i128,
+    pub ready_at: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct Guardians {
+    pub guardians: Vec<Address>,
+    pub threshold: u32,
+    /// Seconds a recovery waits once enough guardians agree.
+    pub delay: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct Recovery {
+    pub key_hash: BytesN<32>,
+    pub ready_at: u64,
+}
+
+#[contractevent(topics = ["guard_set"])]
+pub struct GuardSet {
+    /// False when the change waits for the delay.
+    pub applied: bool,
+    pub ready_at: u64,
+}
+
+#[contractevent(topics = ["guard_change_cancelled"])]
+pub struct GuardChangeCancelled {}
+
+#[contractevent(topics = ["transfer_scheduled"])]
+pub struct TransferScheduled {
+    #[topic]
+    pub id: u64,
+    pub token: Address,
+    pub to: Address,
+    pub amount: i128,
+    pub ready_at: u64,
+}
+
+#[contractevent(topics = ["transfer_cancelled"])]
+pub struct TransferCancelled {
+    #[topic]
+    pub id: u64,
+}
+
+#[contractevent(topics = ["transfer_executed"])]
+pub struct TransferExecuted {
+    #[topic]
+    pub id: u64,
+}
+
+#[contractevent(topics = ["guardians_set"])]
+pub struct GuardiansSet {
+    pub guardians: Vec<Address>,
+    pub threshold: u32,
+}
+
+#[contractevent(topics = ["recovery_approved"])]
+pub struct RecoveryApproved {
+    #[topic]
+    pub guardian: Address,
+    pub key_hash: BytesN<32>,
+}
+
+#[contractevent(topics = ["recovery_started"])]
+pub struct RecoveryStarted {
+    pub key_hash: BytesN<32>,
+    pub ready_at: u64,
+}
+
+#[contractevent(topics = ["recovery_cancelled"])]
+pub struct RecoveryCancelled {}
+
+#[contractevent(topics = ["recovered"])]
+pub struct Recovered {
+    pub old_key_hash: BytesN<32>,
+    pub new_key_hash: BytesN<32>,
+}
+
+/// The part of the factory a vault updates its code from.
+#[contractclient(name = "FactoryCodeClient")]
+pub trait FactoryCode {
+    fn account_wasm(env: Env) -> BytesN<32>;
+}
+
+fn now(env: &Env) -> u64 {
+    env.ledger().timestamp()
+}
+
+fn get<V: TryFromVal<Env, soroban_sdk::Val>>(env: &Env, key: &DataKey) -> Option<V> {
+    env.storage().instance().get(key)
+}
+
+pub(crate) fn guard_of(env: &Env) -> Option<Guard> {
+    get(env, &DataKey::Guard)
+}
+
+fn zeros(env: &Env, n: u32) -> Vec<i128> {
+    let mut v = Vec::new(env);
+    for _ in 0..n {
+        v.push_back(0);
+    }
+    v
+}
+
+/// The allowance used so far: a finished 24 hours starts over.
+fn current_spend(env: &Env, guard: &Guard) -> GuardSpend {
+    let t = now(env);
+    match get::<GuardSpend>(env, &DataKey::GuardSpend) {
+        Some(s)
+            if t < s.period_start.saturating_add(GUARD_PERIOD)
+                && s.spent.len() == guard.limits.len() =>
+        {
+            s
+        }
+        _ => GuardSpend {
+            period_start: t,
+            spent: zeros(env, guard.limits.len()),
+        },
+    }
+}
+
+fn check_guard(guard: &Guard) -> Result<(), AccountError> {
+    if !(MIN_DELAY..=MAX_DELAY).contains(&guard.delay)
+        || guard.limits.len() > crate::MAX_AGENT_TOKENS
+    {
+        return Err(AccountError::InvalidGuard);
+    }
+    for (i, limit) in guard.limits.iter().enumerate() {
+        if limit.amount < 0 {
+            return Err(AccountError::InvalidGuard);
+        }
+        for other in guard.limits.iter().skip(i + 1) {
+            if other.token == limit.token {
+                return Err(AccountError::InvalidGuard);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `new` is at least as strict as `old`: no shorter delay, and no
+/// guarded token left out or given a larger allowance.
+fn at_least_as_strict(new: &Option<Guard>, old: &Guard) -> bool {
+    let Some(new) = new else { return false };
+    if new.delay < old.delay {
+        return false;
+    }
+    old.limits.iter().all(|o| {
+        new.limits
+            .iter()
+            .any(|n| n.token == o.token && n.amount <= o.amount)
+    })
+}
+
+/// The guard a change leads to.
+fn guard_after(change: &GuardChange) -> Option<Guard> {
+    if change.limits.is_empty() {
+        None
+    } else {
+        Some(Guard {
+            limits: change.limits.clone(),
+            delay: change.delay,
+        })
+    }
+}
+
+fn apply_guard(env: &Env, guard: Option<Guard>) {
+    let storage = env.storage().instance();
+    match guard {
+        Some(g) => storage.set(&DataKey::Guard, &g),
+        None => storage.remove(&DataKey::Guard),
+    }
+    storage.remove(&DataKey::GuardSpend);
+    storage.remove(&DataKey::GuardChange);
+}
+
+/// The amount a call takes out of this vault, if it is a token call that does.
+fn outflow(env: &Env, this: &Address, ctx: &Context) -> Option<(Address, i128)> {
+    let Context::Contract(call) = ctx else {
+        return None;
+    };
+    // transfer(from, to, amount) and approve(from, spender, amount, expiration).
+    let (from_index, amount_index) = if (call.fn_name == symbol_short!("transfer")
+        && call.args.len() == 3)
+        || (call.fn_name == symbol_short!("approve") && call.args.len() == 4)
+    {
+        (0, 2)
+    } else if call.fn_name == symbol_short!("burn") && call.args.len() == 2 {
+        (0, 1)
+    } else {
+        return None;
+    };
+    let from = Address::try_from_val(env, &call.args.get_unchecked(from_index)).ok()?;
+    if &from != this {
+        return None;
+    }
+    let amount = i128::try_from_val(env, &call.args.get_unchecked(amount_index)).ok()?;
+    Some((call.contract.clone(), amount.max(0)))
+}
+
+/// Charges what the authorized calls take out of the vault against the
+/// guard's daily allowance. Refuses the whole authorization if any guarded
+/// token would go over.
+pub(crate) fn charge_guard(env: &Env, contexts: &Vec<Context>) -> Result<(), AccountError> {
+    let Some(guard) = guard_of(env) else {
+        return Ok(());
+    };
+    let this = env.current_contract_address();
+    let mut spend = current_spend(env, &guard);
+    let mut charged = false;
+    for ctx in contexts.iter() {
+        let Some((token, amount)) = outflow(env, &this, &ctx) else {
+            continue;
+        };
+        let Some(index) = guard.limits.iter().position(|l| l.token == token) else {
+            continue;
+        };
+        let index = index as u32;
+        let spent = spend
+            .spent
+            .get_unchecked(index)
+            .checked_add(amount)
+            .ok_or(AccountError::GuardLimitExceeded)?;
+        if spent > guard.limits.get_unchecked(index).amount {
+            return Err(AccountError::GuardLimitExceeded);
+        }
+        spend.spent.set(index, spent);
+        charged = true;
+    }
+    if charged {
+        env.storage().instance().set(&DataKey::GuardSpend, &spend);
+    }
+    Ok(())
+}
+
+fn scheduled_list(env: &Env) -> Vec<ScheduledTransfer> {
+    get(env, &DataKey::Scheduled).unwrap_or(Vec::new(env))
+}
+
+fn votes(env: &Env) -> Map<Address, BytesN<32>> {
+    get(env, &DataKey::Votes).unwrap_or(Map::new(env))
+}
+
+fn count_votes(
+    guardians: &Guardians,
+    votes: &Map<Address, BytesN<32>>,
+    key_hash: &BytesN<32>,
+) -> u32 {
+    guardians
+        .guardians
+        .iter()
+        .filter(|g| votes.get(g.clone()).as_ref() == Some(key_hash))
+        .count() as u32
+}
+
+fn clear_recovery(env: &Env) {
+    let storage = env.storage().instance();
+    storage.remove(&DataKey::Votes);
+    storage.remove(&DataKey::Recovery);
+}
+
+#[contractimpl]
+impl PqAccount {
+    // ------------------------------------------------------------- guard
+
+    /// Sets the daily allowance and delay, or turns the guard off when
+    /// `limits` is empty. Must be authorized by the owner. A stricter guard
+    /// (or the first one) applies at once; a looser one, or turning it off,
+    /// waits for the current delay. Returns whether it applied at once.
+    pub fn set_guard(env: Env, limits: Vec<AgentLimit>, delay: u64) -> Result<bool, AccountError> {
+        env.current_contract_address().require_auth();
+        let new = if limits.is_empty() {
+            None
+        } else {
+            let g = Guard { limits, delay };
+            check_guard(&g)?;
+            Some(g)
+        };
+        extend_instance(&env);
+        match guard_of(&env) {
+            Some(old) if !at_least_as_strict(&new, &old) => {
+                let ready_at = now(&env) + old.delay;
+                let (limits, delay) = match new {
+                    Some(g) => (g.limits, g.delay),
+                    None => (Vec::new(&env), 0),
+                };
+                env.storage().instance().set(
+                    &DataKey::GuardChange,
+                    &GuardChange {
+                        limits,
+                        delay,
+                        ready_at,
+                    },
+                );
+                GuardSet {
+                    applied: false,
+                    ready_at,
+                }
+                .publish(&env);
+                Ok(false)
+            }
+            None if new.is_none() => Err(AccountError::NoGuard),
+            _ => {
+                apply_guard(&env, new);
+                GuardSet {
+                    applied: true,
+                    ready_at: now(&env),
+                }
+                .publish(&env);
+                Ok(true)
+            }
+        }
+    }
+
+    /// Applies a looser guard once its delay is over. Anyone may call this.
+    pub fn finish_guard_change(env: Env) -> Result<(), AccountError> {
+        let change: GuardChange =
+            get(&env, &DataKey::GuardChange).ok_or(AccountError::NoGuardChange)?;
+        if now(&env) < change.ready_at {
+            return Err(AccountError::NotReady);
+        }
+        apply_guard(&env, guard_after(&change));
+        extend_instance(&env);
+        GuardSet {
+            applied: true,
+            ready_at: change.ready_at,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Drops a waiting guard change. Must be authorized by the owner.
+    pub fn cancel_guard_change(env: Env) -> Result<(), AccountError> {
+        env.current_contract_address().require_auth();
+        if !env.storage().instance().has(&DataKey::GuardChange) {
+            return Err(AccountError::NoGuardChange);
+        }
+        env.storage().instance().remove(&DataKey::GuardChange);
+        extend_instance(&env);
+        GuardChangeCancelled {}.publish(&env);
+        Ok(())
+    }
+
+    /// The guard and what it has let out in the current 24 hours.
+    pub fn guard(env: Env) -> GuardInfo {
+        match guard_of(&env) {
+            Some(g) => {
+                let spend = current_spend(&env, &g);
+                GuardInfo {
+                    limits: g.limits,
+                    delay: g.delay,
+                    period_start: spend.period_start,
+                    spent: spend.spent,
+                }
+            }
+            None => GuardInfo {
+                limits: Vec::new(&env),
+                delay: 0,
+                period_start: 0,
+                spent: Vec::new(&env),
+            },
+        }
+    }
+
+    /// A looser guard waiting to take effect, if any.
+    pub fn guard_change(env: Env) -> Option<GuardChange> {
+        get(&env, &DataKey::GuardChange)
+    }
+
+    // ------------------------------------------------- scheduled transfers
+
+    /// Sends `amount` of `token` to `to` after the guard's delay, unless it
+    /// is cancelled first. Must be authorized by the owner. Returns its id.
+    pub fn schedule_transfer(
+        env: Env,
+        token: Address,
+        to: Address,
+        amount: i128,
+    ) -> Result<u64, AccountError> {
+        let this = env.current_contract_address();
+        this.require_auth();
+        let guard = guard_of(&env).ok_or(AccountError::NoGuard)?;
+        if amount <= 0 || to == this {
+            return Err(AccountError::InvalidTransfer);
+        }
+        let mut list = scheduled_list(&env);
+        if list.len() >= MAX_SCHEDULED {
+            return Err(AccountError::TooManyScheduled);
+        }
+        let id: u64 = get(&env, &DataKey::NextTransfer).unwrap_or(1);
+        let ready_at = now(&env) + guard.delay;
+        list.push_back(ScheduledTransfer {
+            id,
+            token: token.clone(),
+            to: to.clone(),
+            amount,
+            ready_at,
+        });
+        let storage = env.storage().instance();
+        storage.set(&DataKey::Scheduled, &list);
+        storage.set(&DataKey::NextTransfer, &(id + 1));
+        extend_instance(&env);
+        TransferScheduled {
+            id,
+            token,
+            to,
+            amount,
+            ready_at,
+        }
+        .publish(&env);
+        Ok(id)
+    }
+
+    /// Pays out a scheduled transfer once its delay is over. Anyone may call this.
+    pub fn execute_transfer(env: Env, id: u64) -> Result<(), AccountError> {
+        let mut list = scheduled_list(&env);
+        let index = list
+            .iter()
+            .position(|t| t.id == id)
+            .ok_or(AccountError::UnknownTransfer)? as u32;
+        let t = list.get_unchecked(index);
+        if now(&env) < t.ready_at {
+            return Err(AccountError::NotReady);
+        }
+        list.remove(index);
+        env.storage().instance().set(&DataKey::Scheduled, &list);
+        extend_instance(&env);
+        // The vault calls the token itself, so this needs no signature: it was
+        // authorized when it was scheduled.
+        TokenClient::new(&env, &t.token).transfer(
+            &env.current_contract_address(),
+            MuxedAddress::from(t.to.clone()),
+            &t.amount,
+        );
+        TransferExecuted { id }.publish(&env);
+        Ok(())
+    }
+
+    /// Cancels a scheduled transfer. Must be authorized by the owner.
+    pub fn cancel_transfer(env: Env, id: u64) -> Result<(), AccountError> {
+        env.current_contract_address().require_auth();
+        let mut list = scheduled_list(&env);
+        let index = list
+            .iter()
+            .position(|t| t.id == id)
+            .ok_or(AccountError::UnknownTransfer)? as u32;
+        list.remove(index);
+        env.storage().instance().set(&DataKey::Scheduled, &list);
+        extend_instance(&env);
+        TransferCancelled { id }.publish(&env);
+        Ok(())
+    }
+
+    /// Transfers waiting to be paid out.
+    pub fn scheduled(env: Env) -> Vec<ScheduledTransfer> {
+        scheduled_list(&env)
+    }
+
+    // ------------------------------------------------------------ recovery
+
+    /// Names the guardians (other Kikko vaults), how many must agree and
+    /// how long a recovery waits. An empty list turns recovery off. Must be
+    /// authorized by the owner. Clears any approvals so far.
+    pub fn set_guardians(
+        env: Env,
+        guardians: Vec<Address>,
+        threshold: u32,
+        delay: u64,
+    ) -> Result<(), AccountError> {
+        let this = env.current_contract_address();
+        this.require_auth();
+        if guardians.is_empty() {
+            env.storage().instance().remove(&DataKey::Guardians);
+        } else {
+            if guardians.len() > MAX_GUARDIANS
+                || threshold == 0
+                || threshold > guardians.len()
+                || !(MIN_DELAY..=MAX_DELAY).contains(&delay)
+            {
+                return Err(AccountError::InvalidGuardians);
+            }
+            for (i, g) in guardians.iter().enumerate() {
+                if g == this || guardians.iter().skip(i + 1).any(|o| o == g) {
+                    return Err(AccountError::InvalidGuardians);
+                }
+            }
+            env.storage().instance().set(
+                &DataKey::Guardians,
+                &Guardians {
+                    guardians: guardians.clone(),
+                    threshold,
+                    delay,
+                },
+            );
+        }
+        clear_recovery(&env);
+        extend_instance(&env);
+        GuardiansSet {
+            guardians,
+            threshold,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// A guardian approves handing the vault to the key with this hash. Once
+    /// enough guardians approve the same key, the recovery starts its wait.
+    pub fn approve_recovery(
+        env: Env,
+        guardian: Address,
+        key_hash: BytesN<32>,
+    ) -> Result<(), AccountError> {
+        guardian.require_auth();
+        let guardians: Guardians =
+            get(&env, &DataKey::Guardians).ok_or(AccountError::NotAGuardian)?;
+        if !guardians.guardians.contains(&guardian) {
+            return Err(AccountError::NotAGuardian);
+        }
+        if key_hash == crate::key_hash(&env, &Self::public_key(env.clone())) {
+            return Err(AccountError::SameKey);
+        }
+        let mut votes = votes(&env);
+        votes.set(guardian.clone(), key_hash.clone());
+        env.storage().instance().set(&DataKey::Votes, &votes);
+        RecoveryApproved {
+            guardian,
+            key_hash: key_hash.clone(),
+        }
+        .publish(&env);
+
+        if count_votes(&guardians, &votes, &key_hash) >= guardians.threshold {
+            let pending: Option<Recovery> = get(&env, &DataKey::Recovery);
+            if pending.map(|r| r.key_hash != key_hash).unwrap_or(true) {
+                // Never quicker than the guard: a thief who names themselves
+                // guardian still has to wait as long as for a large send.
+                let wait = guard_of(&env)
+                    .map(|g| g.delay.max(guardians.delay))
+                    .unwrap_or(guardians.delay);
+                let ready_at = now(&env) + wait;
+                env.storage().instance().set(
+                    &DataKey::Recovery,
+                    &Recovery {
+                        key_hash: key_hash.clone(),
+                        ready_at,
+                    },
+                );
+                RecoveryStarted { key_hash, ready_at }.publish(&env);
+            }
+        }
+        extend_instance(&env);
+        Ok(())
+    }
+
+    /// Hands the vault to the new key once the recovery's wait is over and
+    /// enough guardians still approve it. Anyone may call this. Cancels all
+    /// scheduled transfers and guard changes, and removes all agents.
+    pub fn finish_recovery(
+        env: Env,
+        new_public_key: BytesN<PUBLIC_KEY_LEN>,
+    ) -> Result<(), AccountError> {
+        let pending: Recovery = get(&env, &DataKey::Recovery).ok_or(AccountError::NoRecovery)?;
+        if now(&env) < pending.ready_at {
+            return Err(AccountError::NotReady);
+        }
+        let new_key_hash = key_hash(&env, &new_public_key);
+        if new_key_hash != pending.key_hash {
+            return Err(AccountError::WrongRecoveryKey);
+        }
+        let guardians: Guardians =
+            get(&env, &DataKey::Guardians).ok_or(AccountError::NoRecovery)?;
+        if count_votes(&guardians, &votes(&env), &new_key_hash) < guardians.threshold {
+            return Err(AccountError::NotEnoughApprovals);
+        }
+
+        let this = env.current_contract_address();
+        let old_key_hash = key_hash(&env, &Self::public_key(env.clone()));
+        let storage = env.storage().instance();
+        storage.set(&DataKey::Owner, &new_public_key);
+        storage.remove(&DataKey::Scheduled);
+        storage.remove(&DataKey::GuardChange);
+        storage.remove(&DataKey::Backup);
+        clear_recovery(&env);
+        for id in agent_ids(&env).iter() {
+            env.storage()
+                .persistent()
+                .remove(&DataKey::Agent(id.clone()));
+            env.storage().persistent().remove(&DataKey::AgentSpend(id));
+        }
+        storage.remove(&DataKey::Agents);
+        extend_instance(&env);
+
+        FactoryClient::new(&env, &Self::factory(env.clone())).reindex(
+            &this,
+            &old_key_hash,
+            &new_key_hash,
+        );
+        Recovered {
+            old_key_hash,
+            new_key_hash,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Stops a recovery and clears all approvals. Must be authorized by the owner.
+    pub fn cancel_recovery(env: Env) -> Result<(), AccountError> {
+        env.current_contract_address().require_auth();
+        clear_recovery(&env);
+        extend_instance(&env);
+        RecoveryCancelled {}.publish(&env);
+        Ok(())
+    }
+
+    /// The guardians, if any.
+    pub fn guardians(env: Env) -> Option<Guardians> {
+        get(&env, &DataKey::Guardians)
+    }
+
+    /// Which key each guardian has approved so far.
+    pub fn recovery_votes(env: Env) -> Map<Address, BytesN<32>> {
+        votes(&env)
+    }
+
+    /// The recovery waiting to be finished, if any.
+    pub fn recovery(env: Env) -> Option<Recovery> {
+        get(&env, &DataKey::Recovery)
+    }
+
+    // ------------------------------------------------------ backup & code
+
+    /// Stores the recovery phrase encrypted with the owner's passkey, so it
+    /// can be restored on a new device with the passkey alone. Empty removes
+    /// it. Must be authorized by the owner.
+    pub fn set_backup(env: Env, data: Bytes) -> Result<(), AccountError> {
+        env.current_contract_address().require_auth();
+        if data.len() > MAX_BACKUP_LEN {
+            return Err(AccountError::BackupTooLarge);
+        }
+        if data.is_empty() {
+            env.storage().instance().remove(&DataKey::Backup);
+        } else {
+            env.storage().instance().set(&DataKey::Backup, &data);
+        }
+        extend_instance(&env);
+        Ok(())
+    }
+
+    /// The passkey-encrypted backup, if the owner stored one.
+    pub fn backup(env: Env) -> Option<Bytes> {
+        get(&env, &DataKey::Backup)
+    }
+
+    /// Moves the vault to the account code its factory deploys now. Only
+    /// code the factory offers can be installed. Must be authorized by the owner.
+    pub fn upgrade(env: Env) {
+        env.current_contract_address().require_auth();
+        let wasm = FactoryCodeClient::new(&env, &Self::factory(env.clone())).account_wasm();
+        extend_instance(&env);
+        env.deployer()
+            .update_current_contract(ContractExecutable::Wasm(wasm));
+    }
+}

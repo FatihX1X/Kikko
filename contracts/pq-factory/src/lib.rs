@@ -34,6 +34,8 @@ pub enum DataKey {
     TreasuryWasm,
     /// Marks an address as a treasury deployed by this factory.
     Treasury(Address),
+    /// Who may change the account code new vaults get (and existing vaults can update to).
+    Admin,
 }
 
 #[contracterror]
@@ -133,7 +135,8 @@ fn set_persistent<V: soroban_sdk::IntoVal<Env, soroban_sdk::Val>>(
 
 #[contractimpl]
 impl PqFactory {
-    pub fn __constructor(env: Env, account_wasm: BytesN<32>, treasury_wasm: BytesN<32>) {
+    pub fn __constructor(env: Env, account_wasm: BytesN<32>, treasury_wasm: BytesN<32>, admin: Address) {
+        env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::AccountWasm, &account_wasm);
         env.storage().instance().set(&DataKey::TreasuryWasm, &treasury_wasm);
         extend_instance(&env);
@@ -169,6 +172,21 @@ impl PqFactory {
         }
         .publish(&env);
         Ok(account)
+    }
+
+    /// The account code new vaults get. A vault's owner can move an existing
+    /// vault to it with the vault's `upgrade`; nothing changes a vault's code
+    /// without its owner's signature.
+    pub fn account_wasm(env: Env) -> BytesN<32> {
+        env.storage().instance().get(&DataKey::AccountWasm).unwrap()
+    }
+
+    /// Changes the account code new vaults get. Must be authorized by the admin.
+    pub fn set_account_wasm(env: Env, wasm: BytesN<32>) {
+        let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        admin.require_auth();
+        env.storage().instance().set(&DataKey::AccountWasm, &wasm);
+        extend_instance(&env);
     }
 
     /// The address `deploy` creates for `public_key` the first time.

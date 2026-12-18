@@ -1,8 +1,8 @@
 //! Kikko swap pool.
 //!
-//! One pool for one pair of tokens (XLM and USDC in Kikko), priced by an
-//! on-chain price feed instead of by its own reserves. A swap pays the feed's
-//! price minus a 0.3% fee, however small or large the pool is, so a thin pool
+//! One pool for one pair of tokens (XLM and USDC in Kikko), priced by a
+//! Chainlink on-chain price feed instead of by its own reserves. A swap pays
+//! the feed's price minus a 0.3% fee, however small or large the pool is, so a thin pool
 //! can never quote a price far from the market.
 //!
 //! A vault swaps with one post-quantum signature: it approves `swap`, and

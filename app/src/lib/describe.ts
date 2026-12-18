@@ -114,6 +114,28 @@ export function describeAction(action: Action): string {
       return "Add liquidity to the swap pool";
     case "removeLiquidity":
       return "Take liquidity out of the swap pool";
+    case "setGuard":
+      return action.limits.length === 0 ? "Turn off the waiting period" : "Set the daily limit and waiting period";
+    case "cancelGuardChange":
+      return "Cancel the waiting-period change";
+    case "scheduleTransfer":
+      try {
+        return `Schedule sending ${displayAmount(action.amount)} ${action.token} to ${shortAddress(action.to, 6, 6)}`;
+      } catch {
+        return `Schedule sending ${action.token}`;
+      }
+    case "cancelTransfer":
+      return "Cancel a scheduled send";
+    case "setGuardians":
+      return action.guardians.length === 0 ? "Remove your trusted people" : "Set your trusted people";
+    case "approveRecovery":
+      return `Approve the recovery of ${shortAddress(action.vault, 6, 6)}`;
+    case "cancelRecovery":
+      return "Stop a recovery of your vault";
+    case "setBackup":
+      return action.data ? "Back up your phrase, sealed with your passkey" : "Remove the passkey backup";
+    case "upgradeVault":
+      return "Update your vault's code";
     case "swap":
       try {
         return `Swap ${displayAmount(action.amountIn)} ${action.tokenIn} for ${action.tokenIn === "XLM" ? "USDC" : "XLM"}`;

@@ -1,6 +1,6 @@
 // Creates the XLM/USDC swap pool and gives it its first liquidity.
 //
-// The pool trades at an on-chain price feed's USD prices, so its first
+// The pool trades at the USD prices of Chainlink's on-chain price feed, so its first
 // liquidity can be any mix of XLM and USDC. It comes from a separate testnet
 // account (the "seed provider"), which holds pool shares like anyone else and
 // can take them out again. Its secret is kept in relayer/.env
@@ -36,7 +36,7 @@ export interface PriceFeed {
   USDC: string;
 }
 
-/** The price feed on testnet: one contract, one id per price. */
+/** The Chainlink price feed on testnet: one contract, one id per price. */
 export const TESTNET_PRICE_FEED: PriceFeed = {
   contract: "CBUF6IADAWPWIDWRTHJNINKXHG2UTIQ6TU2F2HRAXWAI7OT3KJPKK6O4",
   XLM: "017be2f55a000332000000000000000000000000000000000000000000000000",

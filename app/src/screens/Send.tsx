@@ -9,6 +9,7 @@ import {
   type Action,
   type InvocationSummary,
   type PrepareResponse,
+  type SecurityResponse,
   type TokenSymbol,
 } from "@kikko/sdk";
 import { useApp } from "../state";
@@ -34,6 +35,8 @@ import { useMounted } from "../lib/useMounted";
 import { matchesTransfer, prettySummary, sentence } from "../lib/describe";
 import { useAccount } from "../lib/useAccount";
 import { relayer } from "../lib/config";
+import { allowanceLeft, durationText } from "../lib/security";
+import { useOwnerAction } from "../lib/useOwnerAction";
 
 type TransferAction = Extract<Action, { type: "transfer" }>;
 
@@ -77,6 +80,17 @@ export function Send() {
   const [hash, setHash] = useState<string | null>(null);
   const [showTech, setShowTech] = useState(false);
   const [pending, setPending] = useState(false);
+  const [security, setSecurity] = useState<SecurityResponse | null>(null);
+  const [scheduled, setScheduled] = useState<string | null>(null);
+  const scheduler = useOwnerAction();
+
+  // The vault's daily limit decides whether a send goes now or waits.
+  useEffect(() => {
+    relayer
+      .security(address)
+      .then((s) => mounted.current && setSecurity(s))
+      .catch(() => undefined);
+  }, [address, mounted]);
 
   const balance = data?.balances[token];
 
@@ -105,7 +119,20 @@ export function Send() {
   }, [amount, balance]);
 
   const sendingPaused = offline || health?.payers?.funded === 0;
-  const formValid = !!to.trim() && !toError && !!parsed.stroops && balance !== undefined && !offline && !networkMismatch;
+  const left = allowanceLeft(security, token);
+  const overLimit = !!parsed.stroops && left !== null && BigInt(parsed.stroops) > left;
+  const fieldsValid = !!to.trim() && !toError && !!parsed.stroops && balance !== undefined && !offline && !networkMismatch;
+  const formValid = fieldsValid && !overLimit;
+
+  /** Sends an amount over the daily limit after the waiting period. */
+  async function schedule() {
+    if (!fieldsValid || !parsed.stroops || !security?.guard) return;
+    const res = await scheduler.run({ type: "scheduleTransfer", account: address, token, to: to.trim(), amount: parsed.stroops });
+    if (res && mounted.current) {
+      setHash(res.hash);
+      setScheduled(durationText(security.guard.delay));
+    }
+  }
 
   /** Asks the relayer what must be signed and checks it against what the user entered. */
   async function prepareAction(action: TransferAction): Promise<Prepared> {
@@ -245,7 +272,7 @@ export function Send() {
           <BackLink onClick={() => (phase === "review" ? setPhase("form") : go("home"))} />
         )}
 
-        {phase === "form" && (
+        {phase === "form" && !scheduled && (
           <>
             <div className="panel-head">
               <h2>Send</h2>
@@ -332,12 +359,48 @@ export function Send() {
                   This Kikko service points to a different network than this app.
                 </Alert>
               )}
+              {overLimit && security?.guard && (
+                <Alert kind="info" title="Over your daily limit">
+                  You can send {displayAmount(left ?? 0n)} {token} more today. Larger sends wait{" "}
+                  {durationText(security.guard.delay)} before they go out, and you can cancel them until then.
+                </Alert>
+              )}
+              {scheduler.error && <Alert kind="error">{scheduler.error}</Alert>}
+              {scheduler.unsure && (
+                <Alert kind="warn">Your signature was sent, but the reply was lost. Check Security before trying again.</Alert>
+              )}
               {error && <Alert kind="error">{error}</Alert>}
-              <Button type="submit" disabled={!formValid} block>
-                Review
-              </Button>
+              {overLimit ? (
+                <Button type="button" disabled={!fieldsValid} busy={scheduler.busy} block onClick={() => void schedule()}>
+                  <Icon name="lock" size={16} /> Sign &amp; schedule
+                </Button>
+              ) : (
+                <Button type="submit" disabled={!formValid} block>
+                  Review
+                </Button>
+              )}
             </form>
           </>
+        )}
+
+        {phase === "form" && scheduled && hash && info && (
+          <div className="stack center">
+            <div className="success-mark">
+              <Icon name="check" size={28} />
+            </div>
+            <h2>Scheduled</h2>
+            <p className="muted">
+              {amount} {token} goes to {shortAddress(to.trim(), 6, 6)} in about {scheduled}. You can cancel it until
+              then in Security.
+            </p>
+            <ExplorerLink href={`${info.explorer}/tx/${hash}`}>View transaction</ExplorerLink>
+            <div className="row row-center">
+              <Button variant="ghost" onClick={() => go("security")}>
+                Open Security
+              </Button>
+              <Button onClick={() => go("home")}>Back to vault</Button>
+            </div>
+          </div>
         )}
 
         {phase === "preparing" && (

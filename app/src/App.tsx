@@ -17,6 +17,9 @@ import { Verify } from "./screens/Verify";
 import { HowItWorks } from "./screens/HowItWorks";
 import { Swap } from "./screens/Swap";
 import { PayRequestScreen } from "./screens/PayRequest";
+import { Security } from "./screens/Security";
+import { Recover } from "./screens/Recover";
+import { ApproveRecovery } from "./screens/ApproveRecovery";
 
 function Header() {
   const { session, lock, go } = useApp();
@@ -128,7 +131,23 @@ function Body() {
   if (screen === "migrate") return <Migrate />;
   // A payment link: payable from this vault, or from any Stellar wallet without one.
   if (screen === "pay") return <PayRequestScreen />;
+  // Lost phrase: works without a vault on this device.
+  if (screen === "recover") return <Recover />;
 
+  if (screen === "approve" && !vault) {
+    return (
+      <Page>
+        <div className="panel stack">
+          <h2>Open this link in your Kikko vault</h2>
+          <p className="muted">
+            Someone asks you to help recover their vault. Open this link on the device where your own Kikko vault is,
+            so you can approve it with your post-quantum signature.
+          </p>
+          <Button onClick={() => go("home")}>OK</Button>
+        </div>
+      </Page>
+    );
+  }
   if (!vault) return <Welcome />;
   if (!session) return <Unlock />;
 
@@ -141,6 +160,10 @@ function Body() {
       return <Deposit />;
     case "settings":
       return <Settings />;
+    case "security":
+      return <Security />;
+    case "approve":
+      return <ApproveRecovery />;
     case "treasury":
       return info.features?.treasury === true ? <Treasury /> : <Dashboard />;
     case "records":

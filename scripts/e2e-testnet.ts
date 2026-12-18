@@ -2,7 +2,9 @@
 //   create vault -> migrate from a classic account -> gasless send ->
 //   rotate key -> old key rejected -> recover with new phrase -> send again,
 // then, when the deployment has them: agent keys, an N-of-M treasury,
-// signed records and XLM/USDC swaps.
+// signed records and XLM/USDC swaps; and last the vault's security:
+// a waiting period, scheduled sends, a passkey backup and recovery by a
+// trusted person (about three minutes of waiting in all).
 // Usage: npm run relayer   (in another terminal)
 //        npm run e2e
 import {
@@ -276,6 +278,7 @@ async function main() {
   console.log(`tx ${last.hash}; vault now ${fromStroops(acct.balances.XLM)} XLM`);
 
   await newFeatures(info, vault, key2, recipient);
+  await securityFeatures(info, vault, key2, recipient);
 
   console.log(`\n✅ all checks passed. Vault: ${info.explorer}/contract/${vault}`);
 }
@@ -472,6 +475,104 @@ async function newFeatures(info: RelayerInfo, vault: string, owner: PqKeypair, r
     }
     console.log(`${items.length} swap leg(s) in activity`);
   }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Waits until the chain's clock has passed `readyAt` (seconds, as the relayer reports for `vault`). */
+async function waitUntil(vault: string, readyAt: number) {
+  const { now } = await client.security(vault);
+  const seconds = Math.max(0, readyAt - now) + 8;
+  console.log(`waiting ${seconds} s…`);
+  await sleep(seconds * 1000);
+}
+
+async function securityFeatures(info: RelayerInfo, vault: string, owner: PqKeypair, recipient: string) {
+  const own = (action: Action) => client.execute(action, vault, owner, info.networkPassphrase);
+  const xlm = async (address: string) => BigInt((await client.account(address)).balances.XLM);
+  const send = (amount: string) => own({ type: "transfer", token: "XLM", from: vault, to: recipient, amount: toStroops(amount) });
+
+  step("waiting period: 30 XLM a day, larger sends wait a minute");
+  await own({ type: "setGuard", account: vault, limits: [{ token: "XLM", amount: toStroops("30") }], delay: 60 });
+  let sec = await client.security(vault);
+  if (sec.guard?.delay !== 60 || sec.guard.limits[0]?.token !== "XLM") throw new Error("guard not set");
+
+  step("within the limit goes at once; over it is refused");
+  await send("20");
+  await expectFailure(() => send("20"));
+  sec = await client.security(vault);
+  console.log(`used today: ${fromStroops(sec.guard!.limits[0].spent)} of ${fromStroops(sec.guard!.limits[0].amount)} XLM`);
+
+  step("the key cannot be changed while the waiting period is on");
+  await expectFailure(() => own({ type: "rotate", account: vault, newPublicKey: toBase64(keypairFromMnemonic(generateMnemonic()).publicKey) }));
+
+  step("a larger send is scheduled; it cannot go out early, and another is cancelled");
+  const before = await xlm(recipient);
+  await own({ type: "scheduleTransfer", account: vault, token: "XLM", to: recipient, amount: toStroops("50") });
+  await own({ type: "scheduleTransfer", account: vault, token: "XLM", to: recipient, amount: toStroops("7") });
+  sec = await client.security(vault);
+  const big = sec.scheduled.find((t) => t.amount === toStroops("50"));
+  const small = sec.scheduled.find((t) => t.amount === toStroops("7"));
+  if (!big || !small) throw new Error("scheduled sends missing");
+  await expectFailure(() => client.runOpen({ fn: "execute_transfer", vault, id: big.id }));
+  await own({ type: "cancelTransfer", account: vault, id: small.id });
+
+  step("turning the waiting period off waits too");
+  await own({ type: "setGuard", account: vault, limits: [], delay: 0 });
+  sec = await client.security(vault);
+  if (!sec.guard || !sec.guardChange || sec.guardChange.limits.length !== 0) throw new Error("turning off should wait");
+  await expectFailure(() => client.runOpen({ fn: "finish_guard_change", vault }));
+
+  step("after the wait the scheduled send pays out (no signature) and the waiting period turns off");
+  await waitUntil(vault, Math.max(big.readyAt, sec.guardChange.readyAt));
+  const paid = await client.runOpen({ fn: "execute_transfer", vault, id: big.id });
+  if ((await xlm(recipient)) - before !== BigInt(toStroops("50"))) throw new Error("scheduled send did not pay out");
+  await client.runOpen({ fn: "finish_guard_change", vault });
+  sec = await client.security(vault);
+  if (sec.guard || sec.guardChange || sec.scheduled.length !== 0) throw new Error("guard should be off and nothing waiting");
+  console.log(`paid out in tx ${paid.hash}`);
+
+  step("a passkey backup is stored on the vault");
+  const sealed = toBase64(crypto.getRandomValues(new Uint8Array(61)));
+  await own({ type: "setBackup", account: vault, data: sealed });
+  if ((await client.backup(vault)).data !== sealed) throw new Error("backup not stored");
+
+  step("recovery: a trusted person's vault approves a new key");
+  const guardianKey = keypairFromMnemonic(generateMnemonic());
+  const { address: guardian } = await client.deploy(guardianKey.publicKey);
+  await own({ type: "setGuardians", account: vault, guardians: [guardian], threshold: 1, delay: 60 });
+  const newKey = keypairFromMnemonic(generateMnemonic());
+  const newHash = toHex(keyHash(newKey.publicKey));
+  const approve = () =>
+    client.execute({ type: "approveRecovery", account: guardian, vault, keyHash: newHash }, guardian, guardianKey, info.networkPassphrase);
+  await approve();
+  sec = await client.security(vault);
+  if (sec.recovery?.keyHash !== newHash) throw new Error("recovery did not start");
+  const finish = () => client.runOpen({ fn: "finish_recovery", vault, newPublicKey: toBase64(newKey.publicKey) });
+  await expectFailure(finish);
+
+  step("the owner can stop a recovery; approved again, it finishes after the wait");
+  await own({ type: "cancelRecovery", account: vault });
+  if ((await client.security(vault)).recovery) throw new Error("recovery not stopped");
+  await approve();
+  sec = await client.security(vault);
+  await waitUntil(vault, sec.recovery!.readyAt);
+  await finish();
+  if ((await client.lookup(newKey.publicKey)).address !== vault) throw new Error("new key does not find the vault");
+  if ((await client.lookup(owner.publicKey)).address !== null) throw new Error("old key still finds the vault");
+  if ((await client.backup(vault)).data !== null) throw new Error("old backup kept");
+  await expectFailure(() => send("1"));
+
+  step("the recovered vault sends with the new key");
+  const last = await client.execute(
+    { type: "transfer", token: "XLM", from: vault, to: recipient, amount: toStroops("1") },
+    vault,
+    newKey,
+    info.networkPassphrase,
+  );
+  console.log(`tx ${last.hash}`);
+  const kinds = (await client.activity(vault)).items.map((a) => a.kind);
+  if (!kinds.includes("recovered") || !kinds.includes("security")) throw new Error("security activity missing");
 }
 
 async function expectFailure(fn: () => Promise<unknown>) {

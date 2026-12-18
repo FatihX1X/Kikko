@@ -11,8 +11,11 @@ import {
 import {
   decryptSecret,
   encryptSecret,
+  fromBase64,
   keyHash,
   keypairFromMnemonic,
+  openPhrase,
+  sealPhrase,
   prepareSignatures,
   toBase64,
   toHex,
@@ -24,6 +27,8 @@ import { infoDisagrees, pinInfo, relayer } from "./lib/config";
 import { readOnChainKeyHash, verifyVaultOnChain } from "./lib/chainRead";
 import { parseVerifyHash, VERIFY_HASH } from "./lib/verify";
 import { parsePayHash, type PayRequest, type PayRoute } from "./lib/payment";
+import { parseRecoverHash, type RecoverRoute } from "./lib/security";
+import { createPasskey, passkeySecret, PasskeyError, type PasskeyUnlock } from "./lib/passkey";
 import { errorMessage, isAmbiguousSubmitError, isNetworkError, nextPaint, sleep, withRetry } from "./lib/format";
 import {
   clearVault,
@@ -51,7 +56,13 @@ export type Screen =
   /** Public page: check who signed a file. Opened by `#/verify` or `#/verify/<hash>`. */
   | "verify"
   /** A payment request opened from a `#/pay/<address>?…` link. */
-  | "pay";
+  | "pay"
+  /** Waiting period, trusted people, passkey and vault updates. */
+  | "security"
+  /** Lost recovery phrase: get the vault back through trusted people. */
+  | "recover"
+  /** A trusted person approves a recovery, opened from a `#/recover/<vault>/<key>` link. */
+  | "approve";
 
 /** True when the address bar points at the verification page. */
 function onVerifyHash(): boolean {
@@ -63,10 +74,16 @@ function payRoute(): PayRoute | null {
   return typeof window === "undefined" ? null : parsePayHash(window.location.hash);
 }
 
+/** The recovery approval request in the address bar, if any. */
+function recoverRoute(): RecoverRoute | null {
+  return typeof window === "undefined" ? null : parseRecoverHash(window.location.hash);
+}
+
 /** The page a link opens, from the address bar. */
 function linkedScreen(): Screen | null {
   if (onVerifyHash()) return "verify";
   if (payRoute()) return "pay";
+  if (recoverRoute()) return "approve";
   return null;
 }
 
@@ -125,7 +142,8 @@ async function resolveRotation(
   if (v.pendingAt && Date.now() - v.pendingAt < PENDING_GRACE_MS) {
     return { vault: v, mnemonic, stillPending: true };
   }
-  const cleared: StoredVault = { address: v.address, keystore: v.keystore };
+  // The old key stays, so a passkey that unlocks it still can.
+  const cleared: StoredVault = { address: v.address, keystore: v.keystore, ...(v.passkey ? { passkey: v.passkey } : {}) };
   saveVault(cleared);
   return { vault: cleared, mnemonic, stillPending: false };
 }
@@ -168,9 +186,22 @@ interface AppState {
   payFromVault: (req: PayRequest) => void;
   /** Called by Send once it has used the prefill. */
   clearSendPrefill: () => void;
+  /** The recovery approval request opened from a link, if any. */
+  recoverRoute: RecoverRoute | null;
 
   /** Decrypts the keystore and keeps the keypair in memory. */
   unlock: (password: string) => Promise<void>;
+  /** Unlocks with the passkey set up on this device. */
+  unlockWithPasskey: () => Promise<void>;
+  /** Checks the password, creates a passkey and lets it unlock this vault on this device. */
+  enablePasskey: (password: string) => Promise<void>;
+  /** Stops unlocking with a passkey on this device. */
+  disablePasskey: () => void;
+  /**
+   * Asks for any Kikko passkey, reads its vault's on-chain backup and opens
+   * it. The caller then saves it with `createVault` and a new password.
+   */
+  openPasskeyBackup: () => Promise<{ address: string; mnemonic: string; passkey: PasskeyUnlock }>;
   lock: () => void;
   /** Removes the keystore from this browser. */
   forget: () => void;
@@ -181,7 +212,7 @@ interface AppState {
   createVault: (
     mnemonic: string,
     password: string,
-    opts?: { knownAddress?: string; onStage?: (s: VaultStage) => void },
+    opts?: { knownAddress?: string; onStage?: (s: VaultStage) => void; passkey?: PasskeyUnlock },
   ) => Promise<string>;
   /** Re-checks the password, rotates the on-chain key and swaps the keystore. */
   rotateKey: (newMnemonic: string, password: string, onStage?: (s: string) => void) => Promise<RotateResult>;
@@ -207,6 +238,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [screen, setScreen] = useState<Screen>(() => linkedScreen() ?? "home");
   const [pay, setPay] = useState<PayRoute | null>(() => payRoute());
   const [sendPrefill, setSendPrefill] = useState<PayRequest | null>(null);
+  const [recover, setRecover] = useState<RecoverRoute | null>(() => recoverRoute());
   const sessionRef = useRef<Session | null>(null);
   const offlineRef = useRef(false);
   const busyRef = useRef(false);
@@ -300,7 +332,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const onHash = () => {
       const linked = linkedScreen();
       if (linked === "pay") setPay(payRoute());
-      setScreen((cur) => linked ?? (cur === "verify" || cur === "pay" ? "home" : cur));
+      if (linked === "approve") setRecover(recoverRoute());
+      setScreen((cur) => linked ?? (cur === "verify" || cur === "pay" || cur === "approve" ? "home" : cur));
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -351,6 +384,72 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [vault, info, setSession],
   );
 
+  const unlockWithPasskey = useCallback(async () => {
+    if (!vault) throw new Error("No vault on this device");
+    if (!vault.passkey) throw new Error("No passkey is set up on this device");
+    if (vault.pendingKeystore) {
+      throw new Error("A key change was not finished on this device. Unlock with your password this time.");
+    }
+    const { secret } = await passkeySecret(vault.passkey.credentialId);
+    let mnemonic: string;
+    try {
+      mnemonic = await openPhrase(fromBase64(vault.passkey.sealed), secret);
+    } finally {
+      secret.fill(0);
+    }
+    await nextPaint();
+    const keypair = keypairFromMnemonic(mnemonic);
+    setSession({ address: vault.address, keypair });
+  }, [vault, setSession]);
+
+  const enablePasskey = useCallback(
+    async (password: string) => {
+      if (!vault || !session) throw new Error("Unlock your vault first");
+      if (vault.pendingKeystore) throw new Error("Finish the key change first");
+      const mnemonic = await decryptSecret(vault.keystore, password);
+      const { secret, credentialId } = await createPasskey(vault.address);
+      let sealed: Uint8Array;
+      try {
+        sealed = await sealPhrase(mnemonic, secret);
+      } finally {
+        secret.fill(0);
+      }
+      const next: StoredVault = { ...vault, passkey: { credentialId, sealed: toBase64(sealed) } };
+      if (!saveVault(next)) throw new Error("This browser refused to save the passkey setting");
+      setVault(next);
+    },
+    [vault, session],
+  );
+
+  const disablePasskey = useCallback(() => {
+    if (!vault?.passkey) return;
+    const next: StoredVault = { ...vault };
+    delete next.passkey;
+    saveVault(next);
+    setVault(next);
+  }, [vault]);
+
+  const openPasskeyBackup = useCallback<AppState["openPasskeyBackup"]>(async () => {
+    const { secret, credentialId, userHandle } = await passkeySecret();
+    try {
+      const address = userHandle ?? "";
+      if (!/^C[A-Z2-7]{55}$/.test(address)) {
+        throw new PasskeyError("This passkey was not made for a Kikko vault. Choose the passkey you set up in Kikko.");
+      }
+      const { data } = await relayer.backup(address);
+      if (!data) {
+        throw new PasskeyError(
+          "This vault has no passkey backup on Stellar. Restore it with your 24 words, or with your trusted people.",
+        );
+      }
+      const sealed = fromBase64(data);
+      const mnemonic = await openPhrase(sealed, secret);
+      return { address, mnemonic, passkey: { credentialId, sealed: data } };
+    } finally {
+      secret.fill(0);
+    }
+  }, []);
+
   const lock = useCallback(() => {
     setSession(null);
     setScreen("home");
@@ -389,7 +488,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         await verifyVaultOnChain(info, address, keypair.publicKey);
 
         onStage?.("save");
-        const stored: StoredVault = { address, keystore };
+        const stored: StoredVault = { address, keystore, ...(opts?.passkey ? { passkey: opts.passkey } : {}) };
         saveVault(stored); // if the browser refuses, the vault still works until this tab closes
         setVault(stored);
         setSession({ address, keypair });
@@ -538,7 +637,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sendPrefill,
       payFromVault,
       clearSendPrefill,
+      recoverRoute: recover,
       unlock,
+      unlockWithPasskey,
+      enablePasskey,
+      disablePasskey,
+      openPasskeyBackup,
       lock,
       forget,
       createVault,
@@ -558,7 +662,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sendPrefill,
       payFromVault,
       clearSendPrefill,
+      recover,
       unlock,
+      unlockWithPasskey,
+      enablePasskey,
+      disablePasskey,
+      openPasskeyBackup,
       lock,
       forget,
       createVault,

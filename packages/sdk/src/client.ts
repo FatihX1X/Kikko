@@ -3,14 +3,17 @@ import type {
   Action,
   ActivityResponse,
   AgentsResponse,
+  BackupResponse,
   DeployResponse,
   DocumentRecordsResponse,
   HealthResponse,
   LookupResponse,
+  OpenCall,
   PrepareResponse,
   Proposal,
   ProposalsResponse,
   RelayerInfo,
+  SecurityResponse,
   SubmitResponse,
   SwapQuoteResponse,
   SwapPoolResponse,
@@ -159,6 +162,21 @@ export class RelayerClient {
     return this.request<DepositQuoteResponse>(
       `/api/swap/deposit-quote?xlm=${encodeURIComponent(amountXlm)}&usdc=${encodeURIComponent(amountUsdc)}`,
     );
+  }
+
+  /** A vault's waiting period, scheduled sends, guardians and recovery. */
+  security(vault: string) {
+    return this.request<SecurityResponse>(`/api/vault/${encodeURIComponent(vault)}/security`);
+  }
+
+  /** A vault's passkey-encrypted backup, if it has one. */
+  backup(vault: string) {
+    return this.request<BackupResponse>(`/api/vault/${encodeURIComponent(vault)}/backup`);
+  }
+
+  /** Runs a vault call that needs no signature (a send whose wait is over, a finished recovery). */
+  runOpen(call: OpenCall) {
+    return this.request<SubmitResponse>("/api/vault/run", { call });
   }
 
   /** On-chain signatures of a document hash (hex). */

@@ -41,7 +41,7 @@ fn setup<'a>() -> Setup<'a> {
     env.ledger().set_timestamp(1_800_000_000);
     let account_wasm = env.deployer().upload_contract_wasm(account::WASM);
     let treasury_wasm = env.deployer().upload_contract_wasm(treasury::WASM);
-    let factory_id = env.register(factory::WASM, (account_wasm, treasury_wasm));
+    let factory_id = env.register(factory::WASM, (account_wasm, treasury_wasm, Address::generate(&env)));
     let records_id = env.register(PqRecords, PqRecordsArgs::__constructor(&factory_id));
     Setup {
         factory: factory::Client::new(&env, &factory_id),

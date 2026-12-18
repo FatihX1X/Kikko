@@ -116,7 +116,70 @@ export type Action =
       /** Fewest stroops of each token to accept; the withdrawal fails below them. */
       minXlm: string;
       minUsdc: string;
+    }
+  | {
+      /**
+       * Set the vault's daily allowance per token and the waiting period for
+       * anything over it. No limits turns the guard off. A looser setting
+       * (or turning it off) waits the current period before it applies.
+       */
+      type: "setGuard";
+      account: string;
+      limits: AgentLimitInput[];
+      /** Seconds. */
+      delay: number;
+    }
+  | { type: "cancelGuardChange"; account: string }
+  | {
+      /** Send after the guard's waiting period; can be cancelled until then. */
+      type: "scheduleTransfer";
+      account: string;
+      token: TokenSymbol;
+      to: string;
+      /** Stroops, integer string. */
+      amount: string;
+    }
+  | { type: "cancelTransfer"; account: string; /** Scheduled transfer id, integer string. */ id: string }
+  | {
+      /** Name the guardians (Kikko vaults) who can together hand the vault to a new key. */
+      type: "setGuardians";
+      account: string;
+      /** Empty turns recovery off. */
+      guardians: string[];
+      threshold: number;
+      /** Seconds a recovery waits once enough guardians agree. */
+      delay: number;
+    }
+  | {
+      /** A guardian (`account`) approves handing `vault` to the key with this hash. */
+      type: "approveRecovery";
+      account: string;
+      vault: string;
+      /** Hex sha256 of the new ML-DSA-65 public key. */
+      keyHash: string;
+    }
+  | { type: "cancelRecovery"; account: string }
+  | {
+      /** Store the passkey-encrypted recovery phrase on the vault; "" removes it. */
+      type: "setBackup";
+      account: string;
+      /** Base64. */
+      data: string;
+    }
+  | {
+      /** Move the vault to the account code its factory deploys now. */
+      type: "upgradeVault";
+      account: string;
     };
+
+/**
+ * A vault call anyone may make, so the relayer submits it without a
+ * signature: it only does what the owner (or the guardians) already approved.
+ */
+export type OpenCall =
+  | { fn: "execute_transfer"; vault: string; /** Integer string. */ id: string }
+  | { fn: "finish_guard_change"; vault: string }
+  | { fn: "finish_recovery"; vault: string; /** Base64 ML-DSA-65 public key. */ newPublicKey: string };
 
 export interface DeployRequest {
   /** Base64 ML-DSA-65 public key. */
@@ -177,6 +240,8 @@ export interface ActivityItem {
    * agent_added / agent_revoked: an agent key was given or taken away.
    * signed / unsigned: a document was signed or the signature withdrawn.
    * treasury: a treasury changed its signers or threshold.
+   * security: a waiting period, scheduled send, guardian or backup setting changed.
+   * recovered: guardians handed the vault to a new key.
    */
   kind:
     | "in"
@@ -187,7 +252,9 @@ export interface ActivityItem {
     | "agent_revoked"
     | "signed"
     | "unsigned"
-    | "treasury";
+    | "treasury"
+    | "security"
+    | "recovered";
   token: TokenSymbol | null;
   /** Amount in stroops (integer string) for in / out, otherwise null. */
   amount: string | null;
@@ -356,6 +423,51 @@ export interface SwapPoolResponse {
 export interface DepositQuoteResponse {
   /** Pool shares a deposit of these amounts gets right now, integer string. */
   shares: string;
+}
+
+/** A guarded token: its daily allowance and what left the vault in the current 24 hours. */
+export interface GuardLimitInfo {
+  token: TokenSymbol | null;
+  tokenContract: string;
+  /** Stroops. */
+  amount: string;
+  spent: string;
+}
+
+export interface ScheduledTransferInfo {
+  /** Integer string. */
+  id: string;
+  token: TokenSymbol | null;
+  tokenContract: string;
+  to: string;
+  /** Stroops. */
+  amount: string;
+  /** Unix seconds from when anyone can pay it out. */
+  readyAt: number;
+}
+
+/** A vault's security settings and everything waiting on them. Times are Unix seconds. */
+export interface SecurityResponse {
+  vault: string;
+  /** The relayer's clock, to count down against. */
+  now: number;
+  guard: { limits: GuardLimitInfo[]; delay: number; periodStart: number } | null;
+  /** A looser guard waiting to apply; `limits` empty means turning it off. */
+  guardChange: { limits: GuardLimitInfo[]; delay: number; readyAt: number } | null;
+  scheduled: ScheduledTransferInfo[];
+  guardians: { guardians: string[]; threshold: number; delay: number } | null;
+  /** Which key (hex hash) each guardian has approved. */
+  votes: { guardian: string; keyHash: string }[];
+  /** A recovery that has enough approvals and is waiting. */
+  recovery: { keyHash: string; readyAt: number } | null;
+  hasBackup: boolean;
+  /** False when the factory offers newer vault code (see the upgradeVault action). */
+  upToDate: boolean;
+}
+
+export interface BackupResponse {
+  /** Base64 passkey-encrypted backup, or null. */
+  data: string | null;
 }
 
 export interface ApiError {

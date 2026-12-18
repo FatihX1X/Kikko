@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { Address, Keypair, nativeToScVal, StrKey, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, nativeToScVal, scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
 import {
   actionCall,
   actionSigner,
   authorizedInvocation,
   entryMatchesAction,
+  openCall,
   toBase64 as toBase64Key,
   type Action,
   AGENT_CONTEXT,
@@ -275,6 +276,16 @@ describe("action checks", () => {
     { type: "removeSigner", treasury: TREASURY, signer: "ef".repeat(32) },
     { type: "replaceSigner", treasury: TREASURY, signer: "ef".repeat(32), publicKey: pk },
     { type: "setThreshold", treasury: TREASURY, threshold: 2 },
+    { type: "setGuard", account: VAULT, limits: [{ token: "XLM", amount: "1000" }], delay: 86_400 },
+    { type: "setGuard", account: VAULT, limits: [], delay: 0 },
+    { type: "cancelGuardChange", account: VAULT },
+    { type: "scheduleTransfer", account: VAULT, token: "USDC", to: Keypair.random().publicKey(), amount: "500" },
+    { type: "cancelTransfer", account: VAULT, id: "3" },
+    { type: "setGuardians", account: VAULT, guardians: [TREASURY], threshold: 1, delay: 3600 },
+    { type: "approveRecovery", account: TREASURY, vault: VAULT, keyHash: "ab".repeat(32) },
+    { type: "cancelRecovery", account: VAULT },
+    { type: "setBackup", account: VAULT, data: toBase64Key(new Uint8Array(61).fill(7)) },
+    { type: "upgradeVault", account: VAULT },
   ];
 
   function entryOf(action: Action, opts: { signer?: string; sub?: boolean } = {}) {
@@ -325,5 +336,32 @@ describe("action checks", () => {
     expect(entryMatchesAction("not xdr", transfer, ctx)).toBe(false);
     // Document actions need the registry.
     expect(entryMatchesAction(entryOf(sign), sign, { tokens: ctx.tokens })).toBe(false);
+  });
+
+  it("checks security actions argument by argument", () => {
+    const find = (type: string) => actions.find((a) => a.type === type)!;
+    const guard = find("setGuard");
+    expect(entryMatchesAction(entryOf({ ...guard, delay: 60 } as Action), guard, ctx)).toBe(false);
+    expect(entryMatchesAction(entryOf({ ...guard, limits: [{ token: "XLM", amount: "1001" }] } as Action), guard, ctx)).toBe(false);
+    const scheduled = find("scheduleTransfer");
+    expect(entryMatchesAction(entryOf({ ...scheduled, amount: "501" } as Action), scheduled, ctx)).toBe(false);
+    expect(entryMatchesAction(entryOf({ ...scheduled, to: Keypair.random().publicKey() } as Action), scheduled, ctx)).toBe(false);
+    const approve = find("approveRecovery");
+    // The guardian signs, but the call goes to the vault being recovered.
+    expect(actionSigner(approve)).toBe(TREASURY);
+    expect(actionCall(approve, ctx).contract).toBe(VAULT);
+    expect(entryMatchesAction(entryOf({ ...approve, keyHash: "cd".repeat(32) } as Action), approve, ctx)).toBe(false);
+    const guardians = find("setGuardians");
+    expect(entryMatchesAction(entryOf({ ...guardians, threshold: 2 } as Action), guardians, ctx)).toBe(false);
+  });
+
+  it("builds the calls anyone may make without a signature", () => {
+    const pk = toBase64Key(keypairFromSeed(seed(5)).publicKey);
+    expect(openCall({ fn: "execute_transfer", vault: VAULT, id: "4" })).toMatchObject({ contract: VAULT, fn: "execute_transfer" });
+    expect(openCall({ fn: "finish_guard_change", vault: VAULT }).args).toHaveLength(0);
+    const finish = openCall({ fn: "finish_recovery", vault: VAULT, newPublicKey: pk });
+    expect(finish.fn).toBe("finish_recovery");
+    expect((scValToNative(finish.args[0]) as Uint8Array).length).toBe(1952);
+    expect(() => openCall({ fn: "upgrade", vault: VAULT } as never)).toThrow(/Unsupported/);
   });
 });
