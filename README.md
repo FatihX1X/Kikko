@@ -22,7 +22,7 @@ Every Stellar account today is protected by an Ed25519 key, and a large enough q
 | **Post-quantum vault** | A custom account contract (`__check_auth`) that verifies ML-DSA-65 signatures through Stellar's ML-DSA host function. Deterministic address per key; restore from 24 words. |
 | **No network fees** | The relayer adds the fee and submits. It cannot change, fake or replay what you signed: the signature covers the whole contract call, a nonce and a short expiry. |
 | **Quick start with a passkey** | Fingerprint or face only. The phrase's entropy is sealed with a key from the passkey's PRF extension (AES-256-GCM) and stored on the vault, so the passkey alone restores it on a new device. |
-| **Use it from Claude (MCP)** | An MCP server for Claude Code and Claude Desktop with 16 tools: balances, prices, history, send, payment links, swap, liquidity, repeating payments and price orders, all through an agent key. |
+| **Use it from Claude (MCP)** | Paste one link into Claude, press **Allow** in Kikko, done. 16 tools: balances, prices, history, send, payment links, swap, liquidity, repeating payments and price orders, all through an agent key with the limits you pick. A local MCP server is there too. |
 | **Agent keys** | Separate ML-DSA keys with per-token limits per period, an allowed-recipient list, an expiry and revocation. They may transfer, swap, use the pool and run their own plans; every token that leaves is charged to the limit. |
 | **Swap at the Chainlink price** | `pq-swap`, an XLM/USDC pool priced by the Chainlink feed on Stellar (not by its reserves), 0.3% fee to liquidity providers. Balances (XLM, USDC, EURC) are valued at the same feed. |
 | **Repeating payments and price orders** | Stored in the vault; signed once by the owner; anyone (the relayer's keeper) may trigger them when due, and the vault pays only what was signed. |
@@ -43,7 +43,7 @@ The app explains all of this in plain words and in technical detail under **How 
  encrypted keystore                pool of fee-paying accounts                       limits, recovery, plans
  checks every auth entry           keeper for plans, prices             pq-treasury  N-of-M account
                                                                        pq-records   document hashes
- Claude ─▶ Kikko MCP server ─(agent key signs)──▶ same relayer         pq-swap      pool at Chainlink prices
+ Claude ─▶ /mcp (OAuth) or local MCP ─(agent key signs)──▶ relayer   pq-swap      pool at Chainlink prices
 ```
 
 | Folder | What it is |
@@ -109,8 +109,23 @@ No secret is needed to run the demo. These are the environment variables the par
 | `KIKKO_RELAYER_URL` | MCP server, agent example | Relayer for the agent (default `https://kikko-relayer.vercel.app`). |
 | `KIKKO_APP_URL` | MCP server | Wallet address used in payment links (default `https://kikko-xi.vercel.app`). |
 | `KIKKO_CONTACTS_FILE` | MCP server | Optional JSON `{"Mom": "G…"}` so Claude can pay by name. |
+| `KIKKO_APP_URL` | `relayer` | Where the one-link sign-in sends people to press Allow (default `https://kikko-xi.vercel.app`, or `http://localhost:5173` when run locally). |
+| `KIKKO_RELAYER_PUBLIC_URL` | `relayer` | The relayer's public address, if it differs from the one requests arrive at. |
 
 ### Use your vault from Claude
+
+**With one link (claude.ai, Claude Desktop, Claude mobile):**
+
+1. In Claude open **Settings → Connectors → Add custom connector**.
+2. Name it **Kikko** and paste `https://kikko-relayer.vercel.app/mcp`. Leave the OAuth fields empty.
+3. Press **Connect**. Kikko opens: unlock your vault, choose how much Claude may spend per day, week or month and for how long, and press **Allow**.
+4. Ask: "How much is my vault worth?", "Pay Mom 20 USDC", "Swap 50 XLM to USDC", "Send Ali 10 USDC every week, four times", "Sell 100 XLM when it reaches 0.15". Keep Kikko's payment tools on **Needs approval** so Claude asks before it moves money.
+
+Claude Code: `claude mcp add --transport http kikko https://kikko-relayer.vercel.app/mcp`, then `/mcp` to sign in.
+
+How it works: the relayer is an OAuth 2.1 server with dynamic client registration and PKCE. **Allow** adds a new agent key to your vault on chain with the limits you chose; the key is sealed (AES-256-GCM) inside the token Claude keeps, so nothing is stored on the server. The relayer opens it for each request and signs with it, and the vault contract still refuses anything outside the key's policy. To disconnect, remove the key in **Settings → Agent keys**; it stops working at once.
+
+**Or run the MCP server yourself**, so the agent key never leaves your computer:
 
 1. In the wallet, open **Settings → Agent keys**, create a key with the limits you want (tick **Also let it swap and use the pool** if Claude should trade) and copy it.
 2. Clone this repository and run `npm install` (above).
@@ -127,9 +142,7 @@ No secret is needed to run the demo. These are the environment variables the par
        "env": { "KIKKO_AGENT_KEY": "kikko-agent-1:…" } } } }
    ```
 
-4. Ask: "How much is my vault worth?", "Pay Mom 20 USDC", "Swap 50 XLM to USDC", "Send Ali 10 USDC every week, four times", "Sell 100 XLM when it reaches 0.15".
-
-The **Use with Claude** page in the app (`#/claude`) fills these in with your key and folder. The key signs on your computer and is never sent to Kikko; the vault refuses anything outside its policy even if the key leaks.
+The **Use with Claude** page in the app (`#/claude`) shows both ways and fills in your key and folder for the local one.
 
 ### Tests and checks
 
@@ -139,6 +152,7 @@ npm run e2e          # testnet: create, migrate, send, rotate, recover, agents, 
 npm run e2e:plans    # testnet: EURC, repeating payment by the keeper, price orders, withdraw without the relayer
 npm run e2e:agent    # testnet: everything an agent key can do, through the MCP tools as Claude calls them
 npm run e2e:mcp      # starts the MCP server like Claude does and calls its tools
+npm run e2e:connect  # testnet: the one-link sign-in as Claude does it, then pays within and over the limit
 ```
 
 The `e2e` scripts need a relayer running (`npm run relayer` in another terminal). Contract tests need Rust with the `wasm32v1-none` target; building contracts needs the Stellar CLI (`npm run build:contracts`). To deploy your own copy: `npm run deploy:testnet`, then `npm run deploy:swap`; `npm run upgrade:testnet` publishes new vault code that existing vaults can move to.
@@ -151,7 +165,7 @@ Being honest about the edges:
 - **The keeper runs once a day on Vercel** (the free plan's cron limit), so repeating payments and price orders may wait up to a day there. A locally running relayer checks every minute, and anyone may trigger a due plan.
 - **Price orders and the pool are XLM/USDC only.** EURC can be held, sent and valued, but not swapped yet.
 - **The pool's liquidity is small** and comes from the deployer, so large swaps fail on slippage. Prices come from the Chainlink feed on testnet and trading stops if it is older than 25 hours.
-- **The MCP server runs from a clone** of this repository (`node mcp/kikko-mcp.mjs`); it is not published as a package yet.
+- **With the one-link connector the relayer signs with Claude's agent key** (it is sealed in Claude's token and never stored). The vault's limits still hold, but if you want the key to stay on your computer, use the local MCP server, which runs from a clone (`node mcp/kikko-mcp.mjs`) and is not published as a package yet.
 - **Vaults made before an update keep their old code** until the owner taps **Update vault**; new agent powers need the current code.
 - **Passkeys depend on the browser:** the PRF extension is needed (recent Chrome, Edge and Safari have it; some password managers do not).
 - **The relayer is one service.** It cannot steal or change anything, but if it is down you need **Withdraw without Kikko**, which asks you to pay the fee yourself.

@@ -165,8 +165,8 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
             Bring the funds of a normal Stellar wallet into a vault with one approval.
           </Feature>
           <Feature icon="spark" title="Use it from Claude">
-            Ask Claude to pay, swap or set up a weekly payment. It uses an agent key with your limits, and the vault
-            refuses anything past them.
+            Paste one link into Claude and press Allow. Then ask it to pay, swap or set up a weekly payment. It
+            uses an agent key with your limits, and the vault refuses anything past them.
           </Feature>
           <Feature icon="key" title="Agent keys">
             Give a program or a helper a separate key with a spending limit, an end date and, if you want, a
@@ -249,7 +249,7 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
           <Qa q="Can Claude empty my vault?">
             No. Claude only gets an agent key, and the vault itself checks each request: allowed tokens, your limit
             per day or week, the people it may pay and an end date. It cannot touch your own key, your trusted people
-            or plans you made. You can remove the key in one click.
+            or plans you made. You can remove the key in one click, and Claude is disconnected at once.
           </Qa>
           <Qa q="Who pays my repeating payments when I'm offline?">
             Anyone may trigger a payment once it is due, but only to the person and amount you signed. The Kikko
@@ -545,7 +545,7 @@ function Detailed() {
         <Flow
           items={[
             { label: "You ask Claude", sub: '"pay Mom 20 USDC"' },
-            { label: "Kikko MCP server", sub: "on your computer" },
+            { label: "Kikko MCP", sub: "/mcp or on your computer" },
             { label: "Agent key signs", sub: 'ML-DSA-65, "kikko:agent:v1"' },
             { label: "Relayer pays the fee", sub: "same allowlist" },
             { label: "Vault checks policy", sub: "on chain" },
@@ -553,17 +553,24 @@ function Detailed() {
         />
         <ul className="hiw-list">
           <li>
-            <code>mcp/</code> is an MCP server over stdio for Claude Code and Claude Desktop. It holds one agent key
-            and offers 16 tools: balances, prices, history, send, payment links, swap, pool, repeating payments and
-            price orders.
+            <b>One link.</b> The relayer serves MCP over HTTP at <code>/mcp</code> and is an OAuth 2.1 server with
+            dynamic client registration and PKCE. Claude finds it from the link alone, then sends you to Kikko's{" "}
+            <b>Allow</b> screen.
           </li>
           <li>
-            Before signing it checks the request against the key's policy and explains a refusal in plain words. That
-            is a courtesy: the vault contract runs the same checks and is what actually enforces them.
+            Allow adds a fresh agent key to your vault on chain with the limits, period and end date you picked. The
+            key is sealed with AES-256-GCM inside the token Claude keeps, so the server stores nothing; it opens the
+            token for each request and signs with that key. Tokens end when the key does.
           </li>
           <li>
-            The key never leaves your computer. The app's <b>Use with Claude</b> page writes the exact setup command
-            for you.
+            16 tools: balances, prices, history, send, payment links, swap, pool, repeating payments and price orders.
+            Before signing, the server checks the request against the key's policy and explains a refusal in plain
+            words. That is a courtesy: the vault contract runs the same checks and is what actually enforces them.
+          </li>
+          <li>
+            To disconnect, remove the key in <b>Settings → Agent keys</b>. If you would rather keep the key on your
+            own computer, <code>mcp/</code> also runs locally over stdio; the <b>Use with Claude</b> page writes the
+            setup for you.
           </li>
         </ul>
       </Section>
