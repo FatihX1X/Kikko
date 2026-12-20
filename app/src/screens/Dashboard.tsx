@@ -1,4 +1,4 @@
-import { keyHash, toHex, type ActivityItem, type RelayerInfo, type SecurityResponse } from "@kikko/sdk";
+import { keyHash, toHex, type ActivityItem, type RelayerInfo, type SecurityResponse, type TokenSymbol } from "@kikko/sdk";
 import { useContacts } from "../lib/contacts";
 import { CoinLogo } from "../components/CoinLogo";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -188,28 +188,53 @@ function units(stroops: string | undefined): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-/** The XLM price in USDC, read from the swap pool's reserves. Null when there is no pool. */
-function useXlmPrice(info: RelayerInfo | null): number | null {
-  const [price, setPrice] = useState<number | null>(null);
+/** USD prices per token, from the Chainlink feed. */
+type Prices = Partial<Record<TokenSymbol, number>>;
+
+/**
+ * Market USD prices from the Chainlink price feed (the same prices the swap
+ * pool trades at). Never from the pool's reserves: those shift with every
+ * swap and would make a big swap look like a gain. Null until known.
+ */
+function usePrices(info: RelayerInfo | null): Prices | null {
+  const [prices, setPrices] = useState<Prices | null>(null);
   const hasPool = info?.features?.swap === true && !!info.swap;
   useEffect(() => {
-    if (!hasPool) return;
     let cancelled = false;
-    relayer
-      .swapQuote("XLM", "10000000")
-      .then((q) => {
-        const x = Number(q.reserves.XLM);
-        const u = Number(q.reserves.USDC);
-        if (!cancelled && x > 0 && u > 0) setPrice(u / x);
-      })
+    const toUsd = (raw: Partial<Record<string, string>>): Prices => {
+      const out: Prices = {};
+      for (const [k, v] of Object.entries(raw)) {
+        const n = v ? Number(BigInt(v) / 10n ** 10n) / 1e8 : 0;
+        if (n > 0) out[k as TokenSymbol] = n;
+      }
+      return out;
+    };
+    const load = async () => {
+      try {
+        const p = toUsd((await relayer.prices()).prices);
+        if (Object.keys(p).length > 0) return p;
+      } catch {
+        /* older relayer: fall back to the pool's feed prices */
+      }
+      if (!hasPool) return null;
+      return toUsd((await relayer.swapQuote("XLM", "10000000")).prices);
+    };
+    load()
+      .then((p) => !cancelled && setPrices(p))
       .catch(() => {
         /* no price: values are simply not shown */
       });
+    const timer = setInterval(() => {
+      load()
+        .then((p) => !cancelled && p && setPrices(p))
+        .catch(() => undefined);
+    }, 60_000);
     return () => {
       cancelled = true;
+      clearInterval(timer);
     };
   }, [hasPool]);
-  return hasPool ? price : null;
+  return prices;
 }
 
 /** Counts smoothly from the last shown value to the new one. */
@@ -271,23 +296,24 @@ function TokenRow({
 }
 
 /** How the total splits between XLM and USDC, as one bar. */
-function Allocation({ xlm, usdc }: { xlm: number; usdc: number }) {
-  const sum = xlm + usdc;
+function Allocation({ values }: { values: [TokenSymbol, number][] }) {
+  const parts = values.filter(([, v]) => v > 0);
+  const sum = parts.reduce((a, [, v]) => a + v, 0);
   if (sum <= 0) return null;
-  const x = (xlm / sum) * 100;
+  const pct = parts.map(([s, v]) => [s, (v / sum) * 100] as const);
   return (
     <div className="alloc">
-      <div className="alloc-bar" role="img" aria-label={`XLM ${x.toFixed(0)} percent, USDC ${(100 - x).toFixed(0)} percent`}>
-        <span className="alloc-xlm" style={{ width: `${x}%` }} />
-        <span className="alloc-usdc" style={{ width: `${100 - x}%` }} />
+      <div className="alloc-bar" role="img" aria-label={pct.map(([s, p]) => `${s} ${p.toFixed(0)} percent`).join(", ")}>
+        {pct.map(([s, p]) => (
+          <span key={s} className={`alloc-${s.toLowerCase()}`} style={{ width: `${p}%` }} />
+        ))}
       </div>
       <div className="alloc-legend">
-        <span>
-          <i className="alloc-dot alloc-xlm" /> XLM {x.toFixed(0)}%
-        </span>
-        <span>
-          <i className="alloc-dot alloc-usdc" /> USDC {(100 - x).toFixed(0)}%
-        </span>
+        {pct.map(([s, p]) => (
+          <span key={s}>
+            <i className={`alloc-dot alloc-${s.toLowerCase()}`} /> {s} {p.toFixed(0)}%
+          </span>
+        ))}
       </div>
     </div>
   );
@@ -312,14 +338,18 @@ export function Dashboard() {
   }, [address]);
   const recoveryUnderway = !!security && (!!security.recovery || security.votes.length > 0);
   const waitingSends = security?.scheduled.length ?? 0;
-  const xlmPrice = useXlmPrice(info);
+  const prices = usePrices(info);
+  const priceOf = (t: TokenSymbol): number | null => prices?.[t] ?? null;
 
   const keyMismatch = !!data?.keyHash && data.keyHash !== localHash;
   // The relayer answered and says this address is not a vault: a testnet reset wiped it.
   const vaultGone = !!data && !readOnly && data.isKikko === false;
 
-  const total =
-    data && xlmPrice !== null ? units(data.balances.XLM) * xlmPrice + units(data.balances.USDC) : null;
+  const shownTokens: TokenSymbol[] = info?.tokens.EURC ? ["XLM", "USDC", "EURC"] : ["XLM", "USDC"];
+  const values: [TokenSymbol, number][] =
+    data && prices ? shownTokens.map((t) => [t, units(data.balances[t]) * (priceOf(t) ?? 0)]) : [];
+  // Shown once XLM and USDC are priced; a token without a price adds nothing.
+  const total = data && priceOf("XLM") !== null && priceOf("USDC") !== null ? values.reduce((a, [, v]) => a + v, 0) : null;
   const shownTotal = useCountUp(total);
   // The refresh icon turns only for a refresh the user asked for, not the quiet background one.
   const [manual, setManual] = useState(false);
@@ -327,8 +357,6 @@ export function Dashboard() {
     if (!loading) setManual(false);
   }, [loading]);
 
-  const xlmValue = data && xlmPrice !== null ? units(data.balances.XLM) * xlmPrice : 0;
-  const usdcValue = data && xlmPrice !== null ? units(data.balances.USDC) : 0;
 
   return (
     <Page wide className="dash-fit">
@@ -432,13 +460,13 @@ export function Dashboard() {
               <h3>Assets</h3>
               {readOnly && !vaultGone ? (
                 <span className="muted small">Read from Stellar directly</span>
-              ) : xlmPrice !== null ? (
-                <span className="muted small">Prices from the swap pool</span>
+              ) : prices ? (
+                <span className="muted small">Prices from Chainlink</span>
               ) : null}
             </div>
             {!vaultGone && (
               <>
-                <Allocation xlm={xlmValue} usdc={usdcValue} />
+                <Allocation values={values} />
                 <div className="assets" role="table" aria-label="Your tokens">
                   <div className="asset-row asset-head" role="row">
                     <span>Token</span>
@@ -446,10 +474,10 @@ export function Dashboard() {
                     <span>Amount</span>
                     <span>Value</span>
                   </div>
-                  <TokenRow index={0} symbol="XLM" name="Stellar Lumens" amount={data?.balances.XLM} price={xlmPrice} />
-                  <TokenRow index={1} symbol="USDC" name="USD Coin" amount={data?.balances.USDC} price={xlmPrice !== null ? 1 : null} />
+                  <TokenRow index={0} symbol="XLM" name="Stellar Lumens" amount={data?.balances.XLM} price={priceOf("XLM")} />
+                  <TokenRow index={1} symbol="USDC" name="USD Coin" amount={data?.balances.USDC} price={priceOf("USDC")} />
                   {info?.tokens.EURC && (
-                    <TokenRow index={2} symbol="EURC" name="Euro Coin" amount={data ? (data.balances.EURC ?? "0") : undefined} price={null} />
+                    <TokenRow index={2} symbol="EURC" name="Euro Coin" amount={data ? (data.balances.EURC ?? "0") : undefined} price={priceOf("EURC")} />
                   )}
                 </div>
               </>

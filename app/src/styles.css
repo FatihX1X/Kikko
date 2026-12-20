@@ -2451,6 +2451,9 @@ input[type="file"] {
 .alloc-usdc {
   background: #2775ca;
 }
+.alloc-eurc {
+  background: #1d4fa3;
+}
 .assets {
   display: flex;
   flex-direction: column;
@@ -3139,4 +3142,26 @@ input[type="file"] {
 }
 .claude-setup[open] > * + * {
   margin-top: 8px;
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.check-row input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent, currentColor);
+}
+.alert .stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.error-text {
+  color: var(--bad, #b3261e);
+  font-size: 0.85rem;
 }

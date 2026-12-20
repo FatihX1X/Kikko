@@ -82,9 +82,13 @@ export function AgentKeys({ onBack }: { onBack?: () => void } = {}) {
       <div className="panel-head">
         {onBack ? <h2>Agent keys</h2> : <h3>Agent keys</h3>}
         <p className="muted">
-          Let a program spend from this vault within limits you set. You can remove a key at any time.
+          Let a program, such as Claude, use this vault within limits you set: send, swap, add or take out pool
+          liquidity, and set up its own repeating payments and price orders. Your keys, trusted people and safety
+          settings stay with you. You can remove a key at any time.
         </p>
       </div>
+
+      <VaultUpdateNote />
 
       {!data && !loadError && <Spinner size={18} />}
       {loadError && <Alert kind="error">{loadError}</Alert>}
@@ -117,7 +121,7 @@ export function AgentKeys({ onBack }: { onBack?: () => void } = {}) {
                   <span className="break right">
                     {a.recipients.length === 0
                       ? "Anyone"
-                      : a.recipients.map((r) => shortAddress(r, 6, 6)).join(", ")}
+                      : a.recipients.map((r) => (r === info?.swap ? "Swap pool" : shortAddress(r, 6, 6))).join(", ")}
                   </span>
                 </div>
                 {confirmId === a.id ? (
@@ -200,6 +204,7 @@ function NewAgentKey({
   const [period, setPeriod] = useState<number>(PERIODS[1].ledgers);
   const [days, setDays] = useState<number>(30);
   const [recipientText, setRecipientText] = useState("");
+  const [allowPool, setAllowPool] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
   const [agentKey, setAgentKey] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
@@ -207,7 +212,15 @@ function NewAgentKey({
   const [saved, setSaved] = useState(false);
 
   const limits = parseLimits(limitText);
-  const recips = parseRecipients(recipientText);
+  const parsed = parseRecipients(recipientText);
+  const pool = info?.features?.swap && info.swap ? info.swap : null;
+  // With a recipient list, swaps and pool liquidity need the pool on it.
+  const recips =
+    pool && allowPool && parsed.recipients.length > 0 && !parsed.recipients.includes(pool)
+      ? parsed.recipients.length >= MAX_RECIPIENTS
+        ? { ...parsed, error: parsed.error ?? `At most ${MAX_RECIPIENTS - 1} addresses when the pool is allowed too` }
+        : { ...parsed, recipients: [...parsed.recipients, pool] }
+      : parsed;
 
   async function submit() {
     setFormError(null);
@@ -271,8 +284,8 @@ function NewAgentKey({
         <details className="claude-setup">
           <summary>Use this key with Claude</summary>
           <p className="muted small">
-            Kikko comes with an MCP server, so Claude can check your balances and pay within these limits when you ask.
-            In a copy of the Kikko code, run:
+            Kikko comes with an MCP server, so Claude can check your balances and prices, pay, swap, use the pool and
+            set up repeating payments and price orders within these limits when you ask. In a copy of the Kikko code, run:
           </p>
           <pre className="tech">{claudeCommand(agentKey)}</pre>
           <CopyButton text={claudeCommand(agentKey)} label="Copy command" />
@@ -362,6 +375,12 @@ function NewAgentKey({
             autoCapitalize="characters"
           />
         </Field>
+        {pool && parsed.recipients.length > 0 && (
+          <label className="check-row">
+            <input type="checkbox" checked={allowPool} onChange={(e) => setAllowPool(e.target.checked)} />
+            <span>Also let it swap and use the pool (adds the swap pool to this list)</span>
+          </label>
+        )}
 
         {(formError || add.error) && <Alert kind="error">{formError ?? add.error}</Alert>}
         {add.unsure && (
@@ -381,6 +400,44 @@ function NewAgentKey({
         </div>
       </form>
     </section>
+  );
+}
+
+/** Offers the vault code update when the factory has newer code, which agent keys need to swap and plan. */
+function VaultUpdateNote() {
+  const { session } = useApp();
+  const mounted = useMounted();
+  const update = useOwnerAction();
+  const [needed, setNeeded] = useState(false);
+  const [done, setDone] = useState(false);
+  const address = session!.address;
+  useEffect(() => {
+    relayer
+      .security(address)
+      .then((s) => mounted.current && setNeeded(!s.upToDate))
+      .catch(() => undefined);
+  }, [address, mounted]);
+  if (done) return <Alert kind="success">Your vault runs the newest code.</Alert>;
+  if (!needed) return null;
+  return (
+    <Alert kind="info" title="Update your vault">
+      <span className="stack-sm">
+        <span>Agent keys can only send on older vault code. Update it so they can also swap, use the pool and set up plans.</span>
+        <span>
+          <Button
+            variant="ghost"
+            busy={update.busy}
+            onClick={async () => {
+              const res = await update.run({ type: "upgradeVault", account: address });
+              if (res && mounted.current) setDone(true);
+            }}
+          >
+            <Icon name="refresh" size={16} /> Update my vault
+          </Button>
+        </span>
+        {update.error && <span className="error-text">{update.error}</span>}
+      </span>
+    </Alert>
   );
 }
 
