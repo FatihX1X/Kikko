@@ -198,11 +198,20 @@ export class Chain {
     const res = await this.server.getLedgerEntries(new Contract(contractId).getFootprint());
     const entry = res.entries[0];
     if (!entry) throw new Error("Contract not found");
-    // The instance entry's value is the contract instance, whose executable names the wasm.
-    const data = entry.val as unknown as {
-      contractData(): { val(): { instance(): { executable(): { wasmHash(): Buffer } } } };
+    // The instance entry's value is the contract instance, whose executable
+    // names the wasm. Newer XDR objects expose fields, older ones getters.
+    const get = (o: unknown, name: string): unknown => {
+      const v = (o as Record<string, unknown>)[name];
+      return typeof v === "function" ? (v as () => unknown).call(o) : v;
     };
-    return data.contractData().val().instance().executable().wasmHash().toString("hex");
+    let data: unknown = entry.val;
+    if (typeof (data as { contractData?: unknown }).contractData === "function") data = get(data, "contractData");
+    else data = get(data, "value");
+    const instance = get(get(data, "val"), typeof get(get(data, "val"), "instance") === "object" ? "instance" : "value");
+    let hash = get(get(instance, "executable"), "wasmHash");
+    if (hash && !(hash instanceof Uint8Array) && typeof hash === "object" && "value" in hash) hash = get(hash, "value");
+    if (!(hash instanceof Uint8Array)) throw new Error("Not a wasm contract");
+    return Buffer.from(hash).toString("hex");
   }
 
   /** Ledger keys of a contract's instance and its wasm code. */
@@ -325,9 +334,9 @@ const KIKKO_ERRORS: Record<string, string> = {
   "102": "This agent key is not known to the vault (it may have been removed)",
   "103": "This agent key has expired",
   "104": "This would go over the agent key's spending limit for the current period",
-  "105": "Agent keys can only send tokens",
+  "105": "Agent keys cannot do this. They can send, swap, add or take out liquidity, and set up or stop their own repeating payments and price orders. If they should be able to, the owner may need to update the vault in Kikko",
   "106": "This agent key may not send this token",
-  "107": "This agent key may not send to this recipient",
+  "107": "This agent key may not send to this recipient (for a swap or liquidity, the owner must allow the pool as a recipient)",
   "108": "Invalid agent limits: check the tokens, amounts, period and end date",
   "109": "This agent key is already added",
   "110": "This vault already has the maximum number of agent keys",

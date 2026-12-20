@@ -16,17 +16,21 @@
 //! Both are charged against the guard's daily allowance like any other send,
 //! and a recovery clears them, so a stolen key cannot use them to get around
 //! the waiting period.
+//!
+//! An agent key may set them up too, within its policy. Each payment of an
+//! agent's plan is then also charged to that agent's limit when it runs, and
+//! the plan ends when the agent expires or is revoked.
 
 use soroban_sdk::{
     auth::{ContractContext, InvokerContractAuthEntry, SubContractInvocation},
     contractclient, contractevent, contractimpl, contracttype,
     token::TokenClient,
-    vec, Address, Env, IntoVal, MuxedAddress, Symbol, Vec,
+    vec, Address, BytesN, Env, IntoVal, MuxedAddress, Symbol, Vec,
 };
 
 use crate::{
-    extend_instance, security::charge_outflow, AccountError, DataKey, PqAccount, PqAccountArgs,
-    PqAccountClient,
+    auth_agent, charge_agent, extend_instance, security::charge_outflow, AccountError, DataKey, PqAccount,
+    PqAccountArgs, PqAccountClient,
 };
 
 /// Most repeating payments and open orders one vault can have.
@@ -142,8 +146,57 @@ fn next_id(env: &Env, key: &DataKey) -> u64 {
 
 /// Drops every repeating payment and order: done when the vault is recovered.
 pub(crate) fn clear_plans(env: &Env) {
+    for p in recurring_list(env).iter() {
+        env.storage().instance().remove(&DataKey::RecurringAgent(p.id));
+    }
+    for o in order_list(env).iter() {
+        env.storage().instance().remove(&DataKey::OrderAgent(o.id));
+    }
     env.storage().instance().remove(&DataKey::Recurring);
     env.storage().instance().remove(&DataKey::Orders);
+}
+
+fn agent_of(env: &Env, key: &DataKey) -> Option<BytesN<32>> {
+    env.storage().instance().get(key)
+}
+
+/// Drops the repeating payments and orders `agent` set up: done when it is revoked.
+pub(crate) fn drop_agent_plans(env: &Env, agent: &BytesN<32>) {
+    let mut kept = Vec::new(env);
+    for p in recurring_list(env).iter() {
+        let key = DataKey::RecurringAgent(p.id);
+        if agent_of(env, &key).as_ref() == Some(agent) {
+            env.storage().instance().remove(&key);
+            RecurringCancelled { id: p.id }.publish(env);
+        } else {
+            kept.push_back(p);
+        }
+    }
+    env.storage().instance().set(&DataKey::Recurring, &kept);
+    let mut kept = Vec::new(env);
+    for o in order_list(env).iter() {
+        let key = DataKey::OrderAgent(o.id);
+        if agent_of(env, &key).as_ref() == Some(agent) {
+            env.storage().instance().remove(&key);
+            OrderClosed { id: o.id, expired: false }.publish(env);
+        } else {
+            kept.push_back(o);
+        }
+    }
+    env.storage().instance().set(&DataKey::Orders, &kept);
+}
+
+/// Charges a plan's payment to the agent that set it up, if one did. `Ok(false)`
+/// when that agent is gone or expired: the plan has ended.
+fn charge_plan_agent(env: &Env, key: &DataKey, token: &Address, amount: i128) -> Result<bool, AccountError> {
+    let Some(agent) = agent_of(env, key) else {
+        return Ok(true);
+    };
+    match charge_agent(env, &agent, token, amount) {
+        Ok(()) => Ok(true),
+        Err(AccountError::UnknownAgent) | Err(AccountError::AgentExpired) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 #[contractimpl]
@@ -183,6 +236,9 @@ impl PqAccount {
             remaining: count,
         });
         env.storage().instance().set(&DataKey::Recurring, &list);
+        if let Some(agent) = auth_agent(&env) {
+            env.storage().instance().set(&DataKey::RecurringAgent(id), &agent);
+        }
         extend_instance(&env);
         RecurringAdded {
             id,
@@ -208,10 +264,20 @@ impl PqAccount {
         if now(&env) < p.next_at {
             return Err(AccountError::NotReady);
         }
+        let agent_key = DataKey::RecurringAgent(id);
+        if !charge_plan_agent(&env, &agent_key, &p.token, p.amount)? {
+            // The agent that set it up is gone: so is the plan.
+            list.remove(index);
+            env.storage().instance().set(&DataKey::Recurring, &list);
+            env.storage().instance().remove(&agent_key);
+            RecurringCancelled { id }.publish(&env);
+            return Ok(());
+        }
         // Held to the daily allowance, like a send the owner signs now.
         charge_outflow(&env, &p.token, p.amount)?;
         if p.remaining == 1 {
             list.remove(index);
+            env.storage().instance().remove(&agent_key);
         } else {
             if p.remaining > 1 {
                 p.remaining -= 1;
@@ -244,6 +310,7 @@ impl PqAccount {
             .ok_or(AccountError::UnknownRecurring)? as u32;
         list.remove(index);
         env.storage().instance().set(&DataKey::Recurring, &list);
+        env.storage().instance().remove(&DataKey::RecurringAgent(id));
         extend_instance(&env);
         RecurringCancelled { id }.publish(&env);
         Ok(())
@@ -292,6 +359,9 @@ impl PqAccount {
             expires_at,
         });
         env.storage().instance().set(&DataKey::Orders, &list);
+        if let Some(agent) = auth_agent(&env) {
+            env.storage().instance().set(&DataKey::OrderAgent(id), &agent);
+        }
         extend_instance(&env);
         OrderPlaced {
             id,
@@ -317,10 +387,14 @@ impl PqAccount {
         list.remove(index);
         env.storage().instance().set(&DataKey::Orders, &list);
         extend_instance(&env);
-        if now(&env) > o.expires_at {
+        let agent_key = DataKey::OrderAgent(id);
+        if now(&env) > o.expires_at || !charge_plan_agent(&env, &agent_key, &o.token_in, o.amount_in)? {
+            // Past its time, or the agent that placed it is gone.
+            env.storage().instance().remove(&agent_key);
             OrderClosed { id, expired: true }.publish(&env);
             return Ok(0);
         }
+        env.storage().instance().remove(&agent_key);
 
         charge_outflow(&env, &o.token_in, o.amount_in)?;
         let this = env.current_contract_address();
@@ -354,6 +428,7 @@ impl PqAccount {
             .ok_or(AccountError::UnknownOrder)? as u32;
         list.remove(index);
         env.storage().instance().set(&DataKey::Orders, &list);
+        env.storage().instance().remove(&DataKey::OrderAgent(id));
         extend_instance(&env);
         OrderClosed { id, expired: false }.publish(&env);
         Ok(())

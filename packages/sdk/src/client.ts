@@ -20,6 +20,7 @@ import type {
   SwapQuoteResponse,
   SwapToken,
   SwapPoolResponse,
+  PricesResponse,
   DepositQuoteResponse,
   TokenSymbol,
   TreasuriesResponse,
@@ -153,6 +154,11 @@ export class RelayerClient {
   /** Retries running a proposal that has enough approvals. */
   executeProposal(id: string) {
     return this.request<Proposal>(`/api/proposals/${id}/execute`, {});
+  }
+
+  /** Market USD prices of the tokens, from the Chainlink price feed. */
+  prices() {
+    return this.request<PricesResponse>("/api/prices");
   }
 
   /** What `amountIn` stroops of `tokenIn` would get from the swap pool right now. */

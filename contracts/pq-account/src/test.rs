@@ -558,3 +558,178 @@ fn wallet_agent_signature_verifies() {
         Ok(())
     );
 }
+
+fn has_auth_agent(s: &AgentSetup) -> bool {
+    s.env
+        .as_contract(&s.account, || s.env.storage().instance().has(&crate::DataKey::AuthAgent))
+}
+
+#[test]
+fn agent_can_swap_and_move_liquidity_within_its_limit() {
+    let s = agent_setup(&[]);
+    let pool = Address::generate(&s.env);
+    let stranger = Address::generate(&s.env);
+    let swap = |account: &Address, amount: i128| {
+        vec![
+            &s.env,
+            call(
+                &s.env,
+                &pool,
+                "swap",
+                vec![&s.env, account.into_val(&s.env), s.token.into_val(&s.env), amount.into_val(&s.env), 1i128.into_val(&s.env)],
+            ),
+            transfer(&s.env, &s.token, &s.account, &pool, amount),
+        ]
+    };
+    // What the pool takes counts against the limit like any send.
+    assert_eq!(check(&s, swap(&s.account, 60)), Ok(()));
+    assert_eq!(check(&s, swap(&s.account, 50)), Err(Ok(AccountError::AgentLimitExceeded)));
+    // Only for this vault.
+    assert_eq!(check(&s, swap(&stranger, 10)), Err(Ok(AccountError::AgentActionNotAllowed)));
+    let four = |a: &Address| vec![&s.env, a.into_val(&s.env), 1i128.into_val(&s.env), 0i128.into_val(&s.env), 0i128.into_val(&s.env)];
+    // Taking liquidity out moves nothing out of the vault.
+    assert_eq!(check(&s, vec![&s.env, call(&s.env, &pool, "withdraw", four(&s.account))]), Ok(()));
+    assert_eq!(
+        check(
+            &s,
+            vec![
+                &s.env,
+                call(&s.env, &pool, "deposit", four(&s.account)),
+                transfer(&s.env, &s.token, &s.account, &pool, 40),
+            ]
+        ),
+        Ok(())
+    );
+    assert_eq!(s.client.agent(&key_hash(&s.env, &public_key(&s.env, &s.agent))).unwrap().spent, vec![&s.env, 100i128]);
+    assert_eq!(
+        check(&s, vec![&s.env, call(&s.env, &pool, "withdraw", four(&stranger))]),
+        Err(Ok(AccountError::AgentActionNotAllowed))
+    );
+    // The vault's own functions of those names are not pool calls.
+    assert_eq!(
+        check(&s, vec![&s.env, call(&s.env, &s.account, "withdraw", four(&s.account))]),
+        Err(Ok(AccountError::AgentActionNotAllowed))
+    );
+}
+
+#[test]
+fn agent_with_a_recipient_list_swaps_only_in_a_listed_pool() {
+    let env_probe = Env::default();
+    let friend = Address::generate(&env_probe);
+    let s = agent_setup(core::slice::from_ref(&friend));
+    let pool = Address::generate(&s.env);
+    let ctx = vec![
+        &s.env,
+        call(
+            &s.env,
+            &pool,
+            "swap",
+            vec![&s.env, s.account.into_val(&s.env), s.token.into_val(&s.env), 10i128.into_val(&s.env), 1i128.into_val(&s.env)],
+        ),
+        transfer(&s.env, &s.token, &s.account, &pool, 10),
+    ];
+    assert_eq!(check(&s, ctx), Err(Ok(AccountError::AgentRecipientNotAllowed)));
+}
+
+#[test]
+fn agent_plans_are_checked_against_its_policy() {
+    let s = agent_setup(&[]);
+    let to = Address::generate(&s.env);
+    let recurring = |token: &Address, amount: i128| {
+        vec![
+            &s.env,
+            call(
+                &s.env,
+                &s.account,
+                "add_recurring",
+                vec![
+                    &s.env,
+                    token.into_val(&s.env),
+                    to.into_val(&s.env),
+                    amount.into_val(&s.env),
+                    60u64.into_val(&s.env),
+                    0u64.into_val(&s.env),
+                    0u32.into_val(&s.env),
+                ],
+            ),
+        ]
+    };
+    assert!(!has_auth_agent(&s));
+    assert_eq!(check(&s, recurring(&s.token, 150)), Err(Ok(AccountError::AgentLimitExceeded)));
+    assert_eq!(check(&s, recurring(&s.other_token, 10)), Err(Ok(AccountError::AgentTokenNotAllowed)));
+    assert_eq!(check(&s, recurring(&s.token, 100)), Ok(()));
+    // Setting up a plan spends nothing yet; the vault notes which agent signed.
+    assert!(has_auth_agent(&s));
+    assert_eq!(s.client.agent(&key_hash(&s.env, &public_key(&s.env, &s.agent))).unwrap().spent, vec![&s.env, 0i128]);
+
+    let order = |amount: i128| {
+        vec![
+            &s.env,
+            call(
+                &s.env,
+                &s.account,
+                "place_order",
+                vec![
+                    &s.env,
+                    to.into_val(&s.env),
+                    s.token.into_val(&s.env),
+                    amount.into_val(&s.env),
+                    1i128.into_val(&s.env),
+                    0u64.into_val(&s.env),
+                ],
+            ),
+        ]
+    };
+    assert_eq!(check(&s, order(101)), Err(Ok(AccountError::AgentLimitExceeded)));
+    assert_eq!(check(&s, order(100)), Ok(()));
+
+    // It may not stop plans it did not set up.
+    for name in ["cancel_recurring", "cancel_order"] {
+        assert_eq!(
+            check(&s, vec![&s.env, call(&s.env, &s.account, name, vec![&s.env, 1u64.into_val(&s.env)])]),
+            Err(Ok(AccountError::AgentActionNotAllowed)),
+            "{name}"
+        );
+    }
+
+    // The owner signing clears the note, so owner plans are never the agent's.
+    let payload = BytesN::random(&s.env);
+    assert_eq!(
+        s.env.try_invoke_contract_check_auth::<Error>(
+            &s.account,
+            &payload,
+            sign(&s.env, &keypair(0), &payload, CONTEXT),
+            &vec![&s.env],
+        ),
+        Ok(())
+    );
+    assert!(!has_auth_agent(&s));
+}
+
+#[test]
+fn agent_with_a_recipient_list_plans_only_for_listed_recipients() {
+    let env_probe = Env::default();
+    let friend = Address::generate(&env_probe);
+    let s = agent_setup(core::slice::from_ref(&friend));
+    let stranger = Address::generate(&s.env);
+    let recurring = |to: &Address| {
+        vec![
+            &s.env,
+            call(
+                &s.env,
+                &s.account,
+                "add_recurring",
+                vec![
+                    &s.env,
+                    s.token.into_val(&s.env),
+                    to.into_val(&s.env),
+                    10i128.into_val(&s.env),
+                    60u64.into_val(&s.env),
+                    0u64.into_val(&s.env),
+                    0u32.into_val(&s.env),
+                ],
+            ),
+        ]
+    };
+    assert_eq!(check(&s, recurring(&stranger)), Err(Ok(AccountError::AgentRecipientNotAllowed)));
+}

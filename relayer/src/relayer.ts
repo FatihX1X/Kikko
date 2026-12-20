@@ -25,6 +25,7 @@ import {
   type LegacyVaultsResponse,
   type OpenCall,
   type PlansResponse,
+  type PricesResponse,
   type PrepareResponse,
   type Proposal,
   type RelayerFeatures,
@@ -61,6 +62,8 @@ const MAX_ORDER_LIFETIME = 366 * 24 * 60 * 60;
 const KEEPER_EVERY_MS = 60_000;
 /** The swap pool's fee, as set in its contract. */
 const SWAP_FEE_PER_MILLE = 3;
+/** How long feed prices are reused before reading them again. */
+const PRICE_CACHE_MS = 30_000;
 /** The swap pool's oldest usable price, in seconds, as set in its contract. */
 const SWAP_MAX_PRICE_AGE = 25 * 60 * 60;
 const MAX_I128 = (1n << 127n) - 1n;
@@ -108,6 +111,7 @@ export class Relayer {
   private timers: NodeJS.Timeout[] = [];
   /** Vaults known to have repeating payments or orders: the keeper looks at these. */
   readonly planVaults = new Set<string>();
+  private priceCache: { at: number; value: PricesResponse } | null = null;
   private keeperBusy = false;
   private lastFullScan = 0;
 
@@ -1017,6 +1021,38 @@ export class Relayer {
       feePerMille: SWAP_FEE_PER_MILLE,
       ...prices,
     };
+  }
+
+  /**
+   * Market USD prices of every token the Chainlink feed covers, read from the
+   * feed itself. Kept for half a minute.
+   */
+  async prices(): Promise<PricesResponse> {
+    const feed = this.deployment.priceFeed;
+    if (!feed) throw new BadRequest("No price feed on this network");
+    if (this.priceCache && Date.now() - this.priceCache.at < PRICE_CACHE_MS) return this.priceCache.value;
+    const ids = (Object.keys(this.deployment.tokens) as TokenSymbol[])
+      .map((symbol) => [symbol, feed[symbol]] as const)
+      .filter((e): e is readonly [TokenSymbol, string] => typeof e[1] === "string" && /^[0-9a-f]{64}$/i.test(e[1]));
+    const rounds = await Promise.all(
+      ids.map(([, id]) =>
+        this.view<{ answer: bigint; timestamp: bigint }>(
+          invokeContract(feed.contract, "latest_round", [
+            nativeToScVal(Buffer.from(id, "hex"), { type: "bytes" }),
+            nativeToScVal(18, { type: "u32" }),
+          ]),
+        ).catch(() => null),
+      ),
+    );
+    const value: PricesResponse = { prices: {}, updated: {} };
+    ids.forEach(([symbol], i) => {
+      const r = rounds[i];
+      if (!r || BigInt(r.answer) <= 0n) return;
+      value.prices[symbol] = BigInt(r.answer).toString();
+      value.updated[symbol] = Number(r.timestamp);
+    });
+    this.priceCache = { at: Date.now(), value };
+    return value;
   }
 
   /** The feed prices the pool trades at, and when they were produced. */

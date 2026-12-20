@@ -27,8 +27,11 @@ export interface Deployment {
   records?: string;
   /** The XLM/USDC swap pool (token A is XLM, token B is USDC), when deployed. */
   swap?: string;
-  /** The Chainlink price feed the swap pool trades at, and its ids for the USD prices of XLM and USDC (hex). */
-  priceFeed?: { contract: string; XLM: string; USDC: string };
+  /**
+   * The Chainlink price feed the swap pool trades at, and its ids for the USD
+   * prices of XLM and USDC (hex), plus EURC when the feed has it.
+   */
+  priceFeed?: { contract: string; XLM: string; USDC: string; EURC?: string };
   /** Optional contract features of this deployment; all off when missing. */
   features?: Partial<RelayerFeatures>;
 }

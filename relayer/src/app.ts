@@ -132,6 +132,7 @@ export function createApp(relayer: Relayer) {
     readLimit,
     handle((req) => relayer.swapQuote(req.query.tokenIn, req.query.amountIn)),
   );
+  app.get("/api/prices", readLimit, handle(() => relayer.prices()));
   app.get("/api/swap/pool", readLimit, handle((req) => relayer.swapPool(req.query.account)));
   app.get(
     "/api/swap/deposit-quote",

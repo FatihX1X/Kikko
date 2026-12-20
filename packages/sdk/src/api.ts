@@ -458,6 +458,14 @@ export interface SwapQuoteResponse {
   priceUpdated: Record<SwapToken, number>;
 }
 
+/** Market prices from the Chainlink price feed, for the tokens it covers. */
+export interface PricesResponse {
+  /** USD per whole token, times 10^18 (integer strings). */
+  prices: Partial<Record<TokenSymbol, string>>;
+  /** When the feed produced each price, Unix seconds. */
+  updated: Partial<Record<TokenSymbol, number>>;
+}
+
 /** The swap pool, and an account's part of it when one was asked for. */
 export interface SwapPoolResponse {
   /** What the pool holds, in stroops. */

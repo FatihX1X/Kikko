@@ -257,3 +257,84 @@ fn recovery_clears_repeating_payments_and_orders() {
     assert_eq!(s.client.recurring().len(), 0);
     assert_eq!(s.client.orders().len(), 0);
 }
+
+/// Adds an agent allowed `limit` XLM per 100 ledgers until ledger `expires`,
+/// and makes the next plan count as set up by it (as `__check_auth` does when
+/// the agent signs it). Returns the agent id.
+fn agent_signs_next_plan(s: &S, limit: i128, expires: u32) -> BytesN<32> {
+    let key = BytesN::<PUBLIC_KEY_LEN>::from_array(&s.env, &[9; PUBLIC_KEY_LEN]);
+    let id = s
+        .client
+        .add_agent(&key, &vec![&s.env, AgentLimit { token: s.xlm.clone(), amount: limit }], &vec![&s.env], &100, &expires);
+    s.env.as_contract(&s.account, || s.env.storage().instance().set(&crate::DataKey::AuthAgent, &id));
+    id
+}
+
+fn set_ledger(s: &S, seq: u32) {
+    s.env.ledger().set_sequence_number(seq);
+}
+
+#[test]
+fn an_agents_repeating_payment_is_charged_to_the_agent_each_time() {
+    let s = setup();
+    set_ledger(&s, 1_000);
+    let agent = agent_signs_next_plan(&s, 150, 5_000);
+    let to = Address::generate(&s.env);
+    let id = s.client.add_recurring(&s.xlm, &to, &100, &60, &START, &0);
+
+    s.client.pay_recurring(&id);
+    assert_eq!(s.client.agent(&agent).unwrap().spent, vec![&s.env, 100i128]);
+    // A second payment the same period would go over the agent's limit.
+    later(&s, 60);
+    assert_eq!(s.client.try_pay_recurring(&id), Err(Ok(AccountError::AgentLimitExceeded)));
+    // Next period it goes through.
+    set_ledger(&s, 1_100);
+    s.client.pay_recurring(&id);
+    assert_eq!(balance(&s, &s.xlm, &to), 200);
+
+    // Once the agent is revoked, its plans go with it.
+    s.client.revoke_agent(&agent);
+    assert_eq!(s.client.recurring().len(), 0);
+}
+
+#[test]
+fn an_agents_plans_end_when_it_expires() {
+    let s = setup();
+    set_ledger(&s, 1_000);
+    agent_signs_next_plan(&s, 1_000, 1_050);
+    let to = Address::generate(&s.env);
+    let id = s.client.add_recurring(&s.xlm, &to, &100, &60, &START, &0);
+    let order = s.client.place_order(&s.pool, &s.xlm, &100, &1, &(START + DAY));
+    set_ledger(&s, 1_051);
+    s.client.pay_recurring(&id);
+    assert_eq!(balance(&s, &s.xlm, &to), 0);
+    assert_eq!(s.client.recurring().len(), 0);
+    assert_eq!(s.client.fill_order(&order), 0);
+    assert_eq!(s.client.orders().len(), 0);
+    assert_eq!(balance(&s, &s.xlm, &s.account), 10_000);
+}
+
+#[test]
+fn an_agents_order_is_charged_to_the_agent_and_owner_plans_are_not() {
+    let s = setup();
+    set_ledger(&s, 1_000);
+    let agent = agent_signs_next_plan(&s, 100, 5_000);
+    let first = s.client.place_order(&s.pool, &s.xlm, &100, &1, &(START + DAY));
+    assert_eq!(s.client.fill_order(&first), 200);
+    assert_eq!(s.client.agent(&agent).unwrap().spent, vec![&s.env, 100i128]);
+    let second = s.client.place_order(&s.pool, &s.xlm, &50, &1, &(START + DAY));
+    assert_eq!(s.client.try_fill_order(&second), Err(Ok(AccountError::AgentLimitExceeded)));
+    assert_eq!(s.client.orders().len(), 1);
+
+    // Once the owner signs, plans are the owner's and the agent's limit is not touched.
+    s.env.as_contract(&s.account, || s.env.storage().instance().remove(&crate::DataKey::AuthAgent));
+    let to = Address::generate(&s.env);
+    let id = s.client.add_recurring(&s.xlm, &to, &500, &60, &START, &0);
+    s.client.pay_recurring(&id);
+    assert_eq!(balance(&s, &s.xlm, &to), 500);
+    assert_eq!(s.client.agent(&agent).unwrap().spent, vec![&s.env, 100i128]);
+    // Revoking the agent leaves the owner's plan alone.
+    s.client.revoke_agent(&agent);
+    assert_eq!(s.client.recurring().len(), 1);
+    assert_eq!(s.client.orders().len(), 0);
+}

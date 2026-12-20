@@ -11,8 +11,12 @@
 //! index.
 //!
 //! The owner can also hand out agent keys: separate ML-DSA keys that may only
-//! make token transfers, only of allowed tokens, within a spending limit per
-//! period, optionally only to listed recipients, and only until they expire.
+//! move allowed tokens out of the vault within a spending limit per period,
+//! optionally only to listed recipients, and only until they expire. Within
+//! that an agent can send, swap and add or take out pool liquidity, and set
+//! up repeating payments and limit orders whose every payment is charged to
+//! the agent's limit when it runs. Keys, agents, guardians, the guard and the
+//! code stay with the owner.
 //!
 //! The `security` module adds a waiting period for large sends, recovery by
 //! guardians, a passkey backup and code updates. The `plans` module adds
@@ -30,7 +34,7 @@ use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
     contract, contractclient, contracterror, contractevent, contractimpl, contracttype,
     crypto::Hash,
-    symbol_short, Address, Bytes, BytesN, Env, MuxedAddress, TryFromVal, Val, Vec,
+    symbol_short, Address, Bytes, BytesN, Env, MuxedAddress, Symbol, TryFromVal, Val, Vec,
 };
 
 /// Size in bytes of an encoded ML-DSA-65 public key.
@@ -82,6 +86,12 @@ pub enum DataKey {
     NextRecurring,
     Orders,
     NextOrder,
+    /// The agent whose signature is being checked right now, when it set up
+    /// a repeating payment or an order; cleared when the owner signs.
+    AuthAgent,
+    /// The agent that set up a repeating payment, or an order.
+    RecurringAgent(u64),
+    OrderAgent(u64),
 }
 
 #[contracterror]
@@ -241,6 +251,77 @@ fn current_spend(env: &Env, policy: &AgentPolicy, stored: Option<AgentSpend>) ->
     }
 }
 
+/// The position of `token` in an agent's limits.
+fn token_index(policy: &AgentPolicy, token: &Address) -> Result<u32, AccountError> {
+    policy
+        .limits
+        .iter()
+        .position(|l| &l.token == token)
+        .map(|i| i as u32)
+        .ok_or(AccountError::AgentTokenNotAllowed)
+}
+
+fn check_recipient(policy: &AgentPolicy, to: &Address) -> Result<(), AccountError> {
+    if !policy.recipients.is_empty() && !policy.recipients.contains(to) {
+        return Err(AccountError::AgentRecipientNotAllowed);
+    }
+    Ok(())
+}
+
+/// A repeating payment or order an agent sets up: a listed token, an allowed
+/// recipient, and no single payment above the agent's limit.
+fn check_plan(policy: &AgentPolicy, token: &Address, to: &Address, amount: i128) -> Result<(), AccountError> {
+    let index = token_index(policy, token)?;
+    check_recipient(policy, to)?;
+    if amount <= 0 {
+        return Err(AccountError::AgentActionNotAllowed);
+    }
+    if amount > policy.limits.get_unchecked(index).amount {
+        return Err(AccountError::AgentLimitExceeded);
+    }
+    Ok(())
+}
+
+fn arg<T: TryFromVal<Env, Val>>(env: &Env, args: &Vec<Val>, i: u32) -> Result<T, AccountError> {
+    T::try_from_val(env, &args.get_unchecked(i)).map_err(|_| AccountError::AgentActionNotAllowed)
+}
+
+/// Charges one payment of a plan an agent set up to that agent's limit, as
+/// if the agent sent it now. Fails when the agent is gone or expired, or the
+/// payment does not fit what is left of its limit this period.
+pub(crate) fn charge_agent(env: &Env, agent: &BytesN<32>, token: &Address, amount: i128) -> Result<(), AccountError> {
+    let policy_key = DataKey::Agent(agent.clone());
+    let policy: AgentPolicy = env
+        .storage()
+        .persistent()
+        .get(&policy_key)
+        .ok_or(AccountError::UnknownAgent)?;
+    if env.ledger().sequence() > policy.expires_ledger {
+        return Err(AccountError::AgentExpired);
+    }
+    let index = token_index(&policy, token)?;
+    let spend_key = DataKey::AgentSpend(agent.clone());
+    let mut spend = current_spend(env, &policy, env.storage().persistent().get(&spend_key));
+    let spent = spend
+        .spent
+        .get_unchecked(index)
+        .checked_add(amount.max(0))
+        .ok_or(AccountError::AgentLimitExceeded)?;
+    if spent > policy.limits.get_unchecked(index).amount {
+        return Err(AccountError::AgentLimitExceeded);
+    }
+    spend.spent.set(index, spent);
+    env.storage().persistent().set(&spend_key, &spend);
+    extend_persistent(env, &spend_key);
+    extend_persistent(env, &policy_key);
+    Ok(())
+}
+
+/// The agent that signed the call being run, when it set up a plan in it.
+pub(crate) fn auth_agent(env: &Env) -> Option<BytesN<32>> {
+    env.storage().instance().get(&DataKey::AuthAgent)
+}
+
 #[contractimpl]
 impl PqAccount {
     pub fn __constructor(env: Env, factory: Address, public_key: BytesN<PUBLIC_KEY_LEN>) {
@@ -367,7 +448,8 @@ impl PqAccount {
         Ok(id)
     }
 
-    /// Removes an agent key. Must be authorized by the owner.
+    /// Removes an agent key, and the repeating payments and orders it set
+    /// up. Must be authorized by the owner.
     pub fn revoke_agent(env: Env, agent: BytesN<32>) -> Result<(), AccountError> {
         env.current_contract_address().require_auth();
         let mut ids = agent_ids(&env);
@@ -376,6 +458,7 @@ impl PqAccount {
         env.storage().instance().set(&DataKey::Agents, &ids);
         env.storage().persistent().remove(&DataKey::Agent(agent.clone()));
         env.storage().persistent().remove(&DataKey::AgentSpend(agent.clone()));
+        plans::drop_agent_plans(&env, &agent);
         extend_instance(&env);
         AgentRevoked { agent }.publish(&env);
         Ok(())
@@ -448,48 +531,88 @@ impl PqAccount {
         let mut spend = current_spend(env, &policy, env.storage().persistent().get(&spend_key));
         let this = env.current_contract_address();
 
+        let mut sets_up_plan = false;
+
+        // Every call the signature covers must be one of these. Whatever
+        // leaves the vault goes through a `transfer` from it, which is
+        // checked and charged here; the other calls move nothing out on
+        // their own. No key changes, no agents, no guard, no other calls.
         for ctx in contexts.iter() {
-            // Agents may only call `transfer(from = this vault, to, amount)`
-            // on a token their policy lists. Nothing else: no key changes,
-            // no new agents, no other contract calls.
             let call = match ctx {
                 Context::Contract(call) => call,
                 _ => return Err(AccountError::AgentActionNotAllowed),
             };
-            if call.fn_name != symbol_short!("transfer") || call.args.len() != 3 {
+            let name = call.fn_name.clone();
+            let args = call.args.clone();
+            if name == symbol_short!("transfer") && args.len() == 3 {
+                // transfer(from = this vault, to, amount) of a listed token.
+                let index = token_index(&policy, &call.contract)?;
+                let from = arg::<Address>(env, &args, 0)?;
+                let to = MuxedAddress::try_from_val(env, &args.get_unchecked(1))
+                    .map_err(|_| AccountError::AgentActionNotAllowed)?
+                    .address();
+                let amount = arg::<i128>(env, &args, 2)?;
+                if from != this || amount <= 0 {
+                    return Err(AccountError::AgentActionNotAllowed);
+                }
+                check_recipient(&policy, &to)?;
+                let spent = spend
+                    .spent
+                    .get_unchecked(index)
+                    .checked_add(amount)
+                    .ok_or(AccountError::AgentLimitExceeded)?;
+                if spent > policy.limits.get_unchecked(index).amount {
+                    return Err(AccountError::AgentLimitExceeded);
+                }
+                spend.spent.set(index, spent);
+            } else if call.contract != this
+                && args.len() == 4
+                && (name == symbol_short!("swap")
+                    || name == symbol_short!("deposit")
+                    || name == symbol_short!("withdraw"))
+            {
+                // A swap pool's swap / deposit / withdraw for this vault. What
+                // it takes is the `transfer` to the pool, checked above (with
+                // a recipient list the pool must be on it); what it pays goes
+                // to this vault.
+                if arg::<Address>(env, &args, 0)? != this {
+                    return Err(AccountError::AgentActionNotAllowed);
+                }
+            } else if call.contract == this && name == Symbol::new(env, "add_recurring") && args.len() == 6 {
+                // add_recurring(token, to, amount, ...): each payment fits the limit.
+                let token = arg::<Address>(env, &args, 0)?;
+                let to = arg::<Address>(env, &args, 1)?;
+                check_plan(&policy, &token, &to, arg::<i128>(env, &args, 2)?)?;
+                sets_up_plan = true;
+            } else if call.contract == this && name == Symbol::new(env, "place_order") && args.len() == 5 {
+                // place_order(pool, token_in, amount_in, ...): pays the pool.
+                let pool = arg::<Address>(env, &args, 0)?;
+                let token = arg::<Address>(env, &args, 1)?;
+                check_plan(&policy, &token, &pool, arg::<i128>(env, &args, 2)?)?;
+                sets_up_plan = true;
+            } else if call.contract == this
+                && args.len() == 1
+                && (name == Symbol::new(env, "cancel_recurring") || name == Symbol::new(env, "cancel_order"))
+            {
+                // An agent may stop only what it set up itself.
+                let id = arg::<u64>(env, &args, 0)?;
+                let key = if name == Symbol::new(env, "cancel_recurring") {
+                    DataKey::RecurringAgent(id)
+                } else {
+                    DataKey::OrderAgent(id)
+                };
+                let owner: Option<BytesN<32>> = env.storage().instance().get(&key);
+                if owner.as_ref() != Some(&signature.agent) {
+                    return Err(AccountError::AgentActionNotAllowed);
+                }
+            } else {
                 return Err(AccountError::AgentActionNotAllowed);
             }
-            let index = policy
-                .limits
-                .iter()
-                .position(|l| l.token == call.contract)
-                .ok_or(AccountError::AgentTokenNotAllowed)? as u32;
-
-            let from = Address::try_from_val(env, &call.args.get_unchecked(0))
-                .map_err(|_| AccountError::AgentActionNotAllowed)?;
-            let to = MuxedAddress::try_from_val(env, &call.args.get_unchecked(1))
-                .map_err(|_| AccountError::AgentActionNotAllowed)?
-                .address();
-            let amount = i128::try_from_val(env, &call.args.get_unchecked(2))
-                .map_err(|_| AccountError::AgentActionNotAllowed)?;
-            if from != this || amount <= 0 {
-                return Err(AccountError::AgentActionNotAllowed);
-            }
-            if !policy.recipients.is_empty() && !policy.recipients.contains(&to) {
-                return Err(AccountError::AgentRecipientNotAllowed);
-            }
-
-            let spent = spend
-                .spent
-                .get_unchecked(index)
-                .checked_add(amount)
-                .ok_or(AccountError::AgentLimitExceeded)?;
-            if spent > policy.limits.get_unchecked(index).amount {
-                return Err(AccountError::AgentLimitExceeded);
-            }
-            spend.spent.set(index, spent);
         }
 
+        if sets_up_plan {
+            env.storage().instance().set(&DataKey::AuthAgent, &signature.agent);
+        }
         env.storage().persistent().set(&spend_key, &spend);
         extend_persistent(env, &spend_key);
         extend_persistent(env, &policy_key);
@@ -517,6 +640,9 @@ impl CustomAccountInterface for PqAccount {
     ) -> Result<(), AccountError> {
         if let Ok(owner) = BytesN::<SIGNATURE_LEN>::try_from_val(&env, &signature) {
             Self::check_owner(&env, signature_payload, owner)?;
+            if env.storage().instance().has(&DataKey::AuthAgent) {
+                env.storage().instance().remove(&DataKey::AuthAgent);
+            }
         } else if let Ok(agent) = AgentSignature::try_from_val(&env, &signature) {
             Self::check_agent(&env, signature_payload, agent, auth_contexts.clone())?;
         } else {
