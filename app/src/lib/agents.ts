@@ -1,4 +1,4 @@
-import { toStroops, type Action, type AgentLimitInput, type AgentInfo, type TokenSymbol } from "@kikko/sdk";
+import { toStroops, type Action, type AgentLimitInput, type AgentInfo, type TokenSymbol, TOKEN_SYMBOLS } from "@kikko/sdk";
 import { normalizeAmount } from "./format";
 import { isStellarAddress } from "./signing";
 import { formatDate, ledgerToDate } from "./describe";
@@ -26,10 +26,10 @@ export function periodName(ledgers: number): string {
 }
 
 /** Parses the limit fields. Blank means no access to that token; at least one is needed. */
-export function parseLimits(input: Record<TokenSymbol, string>): { limits: AgentLimitInput[]; error: string | null } {
+export function parseLimits(input: Partial<Record<TokenSymbol, string>>): { limits: AgentLimitInput[]; error: string | null } {
   const limits: AgentLimitInput[] = [];
-  for (const token of ["XLM", "USDC"] as TokenSymbol[]) {
-    const raw = input[token].trim();
+  for (const token of TOKEN_SYMBOLS) {
+    const raw = (input[token] ?? "").trim();
     if (!raw) continue;
     let stroops: string;
     try {
@@ -40,7 +40,7 @@ export function parseLimits(input: Record<TokenSymbol, string>): { limits: Agent
     if (BigInt(stroops) <= 0n) return { limits: [], error: `${token}: amount must be greater than zero` };
     limits.push({ token, amount: stroops });
   }
-  if (limits.length === 0) return { limits: [], error: "Set a limit for XLM, USDC or both" };
+  if (limits.length === 0) return { limits: [], error: "Set a limit for at least one token" };
   return { limits, error: null };
 }
 

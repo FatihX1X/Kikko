@@ -11,6 +11,7 @@ import {
   Icon,
   MnemonicBackup,
   MnemonicGrid,
+  SetPassword,
   useOnTabHidden,
   Page,
   AddressChip,
@@ -20,8 +21,9 @@ import { errorMessage } from "../lib/format";
 import { useMounted } from "../lib/useMounted";
 import { RELAYER_URL } from "../lib/config";
 import { AgentKeys } from "./AgentKeys";
+import { useContacts, type Contact } from "../lib/contacts";
 
-type View = "main" | "phrase" | "rotate" | "agents" | "device" | "about";
+type View = "main" | "phrase" | "rotate" | "agents" | "contacts" | "device" | "about";
 
 export function Settings() {
   const [view, setView] = useState<View>("main");
@@ -41,6 +43,7 @@ export function Settings() {
           <AgentKeys onBack={back} />
         </Page>
       )}
+      {view === "contacts" && <Contacts onBack={back} />}
       {view === "device" && <Device onBack={back} />}
       {view === "about" && <About onBack={back} />}
     </div>
@@ -93,6 +96,11 @@ function Menu({ onOpen }: { onOpen: (v: View) => void }) {
           {info?.features?.agents === true && (
             <MenuRow icon="key" title="Agent keys" text="Let apps spend within limits you set" onClick={() => onOpen("agents")} />
           )}
+          <MenuRow icon="book" title="Address book" text="Save the people you send to by name" onClick={() => onOpen("contacts")} />
+          {info?.features?.plans === true && (
+            <MenuRow icon="move" title="Move account" text="Bring funds over from a normal Stellar wallet" onClick={() => go("migrate")} />
+          )}
+          <MenuRow icon="wallet" title="Withdraw without Kikko" text="Pay the network fee yourself, works even if Kikko is down" onClick={() => go("direct")} />
           <MenuRow icon="lock" title="This device" text="Lock, or remove the vault from this browser" onClick={() => onOpen("device")} />
           <MenuRow icon="globe" title="About" text="Network and service details" onClick={() => onOpen("about")} />
         </ul>
@@ -113,6 +121,118 @@ function SubPage({ title, text, onBack, children }: { title: string; text?: stri
         {children}
       </div>
     </Page>
+  );
+}
+
+function Contacts({ onBack }: { onBack: () => void }) {
+  const { session } = useApp();
+  const contacts = useContacts();
+  const [editing, setEditing] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const [address, setAddress] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  function open(c?: Contact) {
+    setEditing(c?.address ?? null);
+    setAdding(!c);
+    setName(c?.name ?? "");
+    setAddress(c?.address ?? "");
+    setError(null);
+  }
+  function close() {
+    setEditing(null);
+    setAdding(false);
+    setError(null);
+  }
+  function save() {
+    if (session && address.trim() === session.address) {
+      setError("This is your own vault");
+      return;
+    }
+    try {
+      contacts.save(name, address, editing ?? undefined);
+      close();
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  const form = (
+    <form
+      className="stack-sm contact-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save();
+      }}
+    >
+      <Field label="Name">
+        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} placeholder="e.g. Mom" autoComplete="off" />
+      </Field>
+      <Field label="Address" error={error}>
+        <input
+          value={address}
+          onChange={(e) => setAddress(e.target.value)}
+          placeholder="G… or C…"
+          autoCapitalize="characters"
+          autoCorrect="off"
+          spellCheck={false}
+          autoComplete="off"
+          disabled={!!editing}
+        />
+      </Field>
+      <div className="row">
+        <Button variant="ghost" type="button" onClick={close}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={!name.trim() || !address.trim()}>
+          Save
+        </Button>
+      </div>
+    </form>
+  );
+
+  return (
+    <SubPage
+      title="Address book"
+      text="People you send to often, saved by name. The list stays in this browser only."
+      onBack={onBack}
+    >
+      {contacts.list.length === 0 && !adding && <p className="muted">No contacts yet. Add one here, or save a recipient while you send.</p>}
+      {contacts.list.length > 0 && (
+        <ul className="contact-list">
+          {contacts.list.map((c) =>
+            editing === c.address ? (
+              <li key={c.address}>{form}</li>
+            ) : (
+              <li key={c.address} className="contact-row">
+                <span className="contact-body">
+                  <strong>{c.name}</strong>
+                  <AddressChip address={c.address} />
+                </span>
+                <span className="row">
+                  <button type="button" className="chip-btn" onClick={() => open(c)}>
+                    Rename
+                  </button>
+                  <button type="button" className="chip-btn" onClick={() => contacts.remove(c.address)}>
+                    Remove
+                  </button>
+                </span>
+              </li>
+            ),
+          )}
+        </ul>
+      )}
+      {adding ? (
+        form
+      ) : (
+        !editing && (
+          <Button variant="ghost" onClick={() => open()}>
+            Add a contact
+          </Button>
+        )
+      )}
+    </SubPage>
   );
 }
 
@@ -194,7 +314,7 @@ function About({ onBack }: { onBack: () => void }) {
 /* ------------------------------------------------------------------ */
 
 function RevealPhrase() {
-  const { vault } = useApp();
+  const { vault, revealWithPasskey } = useApp();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -229,6 +349,23 @@ function RevealPhrase() {
     }
   }
 
+  async function revealPasskey() {
+    if (inflight.current) return;
+    inflight.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const p = await revealWithPasskey();
+      if (!mounted.current || document.visibilityState === "hidden") return;
+      setPhrase(p);
+    } catch (e) {
+      if (mounted.current) setError(errorMessage(e));
+    } finally {
+      inflight.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
   return (
     <div className="stack">
       {phrase ? (
@@ -241,6 +378,15 @@ function RevealPhrase() {
             </Button>
           </div>
         </>
+      ) : vault?.passkeyOnly ? (
+        <div className="stack">
+          {error && <Alert kind="error">{error}</Alert>}
+          <div>
+            <Button variant="ghost" busy={busy} onClick={() => void revealPasskey()}>
+              <Icon name="key" size={16} /> Show with my passkey
+            </Button>
+          </div>
+        </div>
       ) : (
         <form
           className="stack"
@@ -275,6 +421,47 @@ function RevealPhrase() {
 type RotatePhase = "intro" | "backup" | "password" | "working" | "done" | "sent" | "unsure";
 
 function Rotate({ onExit }: { onExit: () => void }) {
+  const { vault } = useApp();
+  if (vault?.passkeyOnly) return <AddPassword onExit={onExit} />;
+  return <RotateFlow onExit={onExit} />;
+}
+
+/** A passkey-only vault gets a password before anything that needs one. */
+function AddPassword({ onExit }: { onExit: () => void }) {
+  const { addPassword } = useApp();
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+  const mounted = useMounted();
+  return (
+    <SubPage
+      title="Add a password first"
+      text="Your vault is locked with your passkey only. Rotating the key works with a password, so add one first. Your passkey keeps working too."
+      onBack={onExit}
+    >
+      {done ? (
+        <Alert kind="success" title="Password added">
+          Your vault now opens with your password or your passkey. Open Rotate key again to continue.
+        </Alert>
+      ) : (
+        <SetPassword
+          submitLabel="Confirm with passkey and save"
+          error={error}
+          onSubmit={async (pw) => {
+            setError(null);
+            try {
+              await addPassword(pw);
+              if (mounted.current) setDone(true);
+            } catch (e) {
+              if (mounted.current) setError(errorMessage(e));
+            }
+          }}
+        />
+      )}
+    </SubPage>
+  );
+}
+
+function RotateFlow({ onExit }: { onExit: () => void }) {
   const { rotateKey, go, info, networkMismatch } = useApp();
   const [sentHash, setSentHash] = useState<string | null>(null);
   const [phase, setPhase] = useState<RotatePhase>("intro");

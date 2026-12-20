@@ -6,6 +6,7 @@ import {
   toBase64,
   type AgentsResponse,
   type TokenSymbol,
+  TOKEN_SYMBOLS,
 } from "@kikko/sdk";
 import { useApp } from "../state";
 import { Alert, BackLink, Button, CopyButton, ExplorerLink, Field, Icon, Spinner } from "../components/ui";
@@ -195,7 +196,7 @@ function NewAgentKey({
   const { session, info } = useApp();
   const mounted = useMounted();
   const add = useOwnerAction();
-  const [limitText, setLimitText] = useState<Record<TokenSymbol, string>>({ XLM: "", USDC: "" });
+  const [limitText, setLimitText] = useState<Record<TokenSymbol, string>>({ XLM: "", USDC: "", EURC: "" });
   const [period, setPeriod] = useState<number>(PERIODS[1].ledgers);
   const [days, setDays] = useState<number>(30);
   const [recipientText, setRecipientText] = useState("");
@@ -267,6 +268,15 @@ function NewAgentKey({
           {info && hash && <ExplorerLink href={`${info.explorer}/tx/${hash}`}>View transaction</ExplorerLink>}
         </div>
         {pending && <Alert kind="info">{pending}</Alert>}
+        <details className="claude-setup">
+          <summary>Use this key with Claude</summary>
+          <p className="muted small">
+            Kikko comes with an MCP server, so Claude can check your balances and pay within these limits when you ask.
+            In a copy of the Kikko code, run:
+          </p>
+          <pre className="tech">{claudeCommand(agentKey)}</pre>
+          <CopyButton text={claudeCommand(agentKey)} label="Copy command" />
+        </details>
         <div>
           <Button onClick={done}>I have saved it</Button>
         </div>
@@ -288,25 +298,18 @@ function NewAgentKey({
           void submit();
         }}
       >
-        <div className="grid-2">
-          <Field label="XLM limit">
-            <input
-              inputMode="decimal"
-              value={limitText.XLM}
-              onChange={(e) => setLimitText({ ...limitText, XLM: e.target.value })}
-              placeholder="0.0"
-              autoComplete="off"
-            />
-          </Field>
-          <Field label="USDC limit">
-            <input
-              inputMode="decimal"
-              value={limitText.USDC}
-              onChange={(e) => setLimitText({ ...limitText, USDC: e.target.value })}
-              placeholder="0.0"
-              autoComplete="off"
-            />
-          </Field>
+        <div className="grid-3">
+          {TOKEN_SYMBOLS.map((t) => (
+            <Field key={t} label={`${t} limit`}>
+              <input
+                inputMode="decimal"
+                value={limitText[t]}
+                onChange={(e) => setLimitText({ ...limitText, [t]: e.target.value })}
+                placeholder="0.0"
+                autoComplete="off"
+              />
+            </Field>
+          ))}
         </div>
 
         <div className="field">
@@ -379,4 +382,9 @@ function NewAgentKey({
       </form>
     </section>
   );
+}
+
+/** Adds the Kikko MCP server to Claude Code with this agent key. */
+function claudeCommand(agentKey: string): string {
+  return `claude mcp add kikko --env KIKKO_AGENT_KEY=${agentKey} -- node --import tsx mcp/src/main.ts`;
 }

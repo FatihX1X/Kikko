@@ -117,3 +117,17 @@ export async function createPasskey(vault: string): Promise<{ secret: Uint8Array
   const secret = prfOutput(cred) ?? (await passkeySecret(credentialId)).secret;
   return { secret, credentialId };
 }
+
+/**
+ * The keystore password of a vault made with the quick passkey setup, derived
+ * from the passkey's secret (HKDF-SHA256). Only that passkey can give it.
+ */
+export async function passwordFromSecret(secret: Uint8Array): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", buffer(secret), "HKDF", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "HKDF", hash: "SHA-256", salt: buffer(enc.encode("kikko")), info: buffer(enc.encode("kikko keystore password v1")) },
+    key,
+    256,
+  );
+  return toBase64(new Uint8Array(bits));
+}

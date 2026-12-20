@@ -35,7 +35,7 @@ export function useClassicWallet(info: RelayerInfo) {
       setBusy(true);
       setError(null);
       try {
-        const acc = await loadClassicAccount(g, info.usdcIssuer);
+        const acc = await loadClassicAccount(g, info.usdcIssuer, info.issuers?.EURC);
         if (!alive.current) return;
         setAccount(acc);
         setLoaded(true);
@@ -45,7 +45,7 @@ export function useClassicWallet(info: RelayerInfo) {
         if (alive.current) setBusy(false);
       }
     },
-    [info.usdcIssuer],
+    [info.usdcIssuer, info.issuers?.EURC],
   );
 
   const connect = useCallback(async () => {

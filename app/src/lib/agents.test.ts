@@ -14,18 +14,18 @@ const G = "GDATKIQPAOAAJ5JXLVQWLT7VNGZHCAH2A2PYVZ3FPU6N3JV5RF7KGC5B";
 
 describe("parseLimits", () => {
   it("needs at least one limit", () => {
-    expect(parseLimits({ XLM: "", USDC: " " }).error).toMatch(/Set a limit/);
+    expect(parseLimits({ XLM: "", USDC: " ", EURC: "" }).error).toMatch(/Set a limit/);
   });
   it("converts amounts to stroops", () => {
-    expect(parseLimits({ XLM: "10", USDC: "2,5" }).limits).toEqual([
+    expect(parseLimits({ XLM: "10", USDC: "2,5", EURC: "" }).limits).toEqual([
       { token: "XLM", amount: "100000000" },
       { token: "USDC", amount: "25000000" },
     ]);
-    expect(parseLimits({ XLM: "", USDC: "1" }).limits).toEqual([{ token: "USDC", amount: "10000000" }]);
+    expect(parseLimits({ XLM: "", USDC: "1", EURC: "" }).limits).toEqual([{ token: "USDC", amount: "10000000" }]);
   });
   it("rejects bad and zero amounts", () => {
-    expect(parseLimits({ XLM: "abc", USDC: "" }).error).toMatch(/XLM/);
-    expect(parseLimits({ XLM: "0", USDC: "" }).error).toMatch(/greater than zero/);
+    expect(parseLimits({ XLM: "abc", USDC: "", EURC: "" }).error).toMatch(/XLM/);
+    expect(parseLimits({ XLM: "0", USDC: "", EURC: "" }).error).toMatch(/greater than zero/);
     expect(parseLimits({ XLM: "1,000", USDC: "" }).error).toMatch(/XLM/);
   });
 });

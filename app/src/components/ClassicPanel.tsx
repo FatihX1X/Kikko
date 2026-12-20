@@ -63,6 +63,16 @@ export function ClassicPanel({ w }: { w: ClassicWallet }) {
             </div>
             <div className="token-amount">{w.account.usdc === null ? "–" : displayAmount(w.account.usdc)}</div>
           </div>
+          {w.account.eurc !== null && (
+            <div className="token-row">
+              <CoinLogo symbol="EURC" />
+              <div className="token-name">
+                <strong>EURC</strong>
+                <span>Can move · {displayAmount(w.amounts.eurc)}</span>
+              </div>
+              <div className="token-amount">{displayAmount(w.account.eurc)}</div>
+            </div>
+          )}
           <p className="muted small">
             Stellar keeps a reserve of {displayAmount(w.amounts.reserve)} XLM locked on this account, and
             we leave 1 XLM for the network fee.

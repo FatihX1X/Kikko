@@ -498,6 +498,19 @@ main {
   opacity: 0.4;
   cursor: not-allowed;
 }
+.chip-btn.chip-on {
+  color: var(--pine);
+  border-color: var(--pine);
+}
+.contact-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.contact-chips .chip-btn {
+  font-size: 0.82rem;
+  padding: 4px 10px;
+}
 .back-link {
   display: inline-flex;
   align-items: center;
@@ -582,8 +595,10 @@ main {
 }
 input[type="text"],
 input[type="password"],
+input[type="datetime-local"],
 input:not([type]),
 textarea,
+select,
 input[inputmode="decimal"] {
   width: 100%;
   background: #fff;
@@ -604,6 +619,7 @@ textarea::placeholder {
   color: var(--faint);
 }
 input:focus,
+select:focus,
 textarea:focus {
   border-color: var(--pine-soft);
   box-shadow: 0 0 0 3px var(--pine-wash);
@@ -912,6 +928,9 @@ textarea {
 }
 .token-usdc {
   background: #2775ca;
+}
+.token-eurc {
+  background: #1d4fa3;
 }
 .token-name {
   flex: 1;
@@ -1266,6 +1285,11 @@ textarea {
 .grid-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
   gap: 12px;
 }
 .segmented.wrap {
@@ -1804,7 +1828,8 @@ input[type="file"] {
     grid-template-columns: repeat(2, 1fr);
   }
   .verify-grid,
-  .grid-2 {
+  .grid-2,
+  .grid-3 {
     grid-template-columns: 1fr;
   }
   .hide-sm {
@@ -3055,4 +3080,63 @@ input[type="file"] {
 .menu-row:hover > .icon:last-child {
   color: var(--pine);
   transform: rotate(-90deg) translateY(3px);
+}
+
+/* Address book */
+.contact-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.contact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.contact-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.contact-form {
+  padding: 12px 0;
+}
+
+.checklist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.checklist li {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  line-height: 1.45;
+}
+.checklist .icon {
+  flex: none;
+  margin-top: 3px;
+  color: var(--pine);
+}
+
+.claude-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.claude-setup summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.claude-setup[open] > * + * {
+  margin-top: 8px;
 }

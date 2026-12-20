@@ -1,4 +1,4 @@
-/** Asset logos shown next to balances. USDC keeps its own blue; the Stellar mark is drawn in ink. */
+/** Asset logos shown next to balances. USDC and EURC keep their own blue; the Stellar mark is drawn in ink. */
 
 function StellarMark() {
   return (
@@ -25,12 +25,30 @@ function UsdcMark() {
   );
 }
 
+function EurcMark() {
+  return (
+    <svg viewBox="0 0 40 40" width="100%" height="100%" aria-hidden="true">
+      <circle cx="20" cy="20" r="20" fill="#1d4fa3" />
+      <circle cx="20" cy="20" r="14.5" fill="none" stroke="#fff" strokeWidth="1.6" opacity="0.55" />
+      <path
+        d="M24.6 14.2a7 7 0 0 0-10.3 3.3h7.6v2h-8a7.3 7.3 0 0 0 0 1h8v2h-7.6a7 7 0 0 0 10.3 3.3"
+        fill="none"
+        stroke="#fff"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+const LABELS: Record<string, string> = { USDC: "USD Coin", EURC: "Euro Coin", XLM: "Stellar" };
+
 export function CoinLogo({ symbol, size, decorative }: { symbol: string; size?: number; decorative?: boolean }) {
   const s = symbol.toUpperCase();
   const style = size ? { width: size, height: size } : undefined;
   return (
-    <span className={`token-badge token-${s.toLowerCase()}`} style={style} {...(decorative ? { "aria-hidden": true } : { role: "img", "aria-label": s === "USDC" ? "USD Coin" : "Stellar" })}>
-      {s === "USDC" ? <UsdcMark /> : <StellarMark />}
+    <span className={`token-badge token-${s.toLowerCase()}`} style={style} {...(decorative ? { "aria-hidden": true } : { role: "img", "aria-label": LABELS[s] ?? s })}>
+      {s === "USDC" ? <UsdcMark /> : s === "EURC" ? <EurcMark /> : <StellarMark />}
     </span>
   );
 }

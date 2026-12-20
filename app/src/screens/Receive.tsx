@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { tokensOf } from "../lib/tokens";
 import QRCode from "qrcode";
 import { toStroops, type TokenSymbol } from "@kikko/sdk";
 import { useApp } from "../state";
@@ -32,6 +33,7 @@ export function useQr(text: string | null, width = 280): string | null {
 
 /** Makes a link (and QR code) that asks someone to pay this vault. Nothing is stored. */
 function RequestPayment({ address }: { address: string }) {
+  const { info } = useApp();
   const [token, setToken] = useState<TokenSymbol>("USDC");
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
@@ -75,7 +77,7 @@ function RequestPayment({ address }: { address: string }) {
       <div className="field">
         <span className="field-label">Token</span>
         <div className="segmented" role="radiogroup" aria-label="Token to request">
-          {(["USDC", "XLM"] as TokenSymbol[]).map((t) => (
+          {tokensOf(info).map((t) => (
             <button
               key={t}
               type="button"

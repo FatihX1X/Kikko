@@ -1,4 +1,5 @@
 import { keyHash, toHex, type ActivityItem, type RelayerInfo, type SecurityResponse } from "@kikko/sdk";
+import { useContacts } from "../lib/contacts";
 import { CoinLogo } from "../components/CoinLogo";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp, type Screen } from "../state";
@@ -32,14 +33,14 @@ function Action({ icon, label, to, disabled }: { icon: IconName; label: string; 
   );
 }
 
-function activityText(a: ActivityItem, all: ActivityItem[], pool?: string): string {
+function activityText(a: ActivityItem, all: ActivityItem[], pool?: string, nameOf?: (a: string) => string | null): string {
   let amount = "";
   try {
     if (a.amount !== null && a.token) amount = `${displayAmount(a.amount)} ${a.token}`;
   } catch {
     amount = a.token ?? "";
   }
-  const other = a.counterparty ? shortAddress(a.counterparty, 6, 4) : "";
+  const other = a.counterparty ? (nameOf?.(a.counterparty) ?? shortAddress(a.counterparty, 6, 4)) : "";
   // Transfers with the swap pool are swaps or liquidity moves, told apart by the other legs.
   switch (poolMove(a, all, pool)) {
     case "swap":
@@ -72,6 +73,8 @@ function activityText(a: ActivityItem, all: ActivityItem[], pool?: string): stri
       return "Security settings changed";
     case "recovered":
       return "Vault recovered by trusted people";
+    case "plan":
+      return "Plans updated";
     default:
       return "Activity";
   }
@@ -96,12 +99,15 @@ function activityIcon(kind: string): IconName {
     case "security":
     case "recovered":
       return "shield";
+    case "plan":
+      return "refresh";
     default:
       return "shield";
   }
 }
 
 function ActivityList({ items, info }: { items: ActivityItem[]; info: RelayerInfo }) {
+  const contacts = useContacts();
   const shown = items.filter((a) => a && typeof a.hash === "string").slice(0, 20);
   if (shown.length === 0) {
     return (
@@ -125,7 +131,7 @@ function ActivityList({ items, info }: { items: ActivityItem[]; info: RelayerInf
             <Icon name={activityIcon(a.kind)} size={15} />
           </span>
           <div className="activity-main">
-            <span className="activity-text" title={a.counterparty ?? undefined}>{activityText(a, items, info?.swap)}</span>
+            <span className="activity-text" title={a.counterparty ?? undefined}>{activityText(a, items, info?.swap, contacts.nameOf)}</span>
             <span className="muted small">{relativeTime(a.time)}</span>
           </div>
           <ExplorerLink href={`${info.explorer}/tx/${a.hash}`}>View</ExplorerLink>
@@ -406,7 +412,11 @@ export function Dashboard() {
             <Action icon="receive" label="Receive" to="receive" />
             <Action icon="deposit" label="Deposit" to="deposit" />
             {info?.features?.swap === true && !!info.swap && <Action icon="swap" label="Swap" to="swap" disabled={offline || vaultGone} />}
-            <Action icon="move" label="Move account" to="migrate" />
+            {info?.features?.plans === true ? (
+              <Action icon="clock" label="Plans" to="plans" disabled={vaultGone} />
+            ) : (
+              <Action icon="move" label="Move account" to="migrate" />
+            )}
             {info?.features?.treasury === true && <Action icon="users" label="Treasury" to="treasury" disabled={offline || vaultGone} />}
             {info?.features?.records === true && !!info.records && <Action icon="doc" label="Records" to="records" disabled={offline || vaultGone} />}
             <Action icon="shield" label="Security" to="security" />
@@ -438,6 +448,9 @@ export function Dashboard() {
                   </div>
                   <TokenRow index={0} symbol="XLM" name="Stellar Lumens" amount={data?.balances.XLM} price={xlmPrice} />
                   <TokenRow index={1} symbol="USDC" name="USD Coin" amount={data?.balances.USDC} price={xlmPrice !== null ? 1 : null} />
+                  {info?.tokens.EURC && (
+                    <TokenRow index={2} symbol="EURC" name="Euro Coin" amount={data ? (data.balances.EURC ?? "0") : undefined} price={null} />
+                  )}
                 </div>
               </>
             )}

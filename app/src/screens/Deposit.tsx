@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { tokensOf } from "../lib/tokens";
 import { CoinLogo } from "../components/CoinLogo";
 import { fromStroops, toStroops, type TokenSymbol } from "@kikko/sdk";
 import { useApp } from "../state";
@@ -14,6 +15,7 @@ import {
 } from "../components/ui";
 import { ClassicPanel } from "../components/ClassicPanel";
 import { useClassicWallet } from "../lib/useClassicWallet";
+import { spendableOf } from "../lib/horizon";
 import { moveFunds, stageLabel, type MoveStage } from "../lib/migrate";
 import { displayAmount, errorMessage, normalizeAmount, shortAddress } from "../lib/format";
 import { useMounted } from "../lib/useMounted";
@@ -32,7 +34,7 @@ export function Deposit() {
   const [hash, setHash] = useState<string | null>(null);
   const [moved, setMoved] = useState<{ token: TokenSymbol; amount: string } | null>(null);
 
-  const max = w.amounts ? (token === "XLM" ? w.amounts.xlm : w.amounts.usdc) : 0n;
+  const max = w.amounts ? spendableOf(w.amounts, token) : 0n;
 
   const parsed = useMemo(() => {
     if (!amount.trim()) return { value: null as bigint | null, error: null as string | null };
@@ -104,7 +106,7 @@ export function Deposit() {
                 <div className="field">
                   <span className="field-label">Token</span>
                   <div className="segmented" role="radiogroup" aria-label="Token">
-                    {(["XLM", "USDC"] as TokenSymbol[]).map((t) => (
+                    {tokensOf(info).map((t) => (
                       <button
                         key={t}
                         type="button"

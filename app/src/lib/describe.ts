@@ -142,7 +142,40 @@ export function describeAction(action: Action): string {
       } catch {
         return `Swap ${action.tokenIn}`;
       }
+    case "addRecurring":
+      try {
+        return `Send ${displayAmount(action.amount)} ${action.token} to ${shortAddress(action.to, 6, 6)} ${everyText(action.interval)}`;
+      } catch {
+        return `Set up a repeating ${action.token} payment`;
+      }
+    case "cancelRecurring":
+      return "Stop a repeating payment";
+    case "placeOrder":
+      try {
+        return `Swap ${displayAmount(action.amountIn)} ${action.tokenIn} when you get at least ${displayAmount(action.minOut)} ${action.tokenIn === "XLM" ? "USDC" : "XLM"}`;
+      } catch {
+        return `Place a price order for ${action.tokenIn}`;
+      }
+    case "cancelOrder":
+      return "Cancel a price order";
     default:
       return "Unknown action";
   }
+}
+
+/** "every day", "every 30 days", "every 2 hours" … for a repeat interval in seconds. */
+export function everyText(seconds: number): string {
+  const units: [number, string][] = [
+    [7 * 86_400, "week"],
+    [86_400, "day"],
+    [3_600, "hour"],
+    [60, "minute"],
+  ];
+  for (const [size, name] of units) {
+    if (seconds >= size && seconds % size === 0) {
+      const n = seconds / size;
+      return n === 1 ? `every ${name}` : `every ${n} ${name}s`;
+    }
+  }
+  return `every ${seconds} seconds`;
 }

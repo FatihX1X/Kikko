@@ -66,6 +66,8 @@ export function UnlockForm({ onUnlocked }: { onUnlocked?: () => void }) {
           <AddressChip address={vault.address} />
         </div>
       )}
+      {vault?.passkeyOnly && error && <Alert kind="error">{error}</Alert>}
+      {!vault?.passkeyOnly && (
       <form
         className="stack"
         onSubmit={(e) => {
@@ -88,6 +90,7 @@ export function UnlockForm({ onUnlocked }: { onUnlocked?: () => void }) {
           <Icon name="lock" size={16} /> Unlock
         </Button>
       </form>
+      )}
 
       {!confirmForget ? (
         <button type="button" className="text-btn" onClick={() => setConfirmForget(true)} disabled={busy}>
@@ -114,12 +117,17 @@ export function UnlockForm({ onUnlocked }: { onUnlocked?: () => void }) {
 }
 
 export function Unlock() {
+  const { vault } = useApp();
   return (
     <Page>
       <div className="panel narrow stack">
         <div className="panel-head">
           <h2>Welcome back</h2>
-          <p className="muted">Enter your password to unlock your vault. Your key is only held in memory while it is unlocked.</p>
+          <p className="muted">
+            {vault?.passkeyOnly
+              ? "Unlock with your passkey. Your key is only held in memory while it is unlocked."
+              : "Enter your password to unlock your vault. Your key is only held in memory while it is unlocked."}
+          </p>
         </div>
         <UnlockForm />
       </div>

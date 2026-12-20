@@ -1,5 +1,5 @@
 import { StrKey } from "@stellar/stellar-sdk";
-import { toStroops, type TokenSymbol } from "@kikko/sdk";
+import { TOKEN_SYMBOLS, toStroops, type TokenSymbol } from "@kikko/sdk";
 
 /**
  * A payment request: "send me 10 USDC". It lives only in a link, nothing is
@@ -17,7 +17,7 @@ export interface PayRequest {
 
 export const PAY_PREFIX = "#/pay/";
 export const MAX_NOTE = 80;
-const TOKENS: TokenSymbol[] = ["XLM", "USDC"];
+const TOKENS: readonly TokenSymbol[] = TOKEN_SYMBOLS;
 
 /** Trims a note to one plain line the payer can read safely. */
 export function cleanNote(note: string): string {

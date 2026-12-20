@@ -1,4 +1,4 @@
-import { RelayerClient, type RelayerInfo } from "@kikko/sdk";
+import { RelayerClient, type RelayerInfo, type TokenSymbol } from "@kikko/sdk";
 import deployment from "../../../deployments/testnet.json";
 
 // `import.meta.env` only exists under Vite; keep this module importable from Node scripts.
@@ -25,8 +25,10 @@ export const PINNED = {
   networkPassphrase: deployment.networkPassphrase,
   rpcUrl: deployment.rpcUrl,
   factory: deployment.factory,
-  tokens: { XLM: deployment.tokens.XLM, USDC: deployment.tokens.USDC },
+  tokens: deployment.tokens as Record<TokenSymbol, string>,
   usdcIssuer: deployment.usdcIssuer,
+  /** Issuers of the classic assets behind the tokens (none for XLM). */
+  issuers: { USDC: deployment.usdcIssuer, ...((deployment as { issuers?: Partial<Record<TokenSymbol, string>> }).issuers ?? {}) },
   explorer: deployment.explorer,
   /** The signed-records registry, when this deployment has one. */
   records: (deployment as { records?: string }).records,
@@ -45,6 +47,7 @@ export function pinInfo(i: RelayerInfo): RelayerInfo {
     factory: PINNED.factory,
     tokens: { ...PINNED.tokens },
     usdcIssuer: PINNED.usdcIssuer,
+    issuers: { ...PINNED.issuers },
     explorer: PINNED.explorer,
     // The pool receives what you swap: never take its address from the relayer.
     swap: PINNED.swap,
@@ -54,4 +57,34 @@ export function pinInfo(i: RelayerInfo): RelayerInfo {
 /** True when the relayer reports a different network or factory than this app was built for. */
 export function infoDisagrees(i: RelayerInfo): boolean {
   return i.factory !== PINNED.factory || i.networkPassphrase !== PINNED.networkPassphrase;
+}
+
+/**
+ * Settings to run on when the Kikko service cannot be reached and none were
+ * remembered: everything comes from the pinned deployment, so balances can be
+ * read and funds withdrawn straight on Stellar.
+ */
+export function offlineInfo(): RelayerInfo {
+  const d = deployment as typeof deployment & { features?: Partial<RelayerInfo["features"]> };
+  return pinInfo({
+    network: deployment.network,
+    networkPassphrase: PINNED.networkPassphrase,
+    rpcUrl: PINNED.rpcUrl,
+    relayer: PINNED.relayer,
+    factory: PINNED.factory,
+    accountWasmHash: deployment.accountWasmHash,
+    tokens: { ...PINNED.tokens },
+    usdcIssuer: PINNED.usdcIssuer,
+    issuers: { ...PINNED.issuers },
+    explorer: PINNED.explorer,
+    records: PINNED.records,
+    swap: PINNED.swap,
+    features: {
+      agents: d.features?.agents === true,
+      treasury: d.features?.treasury === true,
+      records: d.features?.records === true,
+      swap: d.features?.swap === true,
+      plans: d.features?.plans === true,
+    },
+  });
 }

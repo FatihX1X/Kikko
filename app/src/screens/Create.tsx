@@ -15,6 +15,8 @@ import {
 } from "../components/ui";
 import { errorMessage } from "../lib/format";
 import { useMounted } from "../lib/useMounted";
+import { passkeysAvailable } from "../lib/passkey";
+import { Alert } from "../components/ui";
 
 type Phase = "backup" | "password" | "creating" | "done";
 
@@ -122,4 +124,110 @@ export function Create({ onDone, onBack }: { onDone?: () => void; onBack?: () =>
   );
 
   return onDone ? body : <Page>{body}</Page>;
+}
+
+type QuickPhase = "intro" | "creating" | "done";
+
+/**
+ * Quick setup with a passkey: no words to write down and no password. The
+ * phrase is made and sealed with the passkey, and a copy of the sealed phrase
+ * goes on the vault, so the same passkey can restore it on another device.
+ */
+export function QuickCreate() {
+  const { go, info, quickCreateVault } = useApp();
+  const [phase, setPhase] = useState<QuickPhase>("intro");
+  const [stage, setStage] = useState<VaultStage>("derive");
+  const [error, setError] = useState<string | null>(null);
+  const [address, setAddress] = useState<string | null>(null);
+  const [backupFailed, setBackupFailed] = useState(false);
+  const mounted = useMounted();
+  const inflight = useRef(false);
+  const supported = passkeysAvailable();
+
+  async function start() {
+    if (inflight.current) return;
+    inflight.current = true;
+    setError(null);
+    setPhase("creating");
+    try {
+      const res = await quickCreateVault((st) => mounted.current && setStage(st));
+      if (!mounted.current) return;
+      setAddress(res.address);
+      setBackupFailed(!res.backedUp);
+      setPhase("done");
+    } catch (e) {
+      if (!mounted.current) return;
+      setError(errorMessage(e));
+      setPhase("intro");
+    } finally {
+      inflight.current = false;
+    }
+  }
+
+  return (
+    <Page>
+      <div className="panel stack">
+        {phase === "intro" && (
+          <>
+            <BackLink onClick={() => go("home")} />
+            <div className="panel-head">
+              <h2>Quick start with a passkey</h2>
+              <p className="muted">
+                Your fingerprint, face or phone protects the vault. No 24 words to write down and no password to
+                remember. You can still see your words later in Settings.
+              </p>
+            </div>
+            <ul className="checklist">
+              <li>
+                <Icon name="check" size={16} /> Unlock with your fingerprint, face or device PIN
+              </li>
+              <li>
+                <Icon name="check" size={16} /> A sealed copy is stored on your vault, so the same passkey restores it on a
+                new device
+              </li>
+              <li>
+                <Icon name="check" size={16} /> The key is still post-quantum; the passkey only unlocks it
+              </li>
+            </ul>
+            {!supported && <Alert kind="warn">This browser does not support passkeys. Use “Create a vault” instead.</Alert>}
+            {error && <Alert kind="error">{error}</Alert>}
+            <Button block disabled={!supported} onClick={() => void start()}>
+              <Icon name="key" size={16} /> Create my vault with a passkey
+            </Button>
+            <button type="button" className="text-btn" onClick={() => go("create")}>
+              I prefer 24 words and a password
+            </button>
+          </>
+        )}
+
+        {phase === "creating" && (
+          <BusyPanel
+            title={vaultStageLabel[stage]}
+            detail={stage === "passkey" ? "Confirm with your fingerprint, face or PIN when your device asks." : "Please keep this tab open."}
+          />
+        )}
+
+        {phase === "done" && address && (
+          <div className="stack center">
+            <div className="success-mark">
+              <Icon name="check" size={28} />
+            </div>
+            <h2>Your vault is ready</h2>
+            <p className="muted">Next time, unlock it with your passkey.</p>
+            <AddressChip address={address} full />
+            {backupFailed && (
+              <Alert kind="warn" title="The on-chain copy was not saved">
+                Your vault works, but the passkey cannot restore it on another device yet. Open Security and choose
+                “Back up with my passkey” to try again.
+              </Alert>
+            )}
+            {info && <ExplorerLink href={`${info.explorer}/contract/${address}`}>View on explorer</ExplorerLink>}
+            <Button block onClick={() => go("home")}>
+              Open my vault
+            </Button>
+          </div>
+        )}
+      </div>
+    </Page>
+  );
 }

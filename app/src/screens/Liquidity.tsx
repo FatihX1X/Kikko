@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { toStroops, type SwapPoolResponse, type TokenSymbol } from "@kikko/sdk";
+import { toStroops, type SwapPoolResponse, type TokenSymbol, type SwapToken } from "@kikko/sdk";
 import { CoinLogo } from "../components/CoinLogo";
 import { useApp } from "../state";
 import { Alert, BackLink, BusyPanel, Button, ExplorerLink, Field, Icon, Page, Spinner } from "../components/ui";
@@ -107,7 +107,7 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
     };
   }, [depositing, inXlm.value, inUsdc.value, offline]);
 
-  const value = (amounts: Record<TokenSymbol, string | bigint>) =>
+  const value = (amounts: Record<SwapToken, string | bigint>) =>
     pool ? usdValue(amounts.XLM, pool.prices.XLM) + usdValue(amounts.USDC, pool.prices.USDC) : 0n;
 
   const mine = pool?.account;

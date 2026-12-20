@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { StrKey } from "@stellar/stellar-sdk";
-import { fromStroops, toStroops, type Action, type SecurityResponse, type TokenSymbol } from "@kikko/sdk";
+import { fromStroops, toStroops, type Action, type SecurityResponse, type TokenSymbol, TOKEN_SYMBOLS } from "@kikko/sdk";
 import { useApp } from "../state";
 import { AddressChip, Alert, BackLink, BusyPanel, Button, ExplorerLink, Field, Icon, Page, Spinner } from "../components/ui";
 import { relayer } from "../lib/config";
@@ -10,7 +10,7 @@ import { passkeysAvailable } from "../lib/passkey";
 import { useMounted } from "../lib/useMounted";
 import { useOwnerAction } from "../lib/useOwnerAction";
 
-const TOKENS: TokenSymbol[] = ["XLM", "USDC"];
+const TOKENS: readonly TokenSymbol[] = TOKEN_SYMBOLS;
 
 /** Waiting period, scheduled sends, trusted people, passkey and code updates. */
 export function Security() {
@@ -323,11 +323,13 @@ function PasskeySection({ sec, disabled, onBackup }: { sec: SecurityResponse | n
               </div>
             )}
           </div>
-          <div>
-            <button type="button" className="text-btn" onClick={disablePasskey}>
-              Stop unlocking with a passkey on this device
-            </button>
-          </div>
+          {!vault.passkeyOnly && (
+            <div>
+              <button type="button" className="text-btn" onClick={disablePasskey}>
+                Stop unlocking with a passkey on this device
+              </button>
+            </div>
+          )}
         </>
       ) : !supported ? (
         <Alert kind="info">This browser does not support passkeys.</Alert>
@@ -383,14 +385,13 @@ function GuardSection({
 }) {
   const current = sec.guard;
   const limitOf = (t: TokenSymbol) => current?.limits.find((l) => l.token === t);
-  const [inputs, setInputs] = useState<Record<TokenSymbol, string>>(() => ({
-    XLM: limitOf("XLM") ? fromStroops(limitOf("XLM")!.amount) : "",
-    USDC: limitOf("USDC") ? fromStroops(limitOf("USDC")!.amount) : "",
-  }));
+  const [inputs, setInputs] = useState<Record<TokenSymbol, string>>(
+    () => Object.fromEntries(TOKENS.map((t) => [t, limitOf(t) ? fromStroops(limitOf(t)!.amount) : ""])) as Record<TokenSymbol, string>,
+  );
   const [delay, setDelay] = useState(current?.delay ?? 24 * 60 * 60);
   const [confirmOff, setConfirmOff] = useState(false);
 
-  const parsed = { XLM: parseLimit(inputs.XLM), USDC: parseLimit(inputs.USDC) };
+  const parsed = Object.fromEntries(TOKENS.map((t) => [t, parseLimit(inputs[t])])) as Record<TokenSymbol, ReturnType<typeof parseLimit>>;
   const limits = TOKENS.filter((t) => parsed[t].stroops !== null).map((t) => ({ token: t, amount: parsed[t].stroops! }));
   const invalid = TOKENS.some((t) => parsed[t].error);
   // Looser than now: a shorter wait, or a guarded token given more or dropped.
@@ -461,7 +462,7 @@ function GuardSection({
           if (limits.length > 0 && !invalid) onSave(limits, delay, looser);
         }}
       >
-        <div className="grid-2">
+        <div className="grid-3">
           {TOKENS.map((t) => (
             <Field key={t} label={`${t} per 24 hours`} error={parsed[t].error} hint="Empty: no limit for this token">
               <input inputMode="decimal" value={inputs[t]} placeholder="No limit" onChange={(e) => setInputs({ ...inputs, [t]: e.target.value })} autoComplete="off" />

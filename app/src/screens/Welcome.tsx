@@ -94,6 +94,13 @@ export function Welcome() {
             <Choice
               index={n++}
               primary={!recovering}
+              icon="key"
+              title="Quick start with a passkey"
+              text="Your fingerprint or face protects it. Nothing to write down."
+              onClick={() => go("quick")}
+            />
+            <Choice
+              index={n++}
               icon="shield"
               title="Create a vault"
               text="A new wallet with a 24-word recovery phrase."

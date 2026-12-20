@@ -12,6 +12,7 @@ import {
   decryptSecret,
   encryptSecret,
   fromBase64,
+  generateMnemonic,
   keyHash,
   keypairFromMnemonic,
   openPhrase,
@@ -23,12 +24,13 @@ import {
   type PqKeypair,
   type RelayerInfo,
 } from "@kikko/sdk";
-import { infoDisagrees, pinInfo, relayer } from "./lib/config";
+import { infoDisagrees, offlineInfo, pinInfo, relayer } from "./lib/config";
 import { readOnChainKeyHash, verifyVaultOnChain } from "./lib/chainRead";
+import { signOwnerAction } from "./lib/signing";
 import { parseVerifyHash, VERIFY_HASH } from "./lib/verify";
 import { parsePayHash, type PayRequest, type PayRoute } from "./lib/payment";
 import { parseRecoverHash, type RecoverRoute } from "./lib/security";
-import { createPasskey, passkeySecret, PasskeyError, type PasskeyUnlock } from "./lib/passkey";
+import { createPasskey, passkeySecret, passwordFromSecret, PasskeyError, type PasskeyUnlock } from "./lib/passkey";
 import { errorMessage, isAmbiguousSubmitError, isNetworkError, nextPaint, sleep, withRetry } from "./lib/format";
 import {
   clearVault,
@@ -50,6 +52,8 @@ export type Screen =
   | "records"
   | "swap"
   | "create"
+  /** Quick setup: a vault protected by a passkey, no phrase to write down. */
+  | "quick"
   | "restore"
   /** Public page that explains Kikko, in a simple and a detailed version. */
   | "how"
@@ -57,6 +61,10 @@ export type Screen =
   | "verify"
   /** A payment request opened from a `#/pay/<address>?…` link. */
   | "pay"
+  /** Repeating payments and price orders. */
+  | "plans"
+  /** Withdraw without the Kikko service, paying the network fee yourself. */
+  | "direct"
   /** Waiting period, trusted people, passkey and vault updates. */
   | "security"
   /** Lost recovery phrase: get the vault back through trusted people. */
@@ -143,7 +151,12 @@ async function resolveRotation(
     return { vault: v, mnemonic, stillPending: true };
   }
   // The old key stays, so a passkey that unlocks it still can.
-  const cleared: StoredVault = { address: v.address, keystore: v.keystore, ...(v.passkey ? { passkey: v.passkey } : {}) };
+  const cleared: StoredVault = {
+    address: v.address,
+    keystore: v.keystore,
+    ...(v.passkey ? { passkey: v.passkey } : {}),
+    ...(v.passkeyOnly ? { passkeyOnly: true } : {}),
+  };
   saveVault(cleared);
   return { vault: cleared, mnemonic, stillPending: false };
 }
@@ -151,13 +164,15 @@ async function resolveRotation(
 export const NETWORK_MISMATCH_TEXT =
   "This Kikko service points to a different network than this app. Sending and moving funds are turned off.";
 
-export type VaultStage = "derive" | "encrypt" | "deploy" | "save";
+export type VaultStage = "derive" | "encrypt" | "deploy" | "passkey" | "save" | "backup";
 
 export const vaultStageLabel: Record<VaultStage, string> = {
   derive: "Deriving your post-quantum key…",
   encrypt: "Encrypting the recovery phrase on this device…",
   deploy: "Creating your post-quantum vault on Stellar…",
+  passkey: "Waiting for your passkey…",
   save: "Finishing up…",
+  backup: "Storing a sealed copy on your vault…",
 };
 
 interface AppState {
@@ -212,8 +227,18 @@ interface AppState {
   createVault: (
     mnemonic: string,
     password: string,
-    opts?: { knownAddress?: string; onStage?: (s: VaultStage) => void; passkey?: PasskeyUnlock },
+    opts?: { knownAddress?: string; onStage?: (s: VaultStage) => void; passkey?: PasskeyUnlock; passkeyOnly?: boolean },
   ) => Promise<string>;
+  /**
+   * Quick setup: makes a phrase, deploys the vault, creates a passkey for it
+   * and locks everything with that passkey, no password. Then stores the
+   * sealed phrase on the vault so the passkey can restore it elsewhere.
+   */
+  quickCreateVault: (onStage?: (s: VaultStage) => void) => Promise<{ address: string; backedUp: boolean }>;
+  /** Opens the recovery phrase with the passkey set up on this device. */
+  revealWithPasskey: () => Promise<string>;
+  /** Passkey-only vault: adds a password, after which it works like any vault. */
+  addPassword: (password: string) => Promise<void>;
   /** Re-checks the password, rotates the on-chain key and swaps the keystore. */
   rotateKey: (newMnemonic: string, password: string, onStage?: (s: string) => void) => Promise<RotateResult>;
 }
@@ -275,7 +300,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       .catch((e) => {
         if (cancelled) return;
         // Without the service we can still show balances if we remember its settings.
-        const cached = loadCachedInfo();
+        const cached = loadCachedInfo() ?? (loadVault() ? offlineInfo() : null);
         if (cached) {
           applyInfo(cached);
           markOffline(true);
@@ -422,7 +447,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const disablePasskey = useCallback(() => {
-    if (!vault?.passkey) return;
+    // A passkey-only vault has nothing else to unlock it with.
+    if (!vault?.passkey || vault.passkeyOnly) return;
     const next: StoredVault = { ...vault };
     delete next.passkey;
     saveVault(next);
@@ -488,7 +514,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         await verifyVaultOnChain(info, address, keypair.publicKey);
 
         onStage?.("save");
-        const stored: StoredVault = { address, keystore, ...(opts?.passkey ? { passkey: opts.passkey } : {}) };
+        const stored: StoredVault = {
+          address,
+          keystore,
+          ...(opts?.passkey ? { passkey: opts.passkey } : {}),
+          ...(opts?.passkey && opts.passkeyOnly ? { passkeyOnly: true } : {}),
+        };
         saveVault(stored); // if the browser refuses, the vault still works until this tab closes
         setVault(stored);
         setSession({ address, keypair });
@@ -499,6 +530,74 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     },
     [info, networkMismatch, setSession],
+  );
+
+  const quickCreateVault = useCallback<AppState["quickCreateVault"]>(
+    async (onStage) => {
+      if (!info) throw new Error("Not connected to the Kikko service yet. Try again in a moment.");
+      if (networkMismatch) throw new Error(NETWORK_MISMATCH_TEXT);
+      if (offlineRef.current) throw new Error("The Kikko service is unavailable right now. Try again in a moment.");
+      const mnemonic = generateMnemonic();
+      onStage?.("derive");
+      await nextPaint();
+      const publicKey = keypairFromMnemonic(mnemonic);
+      let address: string;
+      try {
+        onStage?.("deploy");
+        address = (await relayer.deploy(publicKey.publicKey)).address;
+        await verifyVaultOnChain(info, address, publicKey.publicKey);
+      } finally {
+        publicKey.secretKey.fill(0);
+      }
+      onStage?.("passkey");
+      const { secret, credentialId } = await createPasskey(address);
+      let sealed: string;
+      let password: string;
+      try {
+        sealed = toBase64(await sealPhrase(mnemonic, secret));
+        password = await passwordFromSecret(secret);
+      } finally {
+        secret.fill(0);
+      }
+      await createVault(mnemonic, password, { knownAddress: address, onStage, passkey: { credentialId, sealed }, passkeyOnly: true });
+      onStage?.("backup");
+      await nextPaint();
+      const keypair = keypairFromMnemonic(mnemonic);
+      let backedUp = false;
+      try {
+        await signOwnerAction({ relayer, action: { type: "setBackup", account: address, data: sealed }, signer: address, keypair, info });
+        backedUp = true;
+      } catch {
+        // The vault works without it; Security offers the backup again.
+      } finally {
+        keypair.secretKey.fill(0);
+      }
+      return { address, backedUp };
+    },
+    [info, networkMismatch, createVault],
+  );
+
+  const revealWithPasskey = useCallback(async () => {
+    if (!vault?.passkey) throw new Error("No passkey is set up on this device");
+    const { secret } = await passkeySecret(vault.passkey.credentialId);
+    try {
+      return await openPhrase(fromBase64(vault.passkey.sealed), secret);
+    } finally {
+      secret.fill(0);
+    }
+  }, [vault]);
+
+  const addPassword = useCallback(
+    async (password: string) => {
+      if (!vault?.passkeyOnly) throw new Error("This vault already has a password");
+      const mnemonic = await revealWithPasskey();
+      const keystore = await encryptSecret(mnemonic, password);
+      const next: StoredVault = { ...vault, keystore };
+      delete next.passkeyOnly;
+      if (!saveVault(next)) throw new Error("This browser refused to save the password");
+      setVault(next);
+    },
+    [vault, revealWithPasskey],
   );
 
   const rotateKey = useCallback<AppState["rotateKey"]>(
@@ -646,6 +745,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       lock,
       forget,
       createVault,
+      quickCreateVault,
+      revealWithPasskey,
+      addPassword,
       rotateKey,
     }),
     [
@@ -671,6 +773,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       lock,
       forget,
       createVault,
+      quickCreateVault,
+      revealWithPasskey,
+      addPassword,
       rotateKey,
     ],
   );

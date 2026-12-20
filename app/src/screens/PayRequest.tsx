@@ -7,6 +7,7 @@ import { useApp } from "../state";
 import { Alert, BackLink, BusyPanel, Button, CopyButton, ExplorerLink, Field, Icon, Page } from "../components/ui";
 import { UnlockForm } from "./Unlock";
 import { useClassicWallet } from "../lib/useClassicWallet";
+import { spendableOf } from "../lib/horizon";
 import { moveFunds, stageLabel, type MoveStage } from "../lib/migrate";
 import { displayAmount, errorMessage, normalizeAmount, shortAddress } from "../lib/format";
 import { useMounted } from "../lib/useMounted";
@@ -113,7 +114,7 @@ function PayFromWallet({ req, hasVault }: { req: PayRequest; hasVault: boolean }
   const [error, setError] = useState<string | null>(null);
   const [hash, setHash] = useState<string | null>(null);
 
-  const max = w.amounts ? (req.token === "XLM" ? w.amounts.xlm : w.amounts.usdc) : 0n;
+  const max = w.amounts ? spendableOf(w.amounts, req.token) : 0n;
   const parsed = useMemo(() => {
     if (!amount.trim()) return { value: null as bigint | null, error: null as string | null };
     try {

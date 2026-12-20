@@ -10,7 +10,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { keyHash, toHex } from "@kikko/sdk";
 import { sleep } from "./format";
-import type { AccountResponse, RelayerInfo, TokenSymbol } from "@kikko/sdk";
+import { TOKEN_SYMBOLS, type AccountResponse, type RelayerInfo, type TokenSymbol } from "@kikko/sdk";
 
 /**
  * Reads a token balance straight from the Stellar RPC by simulating the token
@@ -40,10 +40,12 @@ export async function readTokenBalance(
 
 /** Same shape as the relayer's /account reply, but read directly from the network. */
 export async function readBalancesDirect(info: RelayerInfo, address: string): Promise<AccountResponse> {
-  const symbols: TokenSymbol[] = ["XLM", "USDC"];
-  const [xlm, usdc] = await Promise.all(symbols.map((s) => readTokenBalance(info, info.tokens[s], address)));
+  const symbols = TOKEN_SYMBOLS.filter((s) => !!info.tokens[s]);
+  const values = await Promise.all(symbols.map((s) => readTokenBalance(info, info.tokens[s], address)));
+  const balances = Object.fromEntries(TOKEN_SYMBOLS.map((s) => [s, "0"])) as Record<TokenSymbol, string>;
+  symbols.forEach((s, i) => (balances[s] = values[i].toString()));
   // Whether the address is really a Kikko vault cannot be checked without the relayer.
-  return { address, isKikko: true, balances: { XLM: xlm.toString(), USDC: usdc.toString() } };
+  return { address, isKikko: true, balances };
 }
 
 /** The chain settings a read-only simulation needs. `relayer` is only used as the simulation's source account. */

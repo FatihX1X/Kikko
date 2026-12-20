@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { LegacyVaultsResponse, TokenSymbol } from "@kikko/sdk";
+import { TOKEN_SYMBOLS, type LegacyVaultsResponse, type TokenSymbol } from "@kikko/sdk";
 import { useApp } from "../state";
 import { Alert, Button, ExplorerLink, Icon } from "./ui";
 import { relayer } from "../lib/config";
@@ -8,9 +8,9 @@ import { SentUnsure, signOwnerAction } from "../lib/signing";
 import { useMounted } from "../lib/useMounted";
 
 type Vault = LegacyVaultsResponse["vaults"][number];
-const TOKENS: TokenSymbol[] = ["XLM", "USDC"];
+const TOKENS: readonly TokenSymbol[] = TOKEN_SYMBOLS;
 
-const hasFunds = (v: Vault) => TOKENS.some((t) => BigInt(v.balances[t]) > 0n);
+const hasFunds = (v: Vault) => TOKENS.some((t) => BigInt(v.balances[t] ?? "0") > 0n);
 
 /**
  * Kikko was redeployed: the same recovery phrase now opens a new vault, and
@@ -54,7 +54,7 @@ export function LegacyFunds({ onMoved }: { onMoved: () => void }) {
       for (const v of vaults) {
         for (const token of TOKENS) {
           const amount = v.balances[token];
-          if (BigInt(amount) <= 0n) continue;
+          if (!amount || BigInt(amount) <= 0n) continue;
           const res = await signOwnerAction({
             relayer,
             action: { type: "transfer", token, from: v.address, to: session.address, amount },
@@ -84,7 +84,7 @@ export function LegacyFunds({ onMoved }: { onMoved: () => void }) {
       Kikko was updated and your recovery phrase now opens this new vault. Your earlier vault{" "}
       {vaults.map((v) => shortAddress(v.address, 6, 4)).join(", ")} still holds{" "}
       {vaults
-        .flatMap((v) => TOKENS.filter((t) => BigInt(v.balances[t]) > 0n).map((t) => `${displayAmount(v.balances[t])} ${t}`))
+        .flatMap((v) => TOKENS.filter((t) => BigInt(v.balances[t] ?? "0") > 0n).map((t) => `${displayAmount(v.balances[t])} ${t}`))
         .join(" and ")}
       . Only your key can move it; one signature per token brings it here.
       {error && <div className="legacy-error">{error}</div>}

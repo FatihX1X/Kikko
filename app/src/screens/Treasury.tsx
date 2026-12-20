@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { tokensOf } from "../lib/tokens";
 import { CoinLogo } from "../components/CoinLogo";
 import {
   keyFingerprint,
@@ -358,14 +359,14 @@ function TreasuryView({ address, onBack }: { address: string; onBack: () => void
             {info && <ExplorerLink href={`${info.explorer}/contract/${address}`}>Explorer</ExplorerLink>}
           </div>
           <p className="muted small">
-            To add funds, send XLM or USDC to this address, for example from your vault's Send screen.
+            To add funds, send XLM, USDC or EURC to this address, for example from your vault's Send screen.
           </p>
           {!tr && !error && <Spinner size={18} />}
           {error && <Alert kind="error">{error}</Alert>}
           {tr && (
             <>
               <div className="tokens">
-                {(["XLM", "USDC"] as TokenSymbol[]).map((t) => (
+                {tokensOf(info).map((t) => (
                   <div key={t} className="token-row">
                     <CoinLogo symbol={t} />
                     <div className="token-name">
@@ -514,6 +515,8 @@ function ProposalForm({
   busy: boolean;
   onSubmit: (a: Action) => void;
 }) {
+  const { info } = useApp();
+  const tokens = tokensOf(info);
   const [kind, setKind] = useState<FormKind>("send");
   const [token, setToken] = useState<TokenSymbol>("XLM");
   const [to, setTo] = useState("");
@@ -573,7 +576,7 @@ function ProposalForm({
             <div className="field">
               <span className="field-label">Token</span>
               <div className="segmented" role="radiogroup" aria-label="Token">
-                {(["XLM", "USDC"] as TokenSymbol[]).map((t) => (
+                {tokens.map((t) => (
                   <button key={t} type="button" role="radio" aria-checked={token === t} className={token === t ? "on" : ""} onClick={() => setToken(t)}>
                     <CoinLogo symbol={t} size={20} decorative />
                     {t}

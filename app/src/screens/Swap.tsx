@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { fromStroops, toStroops, type SwapQuoteResponse, type TokenSymbol } from "@kikko/sdk";
+import { fromStroops, toStroops, type SwapQuoteResponse, type SwapToken } from "@kikko/sdk";
 import { CoinLogo } from "../components/CoinLogo";
 import { useApp } from "../state";
 import { Alert, BackLink, BusyPanel, Button, ExplorerLink, Field, Icon, Page, Spinner } from "../components/ui";
@@ -24,8 +24,8 @@ export function Swap() {
   const owner = useOwnerAction();
   const [tab, setTab] = useState<"swap" | "pool">("swap");
 
-  const [tokenIn, setTokenIn] = useState<TokenSymbol>("XLM");
-  const tokenOut: TokenSymbol = tokenIn === "XLM" ? "USDC" : "XLM";
+  const [tokenIn, setTokenIn] = useState<SwapToken>("XLM");
+  const tokenOut: SwapToken = tokenIn === "XLM" ? "USDC" : "XLM";
   const [amount, setAmount] = useState("");
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoteError, setQuoteError] = useState<string | null>(null);
@@ -49,7 +49,7 @@ export function Swap() {
     }
   }, [amount, balance]);
 
-  async function fetchQuote(stroops: string, token: TokenSymbol): Promise<Quote> {
+  async function fetchQuote(stroops: string, token: SwapToken): Promise<Quote> {
     const q = await relayer.swapQuote(token, stroops);
     return { ...q, at: Date.now() };
   }

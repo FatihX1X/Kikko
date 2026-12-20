@@ -3,7 +3,7 @@ import { useApp } from "./state";
 import { Button, BusyPanel, Icon, Page, Wordmark, Alert } from "./components/ui";
 import { shortAddress } from "./lib/format";
 import { Welcome } from "./screens/Welcome";
-import { Create } from "./screens/Create";
+import { Create, QuickCreate } from "./screens/Create";
 import { Restore } from "./screens/Restore";
 import { Unlock } from "./screens/Unlock";
 import { Dashboard } from "./screens/Dashboard";
@@ -18,6 +18,8 @@ import { Verify } from "./screens/Verify";
 import { HowItWorks } from "./screens/HowItWorks";
 import { Swap } from "./screens/Swap";
 import { PayRequestScreen } from "./screens/PayRequest";
+import { Direct } from "./screens/Direct";
+import { Plans } from "./screens/Plans";
 import { Security } from "./screens/Security";
 import { Recover } from "./screens/Recover";
 import { ApproveRecovery } from "./screens/ApproveRecovery";
@@ -124,7 +126,7 @@ function Header() {
 
 /** Service-wide notices: relayer offline, testnet reset, sponsorship paused. */
 function StatusBanners() {
-  const { info, offline, health, reloadInfo, networkMismatch, screen } = useApp();
+  const { info, offline, health, reloadInfo, networkMismatch, screen, session, go } = useApp();
   // The verification page reads Stellar directly; notices about sending and sponsoring do not apply there.
   if (!info || screen === "verify" || screen === "how") return null;
   return (
@@ -140,6 +142,14 @@ function StatusBanners() {
           <button type="button" className="text-btn" onClick={reloadInfo}>
             Retry now
           </button>
+          {session && (
+            <>
+              {" · "}
+              <button type="button" className="text-btn" onClick={() => go("direct")}>
+                Withdraw paying the fee yourself
+              </button>
+            </>
+          )}
         </Alert>
       )}
       {!offline && health && !health.factoryAlive && (
@@ -203,6 +213,7 @@ function Screens() {
 
   // Flows that work with or without a vault on this device.
   if (screen === "create") return <Create />;
+  if (screen === "quick") return <QuickCreate />;
   if (screen === "restore") return <Restore />;
   if (screen === "migrate") return <Migrate />;
   // A payment link: payable from this vault, or from any Stellar wallet without one.
@@ -238,6 +249,10 @@ function Screens() {
       return <Settings />;
     case "security":
       return <Security />;
+    case "direct":
+      return <Direct />;
+    case "plans":
+      return info.features?.plans === true ? <Plans /> : <Dashboard />;
     case "approve":
       return <ApproveRecovery />;
     case "treasury":

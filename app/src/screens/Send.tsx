@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { tokensOf } from "../lib/tokens";
+import { RecipientField } from "../components/RecipientField";
+import { useContacts } from "../lib/contacts";
 import { CoinLogo } from "../components/CoinLogo";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
@@ -83,6 +86,7 @@ export function Send() {
   const [security, setSecurity] = useState<SecurityResponse | null>(null);
   const [scheduled, setScheduled] = useState<string | null>(null);
   const scheduler = useOwnerAction();
+  const contacts = useContacts();
 
   // The vault's daily limit decides whether a send goes now or waits.
   useEffect(() => {
@@ -294,7 +298,7 @@ export function Send() {
               <div className="field">
                 <span className="field-label">Token</span>
                 <div className="segmented" role="radiogroup" aria-label="Token">
-                  {(["XLM", "USDC"] as TokenSymbol[]).map((t) => (
+                  {tokensOf(info).map((t) => (
                     <button
                       key={t}
                       type="button"
@@ -313,17 +317,7 @@ export function Send() {
                 </span>
               </div>
 
-              <Field label="Recipient" error={toError} hint="A Stellar account (G…) or contract (C…)">
-                <input
-                  value={to}
-                  onChange={(e) => setTo(e.target.value)}
-                  placeholder="G… or C…"
-                  autoCapitalize="characters"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  autoComplete="off"
-                />
-              </Field>
+              <RecipientField value={to} onChange={setTo} error={toError} exclude={address} />
 
               <Field label="Amount" error={parsed.error}>
                 <div className="input-with-btn">
@@ -390,7 +384,7 @@ export function Send() {
             </div>
             <h2>Scheduled</h2>
             <p className="muted">
-              {amount} {token} goes to {shortAddress(to.trim(), 6, 6)} in about {scheduled}. You can cancel it until
+              {amount} {token} goes to {contacts.nameOf(to.trim()) ?? shortAddress(to.trim(), 6, 6)} in about {scheduled}. You can cancel it until
               then in Security.
             </p>
             <ExplorerLink href={`${info.explorer}/tx/${hash}`}>View transaction</ExplorerLink>
@@ -426,8 +420,14 @@ export function Send() {
                 <span>From</span>
                 <code>{shortAddress(address, 8, 8)} (you)</code>
               </div>
+              {contacts.nameOf(prepared.action.to) && (
+                <div className="kv">
+                  <span>To</span>
+                  <strong>{contacts.nameOf(prepared.action.to)}</strong>
+                </div>
+              )}
               <div className="kv kv-wrap">
-                <span>To</span>
+                <span>{contacts.nameOf(prepared.action.to) ? "Address" : "To"}</span>
                 <code className="break">{prepared.action.to}</code>
               </div>
               <div className="kv">
@@ -506,7 +506,7 @@ export function Send() {
             <h2>{pending ? "Submitted — waiting for confirmation" : "Sent"}</h2>
             <p className="muted">
               {displayAmount(prepared.action.amount)} {prepared.action.token} to{" "}
-              {shortAddress(prepared.action.to, 6, 6)}
+              {contacts.nameOf(prepared.action.to) ?? shortAddress(prepared.action.to, 6, 6)}
             </p>
             {pending && (
               <Alert kind="info">

@@ -16,6 +16,11 @@ export interface StoredVault {
   pendingAt?: number;
   /** Set when a passkey can unlock this vault on this device. */
   passkey?: PasskeyUnlock;
+  /**
+   * Made with the quick passkey setup: there is no password, the keystore is
+   * locked with a secret only the passkey gives out.
+   */
+  passkeyOnly?: boolean;
 }
 
 export function loadVault(): StoredVault | null {
@@ -27,6 +32,7 @@ export function loadVault(): StoredVault | null {
     const out: StoredVault = { address: v.address, keystore: v.keystore };
     if (v.passkey && typeof v.passkey.credentialId === "string" && typeof v.passkey.sealed === "string") {
       out.passkey = { credentialId: v.passkey.credentialId, sealed: v.passkey.sealed };
+      if (v.passkeyOnly === true) out.passkeyOnly = true;
     }
     // Older stored objects have no pending fields; ignore malformed ones.
     if (v.pendingKeystore && v.pendingKeystore.version === 1 && typeof v.pendingKeyHash === "string") {
