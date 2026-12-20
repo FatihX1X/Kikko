@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { TOKEN_SYMBOLS, type TokenSymbol } from "@kikko/sdk";
 import { useApp } from "../state";
-import { relayer } from "../lib/config";
 import { Button, Icon, Page, type IconName } from "../components/ui";
 import { HexField } from "../components/HexField";
 import { loadRecovery } from "../lib/storage";
@@ -81,7 +79,6 @@ export function Welcome() {
               <span>Works with Claude</span>
             </li>
           </ul>
-          <PriceTicker />
           <a className="scroll-cue" href="#inside" onClick={(e) => {
             e.preventDefault();
             document.getElementById("inside")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -203,48 +200,6 @@ function TiltCard({ children }: { children: ReactNode }) {
   return (
     <div ref={ref} className="welcome-card tilt">
       {children}
-    </div>
-  );
-}
-
-/** Live Chainlink prices, read through the Kikko service, refreshed every minute. */
-function PriceTicker() {
-  const { info } = useApp();
-  const [prices, setPrices] = useState<Partial<Record<TokenSymbol, string>> | null>(null);
-  const [flash, setFlash] = useState(0);
-  useEffect(() => {
-    if (!info?.features?.swap) return;
-    let alive = true;
-    const load = () =>
-      relayer
-        .prices()
-        .then((p) => {
-          if (!alive) return;
-          setPrices(p.prices);
-          setFlash((f) => f + 1);
-        })
-        .catch(() => undefined);
-    void load();
-    const id = window.setInterval(load, 60_000);
-    return () => {
-      alive = false;
-      window.clearInterval(id);
-    };
-  }, [info?.features?.swap]);
-  if (!prices) return null;
-  const items = TOKEN_SYMBOLS.filter((t) => prices[t]).map((t) => [t, Number(BigInt(prices[t]!) / 10n ** 12n) / 1e6] as const);
-  if (items.length === 0) return null;
-  return (
-    <div className="ticker" aria-label="Live prices from Chainlink">
-      <span className="ticker-live">
-        <span className="ticker-dot" aria-hidden="true" /> Live
-      </span>
-      {items.map(([t, v]) => (
-        <span key={`${t}-${flash}`} className="ticker-item">
-          <b>{t}</b> ${v.toFixed(v < 1 ? 4 : 4)}
-        </span>
-      ))}
-      <span className="ticker-src">Chainlink</span>
     </div>
   );
 }
