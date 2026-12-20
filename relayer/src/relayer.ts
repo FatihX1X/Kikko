@@ -24,6 +24,7 @@ import {
   type HealthResponse,
   type LegacyVaultsResponse,
   type OpenCall,
+  type PlansResponse,
   type PrepareResponse,
   type Proposal,
   type RelayerFeatures,
@@ -32,8 +33,11 @@ import {
   type SubmitResponse,
   type SwapQuoteResponse,
   type SwapPoolResponse,
+  type SwapToken,
   type DepositQuoteResponse,
   type TokenSymbol,
+  SWAP_TOKENS,
+  TOKEN_SYMBOLS,
   type TreasuriesResponse,
   type TreasuryApproval,
   type TreasuryDeployResponse,
@@ -47,7 +51,14 @@ import { Chain, invokeContract, RejectedError, type Restorer } from "./stellar.j
 
 export class BadRequest extends Error {}
 
-const TOKENS: TokenSymbol[] = ["XLM", "USDC"];
+const TOKENS: readonly TokenSymbol[] = TOKEN_SYMBOLS;
+const SWAPPABLE: readonly SwapToken[] = SWAP_TOKENS;
+/** Vault plan limits, as set in the account contract. */
+const MIN_INTERVAL = 60;
+const MAX_INTERVAL = 366 * 24 * 60 * 60;
+const MAX_ORDER_LIFETIME = 366 * 24 * 60 * 60;
+/** How often due repeating payments and fillable orders are looked for. */
+const KEEPER_EVERY_MS = 60_000;
 /** The swap pool's fee, as set in its contract. */
 const SWAP_FEE_PER_MILLE = 3;
 /** The swap pool's oldest usable price, in seconds, as set in its contract. */
@@ -57,6 +68,8 @@ const MAINTAIN_EVERY_MS = 10 * 60_000;
 const EXTEND_EVERY_MS = 6 * 60 * 60_000;
 // About 29 days at 5 s per ledger, just under the network maximum; re-checked every 6 hours.
 export const KEEP_ALIVE_LEDGERS = 500_000;
+/** Most one keep-alive transaction may cost: 10 XLM. It runs a few times a month at most. */
+const KEEP_ALIVE_MAX_FEE = 100_000_000n;
 const MAX_TREASURY_SIGNERS = 10;
 const MAX_AGENT_TOKENS = 4;
 const MAX_AGENT_RECIPIENTS = 10;
@@ -93,6 +106,10 @@ export class Relayer {
   readonly features: RelayerFeatures;
   private readonly follower: FactoryFollower;
   private timers: NodeJS.Timeout[] = [];
+  /** Vaults known to have repeating payments or orders: the keeper looks at these. */
+  readonly planVaults = new Set<string>();
+  private keeperBusy = false;
+  private lastFullScan = 0;
 
   constructor(
     readonly deployment: Deployment,
@@ -120,6 +137,7 @@ export class Relayer {
     void this.keepAlive();
     this.timers.push(setInterval(() => void this.keepAlive(), EXTEND_EVERY_MS));
     void this.follower.run();
+    if (this.features.plans) this.timers.push(setInterval(() => void this.runKeeper(), KEEPER_EVERY_MS));
   }
 
   /**
@@ -128,18 +146,30 @@ export class Relayer {
    * anything archived anyway is restored on demand.
    */
   async keepAlive() {
-    try {
-      const keys = await this.chain.contractKeys(this.deployment.factory);
-      const code = (hash: string) =>
-        xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.from(hash, "hex") }));
-      keys.push(code(this.deployment.accountWasmHash));
-      if (this.features.treasury) keys.push(code(this.deployment.treasuryWasmHash!));
-      if (this.features.records) keys.push(...(await this.chain.contractKeys(this.deployment.records!)));
-      if (this.features.swap) keys.push(...(await this.chain.contractKeys(this.deployment.swap!)));
-      await this.pool.run((payer) => this.chain.extendTtl(keys, KEEP_ALIVE_LEDGERS, payer));
-      console.log("[relayer] factory and account code kept alive");
-    } catch (e) {
-      console.error(`[relayer] keep-alive failed: ${(e as Error).message}`);
+    const code = (hash: string) =>
+      xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.from(hash, "hex") }));
+    // One transaction per contract, so one that has grown costly to keep
+    // (the pool, after a long quiet spell) does not hold the others back.
+    const groups: [string, () => Promise<xdr.LedgerKey[]>][] = [
+      [
+        "factory and account code",
+        async () => [
+          ...(await this.chain.contractKeys(this.deployment.factory)),
+          code(this.deployment.accountWasmHash),
+          ...(this.features.treasury ? [code(this.deployment.treasuryWasmHash!)] : []),
+        ],
+      ],
+    ];
+    if (this.features.records) groups.push(["records", () => this.chain.contractKeys(this.deployment.records!)]);
+    if (this.features.swap) groups.push(["swap pool", () => this.chain.contractKeys(this.deployment.swap!)]);
+    for (const [name, keys] of groups) {
+      try {
+        const list = await keys();
+        await this.pool.run((payer) => this.chain.extendTtl(list, KEEP_ALIVE_LEDGERS, payer, KEEP_ALIVE_MAX_FEE));
+        console.log(`[relayer] ${name} kept alive`);
+      } catch (e) {
+        console.error(`[relayer] keep-alive of ${name} failed: ${(e as Error).message}`);
+      }
     }
   }
 
@@ -168,6 +198,7 @@ export class Relayer {
       accountWasmHash: d.accountWasmHash,
       tokens: d.tokens,
       usdcIssuer: d.usdcIssuer,
+      issuers: { USDC: d.usdcIssuer, ...(d.issuers ?? {}) },
       explorer: d.explorer,
       ...(this.features.records ? { records: d.records } : {}),
       ...(this.features.swap ? { swap: d.swap } : {}),
@@ -226,8 +257,7 @@ export class Relayer {
         invokeContract(factory, "account_of", [xdr.ScVal.scvBytes(Buffer.from(keyHashHex, "hex"))]),
       ).catch(() => undefined);
       if (!address) continue;
-      const [xlm, usdc] = await Promise.all([this.balance("XLM", String(address)), this.balance("USDC", String(address))]);
-      vaults.push({ address: String(address), balances: { XLM: xlm, USDC: usdc } });
+      vaults.push({ address: String(address), balances: await this.balances(String(address)) });
     }
     return { vaults };
   }
@@ -251,7 +281,14 @@ export class Relayer {
     return res ?? null;
   }
 
+  /** Every token's balance of `address`, in stroops. */
+  async balances(address: string): Promise<Record<TokenSymbol, string>> {
+    const values = await Promise.all(TOKENS.map((t) => this.balance(t, address)));
+    return Object.fromEntries(TOKENS.map((t, i) => [t, values[i]])) as Record<TokenSymbol, string>;
+  }
+
   async balance(token: TokenSymbol, address: string): Promise<string> {
+    if (!this.deployment.tokens[token]) return "0";
     try {
       const v = await this.view<bigint>(
         invokeContract(this.deployment.tokens[token], "balance", [addr(address)]),
@@ -267,12 +304,8 @@ export class Relayer {
     if (!StrKey.isValidContract(address) && !StrKey.isValidEd25519PublicKey(address)) {
       throw new BadRequest("Invalid address");
     }
-    const [isKikko, xlm, usdc] = await Promise.all([
-      this.isKikkoAccount(address),
-      this.balance("XLM", address),
-      this.balance("USDC", address),
-    ]);
-    const res: AccountResponse = { address, isKikko, balances: { XLM: xlm, USDC: usdc } };
+    const [isKikko, balances] = await Promise.all([this.isKikkoAccount(address), this.balances(address)]);
+    const res: AccountResponse = { address, isKikko, balances };
     if (isKikko) {
       this.activityStore.addVault(address);
       const pk = await this.view<Uint8Array>(invokeContract(address, "public_key", []));
@@ -332,7 +365,7 @@ export class Relayer {
   private async validate(action: Action): Promise<string> {
     switch (action?.type) {
       case "transfer": {
-        if (!TOKENS.includes(action.token)) throw new BadRequest("Unsupported token");
+        this.checkToken(action.token);
         checkAddress(action.from, "Invalid sender");
         checkAddress(action.to, "Invalid recipient");
         if (action.to === action.from) throw new BadRequest("Cannot send to yourself");
@@ -349,7 +382,7 @@ export class Relayer {
       }
       case "swap": {
         this.require("swap");
-        if (!TOKENS.includes(action.tokenIn)) throw new BadRequest("Unsupported token");
+        if (!SWAPPABLE.includes(action.tokenIn)) throw new BadRequest("Unsupported token");
         parseAmount(action.amountIn);
         // A swap always names the least it accepts: never sign one without a floor.
         parseAmount(action.minOut);
@@ -383,7 +416,7 @@ export class Relayer {
         }
         const seen = new Set<string>();
         for (const l of action.limits) {
-          if (!TOKENS.includes(l?.token)) throw new BadRequest("Unsupported token");
+          this.checkToken(l?.token);
           if (seen.has(l.token)) throw new BadRequest("Each token can have only one limit");
           seen.add(l.token);
           parseAmountOrZero(l.amount);
@@ -395,7 +428,7 @@ export class Relayer {
         return action.account;
       }
       case "scheduleTransfer":
-        if (!TOKENS.includes(action.token)) throw new BadRequest("Unsupported token");
+        this.checkToken(action.token);
         checkAddress(action.to, "Invalid recipient");
         if (action.to === action.account) throw new BadRequest("Cannot send to yourself");
         parseAmount(action.amount);
@@ -435,6 +468,42 @@ export class Relayer {
       case "upgradeVault":
         await this.requireVault(action.account);
         return action.account;
+      case "addRecurring": {
+        this.require("plans");
+        this.checkToken(action.token);
+        checkAddress(action.to, "Invalid recipient");
+        if (action.to === action.account) throw new BadRequest("Cannot send to yourself");
+        parseAmount(action.amount);
+        const interval = checkU32(action.interval, "Invalid interval");
+        if (interval < MIN_INTERVAL || interval > MAX_INTERVAL) {
+          throw new BadRequest("The time between payments must be between a minute and a year");
+        }
+        checkU32(action.firstAt, "Invalid start date");
+        checkU32(action.count, "Invalid number of payments");
+        await this.requireVault(action.account);
+        return action.account;
+      }
+      case "placeOrder": {
+        this.require("plans");
+        this.require("swap");
+        if (!SWAPPABLE.includes(action.tokenIn)) throw new BadRequest("The swap pool does not trade this token");
+        parseAmount(action.amountIn);
+        // An order always names the least it accepts, like a swap.
+        parseAmount(action.minOut);
+        const now = Math.floor(Date.now() / 1000);
+        const expires = checkU32(action.expiresAt, "Invalid end date");
+        if (expires <= now || expires - now > MAX_ORDER_LIFETIME) {
+          throw new BadRequest("An order can stay open for at most a year");
+        }
+        await this.requireVault(action.account);
+        return action.account;
+      }
+      case "cancelRecurring":
+      case "cancelOrder":
+        this.require("plans");
+        parseU64(action.id, action.type === "cancelOrder" ? "Invalid order" : "Invalid repeating payment");
+        await this.requireVault(action.account);
+        return action.account;
       case "setBackup": {
         if (typeof action.data !== "string") throw new BadRequest("Invalid backup");
         let data: Uint8Array;
@@ -455,7 +524,7 @@ export class Relayer {
         }
         const seen = new Set<string>();
         for (const l of action.limits) {
-          if (!TOKENS.includes(l?.token)) throw new BadRequest("Unsupported token");
+          this.checkToken(l?.token);
           if (seen.has(l.token)) throw new BadRequest("Each token can have only one limit");
           seen.add(l.token);
           parseAmount(l.amount);
@@ -504,6 +573,13 @@ export class Relayer {
       }
       default:
         throw new BadRequest("Unsupported action");
+    }
+  }
+
+  /** Throws unless this deployment has `token`. */
+  private checkToken(token: unknown): asserts token is TokenSymbol {
+    if (!TOKENS.includes(token as TokenSymbol) || !this.deployment.tokens[token as TokenSymbol]) {
+      throw new BadRequest("Unsupported token");
     }
   }
 
@@ -591,7 +667,7 @@ export class Relayer {
       case "swap": {
         // Shown at once; the transfer follower later sees the same two transfers.
         const pool = this.deployment.swap!;
-        const tokenOut: TokenSymbol = action.tokenIn === "XLM" ? "USDC" : "XLM";
+        const tokenOut: SwapToken = action.tokenIn === "XLM" ? "USDC" : "XLM";
         const leg = (kind: "in" | "out", token: TokenSymbol, amount: string) =>
           this.activityStore.add(action.account, {
             hash,
@@ -650,6 +726,13 @@ export class Relayer {
         return note(action.account, "security", action.type);
       case "scheduleTransfer":
         return note(action.account, "security", `schedule-${String(returnValue ?? "")}`);
+      case "addRecurring":
+      case "placeOrder":
+        this.planVaults.add(action.account);
+        return note(action.account, "plan", `${action.type}-${String(returnValue ?? "")}`);
+      case "cancelRecurring":
+      case "cancelOrder":
+        return note(action.account, "plan", `${action.type}-${action.id}`);
       case "cancelTransfer":
         return note(action.account, "security", `cancel-${action.id}`);
       case "approveRecovery":
@@ -761,17 +844,16 @@ export class Relayer {
     this.require("treasury");
     if (!(await this.isTreasury(address))) throw new BadRequest("Not a Kikko treasury");
     this.activityStore.addVault(address);
-    const [threshold, signers, xlm, usdc] = await Promise.all([
+    const [threshold, signers, balances] = await Promise.all([
       this.view<number>(invokeContract(address, "threshold", [])),
       this.view<Uint8Array[]>(invokeContract(address, "signers", [])),
-      this.balance("XLM", address),
-      this.balance("USDC", address),
+      this.balances(address),
     ]);
     return {
       address,
       threshold,
       signers: signers.map((s) => toHex(new Uint8Array(s))),
-      balances: { XLM: xlm, USDC: usdc },
+      balances,
     };
   }
 
@@ -914,8 +996,8 @@ export class Relayer {
   /** What `amountIn` of `tokenIn` gets from the pool now, with the pool's reserves. */
   async swapQuote(tokenIn: unknown, amountIn: unknown): Promise<SwapQuoteResponse> {
     this.require("swap");
-    if (!TOKENS.includes(tokenIn as TokenSymbol)) throw new BadRequest("Unsupported token");
-    const symbolIn = tokenIn as TokenSymbol;
+    if (!SWAPPABLE.includes(tokenIn as SwapToken)) throw new BadRequest("Unsupported token");
+    const symbolIn = tokenIn as SwapToken;
     const amount = parseAmount(amountIn);
     const pool = this.deployment.swap!;
     const [out, reserves, prices] = await Promise.all([
@@ -1075,6 +1157,12 @@ export class Relayer {
       case "finish_recovery":
         decodePublicKey(call.newPublicKey);
         break;
+      case "pay_recurring":
+        parseU64(call.id, "Invalid repeating payment");
+        break;
+      case "fill_order":
+        parseU64(call.id, "Invalid order");
+        break;
       default:
         throw new BadRequest("Unsupported call");
     }
@@ -1092,8 +1180,127 @@ export class Relayer {
     } else if (call.fn === "finish_guard_change") {
       this.activityStore.add(call.vault, { ...base, id: activityId(sent.hash, "security", call.fn), kind: "security" });
     }
+    // A repeating payment or a filled order shows up through the transfer follower too.
     // A paid-out send shows up through the transfer follower like any other.
     return sent.pending ? { hash: sent.hash, ledger: 0, pending: true } : { hash: sent.hash, ledger: sent.ledger };
+  }
+
+  // -------------------------------------------------------------- plans
+
+  /** A vault's repeating payments and limit orders, with what each order would get now. */
+  async plans(vault: string): Promise<PlansResponse> {
+    await this.requireVault(vault);
+    const now = Math.floor(Date.now() / 1000);
+    let recurring: RawRecurring[];
+    let orders: RawOrder[];
+    try {
+      [recurring, orders] = await Promise.all([
+        this.view<RawRecurring[]>(invokeContract(vault, "recurring", [])),
+        this.view<RawOrder[]>(invokeContract(vault, "orders", [])),
+      ]);
+    } catch {
+      // Vault code from before repeating payments existed.
+      return { vault, now, supported: false, recurring: [], orders: [] };
+    }
+    if (recurring.length > 0 || orders.length > 0) this.planVaults.add(vault);
+    const symbolOf = (token: string) =>
+      (Object.entries(this.deployment.tokens) as [TokenSymbol, string][]).find(([, id]) => id === token)?.[0] ?? null;
+    const swapSymbol = (token: string): SwapToken | null => {
+      const s = symbolOf(token);
+      return s && (SWAPPABLE as readonly string[]).includes(s) ? (s as SwapToken) : null;
+    };
+    const quotes = await Promise.all(
+      orders.map((o) =>
+        this.view<bigint>(
+          invokeContract(String(o.pool), "quote", [addr(String(o.token_in)), nativeToScVal(BigInt(o.amount_in), { type: "i128" })]),
+        )
+          .then((q) => BigInt(q).toString())
+          .catch(() => null),
+      ),
+    );
+    return {
+      vault,
+      now,
+      supported: true,
+      recurring: recurring.map((p) => ({
+        id: BigInt(p.id).toString(),
+        token: symbolOf(String(p.token)),
+        tokenContract: String(p.token),
+        to: String(p.to),
+        amount: BigInt(p.amount).toString(),
+        interval: Number(p.interval),
+        nextAt: Number(p.next_at),
+        remaining: Number(p.remaining),
+      })),
+      orders: orders.map((o, i) => {
+        const tokenIn = swapSymbol(String(o.token_in));
+        return {
+          id: BigInt(o.id).toString(),
+          pool: String(o.pool),
+          tokenIn,
+          tokenOut: tokenIn === "XLM" ? "USDC" : tokenIn === "USDC" ? "XLM" : null,
+          amountIn: BigInt(o.amount_in).toString(),
+          minOut: BigInt(o.min_out).toString(),
+          expiresAt: Number(o.expires_at),
+          quote: quotes[i],
+        };
+      }),
+    };
+  }
+
+  /**
+   * Pays the repeating payments that are due and fills the orders whose
+   * price is reached (or closes those past their time). Nothing here needs
+   * a signature: the vault itself checks the time and the price. Returns
+   * how many calls went through.
+   */
+  async runKeeper(): Promise<{ checked: number; ran: number }> {
+    if (this.keeperBusy || !this.features.plans) return { checked: 0, ran: 0 };
+    this.keeperBusy = true;
+    let ran = 0;
+    let checked = 0;
+    try {
+      // Now and then, look at every vault we know of for plans made elsewhere.
+      let vaults = [...this.planVaults];
+      if (Date.now() - this.lastFullScan > 30 * 60_000) {
+        this.lastFullScan = Date.now();
+        // Capped so one round stays short; plan vaults always come first.
+        vaults = [...new Set([...vaults, ...this.activityStore.vaultList().slice(-300)])];
+      }
+      for (const vault of vaults) {
+        let plans: PlansResponse;
+        try {
+          plans = await this.plans(vault);
+        } catch {
+          continue;
+        }
+        checked++;
+        if (plans.recurring.length === 0 && plans.orders.length === 0) {
+          this.planVaults.delete(vault);
+          continue;
+        }
+        const calls: OpenCall[] = [
+          ...plans.recurring.filter((p) => p.nextAt <= plans.now).map((p) => ({ fn: "pay_recurring" as const, vault, id: p.id })),
+          ...plans.orders
+            .filter((o) => o.expiresAt < plans.now || (o.quote !== null && BigInt(o.quote) >= BigInt(o.minOut)))
+            .map((o) => ({ fn: "fill_order" as const, vault, id: o.id })),
+        ];
+        for (const call of calls) {
+          try {
+            await this.runOpen(call);
+            ran++;
+          } catch (e) {
+            // Not enough funds, over the daily allowance, the price moved: try again next round.
+            if (!(e instanceof BadRequest || e instanceof RejectedError)) {
+              console.error(`[keeper] ${call.fn} ${vault}: ${(e as Error).message}`);
+            }
+          }
+        }
+      }
+    } finally {
+      this.keeperBusy = false;
+    }
+    return { checked, ran };
   }
 
   // ------------------------------------------------------------ records
@@ -1169,6 +1376,25 @@ interface RawPrices {
   price_b: bigint;
   updated_a: bigint;
   updated_b: bigint;
+}
+
+interface RawRecurring {
+  id: bigint;
+  token: string;
+  to: string;
+  amount: bigint;
+  interval: bigint;
+  next_at: bigint;
+  remaining: number;
+}
+
+interface RawOrder {
+  id: bigint;
+  pool: string;
+  token_in: string;
+  amount_in: bigint;
+  min_out: bigint;
+  expires_at: bigint;
 }
 
 interface RawAttestation {

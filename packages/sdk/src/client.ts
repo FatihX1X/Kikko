@@ -10,6 +10,7 @@ import type {
   LegacyVaultsResponse,
   LookupResponse,
   OpenCall,
+  PlansResponse,
   PrepareResponse,
   Proposal,
   ProposalsResponse,
@@ -17,6 +18,7 @@ import type {
   SecurityResponse,
   SubmitResponse,
   SwapQuoteResponse,
+  SwapToken,
   SwapPoolResponse,
   DepositQuoteResponse,
   TokenSymbol,
@@ -154,7 +156,7 @@ export class RelayerClient {
   }
 
   /** What `amountIn` stroops of `tokenIn` would get from the swap pool right now. */
-  swapQuote(tokenIn: TokenSymbol, amountIn: string) {
+  swapQuote(tokenIn: SwapToken, amountIn: string) {
     return this.request<SwapQuoteResponse>(`/api/swap/quote?tokenIn=${tokenIn}&amountIn=${encodeURIComponent(amountIn)}`);
   }
 
@@ -173,6 +175,16 @@ export class RelayerClient {
   /** A vault's waiting period, scheduled sends, guardians and recovery. */
   security(vault: string) {
     return this.request<SecurityResponse>(`/api/vault/${encodeURIComponent(vault)}/security`);
+  }
+
+  /** A vault's repeating payments and limit orders. */
+  plans(vault: string) {
+    return this.request<PlansResponse>(`/api/vault/${encodeURIComponent(vault)}/plans`);
+  }
+
+  /** Asks the relayer to make due repeating payments and fill orders now. */
+  runKeeper() {
+    return this.request<{ checked: number; ran: number }>("/api/keeper", {});
   }
 
   /** A vault's passkey-encrypted backup, if it has one. */

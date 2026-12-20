@@ -23,7 +23,9 @@
     "app": "npm run dev -w @kikko/app",
     "build": "npm run build -w @kikko/app",
     "test:app": "npm test -w @kikko/app",
-    "test:agent": "vitest run --root examples/agent"
+    "test:agent": "vitest run --root examples/agent",
+    "upgrade:testnet": "node --env-file-if-exists=relayer/.env --import tsx scripts/upgrade-testnet.ts",
+    "e2e:plans": "node --import tsx scripts/e2e-plans.ts"
   },
   "devDependencies": {
     "tsx": "^4.23.15",

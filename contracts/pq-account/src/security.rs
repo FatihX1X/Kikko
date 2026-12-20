@@ -15,9 +15,10 @@
 //! vaults, and how many of them must agree. When enough of them approve the
 //! same new key, the recovery waits its delay (or the guard's, if longer),
 //! during which the owner can still cancel it; then anyone can finish it.
-//! Finishing replaces the owner key, cancels everything that was waiting and
-//! removes all agents. Guardians sign with their own vaults, so recovery is
-//! post-quantum too.
+//! Finishing replaces the owner key, cancels everything that was waiting
+//! (scheduled sends, repeating payments, limit orders) and removes all
+//! agents. Guardians sign with their own vaults, so recovery is post-quantum
+//! too.
 
 use soroban_sdk::{
     auth::Context, contractclient, contractevent, contractimpl, contracttype, symbol_short,
@@ -319,6 +320,30 @@ pub(crate) fn charge_guard(env: &Env, contexts: &Vec<Context>) -> Result<(), Acc
     if charged {
         env.storage().instance().set(&DataKey::GuardSpend, &spend);
     }
+    Ok(())
+}
+
+/// Charges one payment the vault makes on its own (a repeating payment, a
+/// filled order) against the guard's daily allowance.
+pub(crate) fn charge_outflow(env: &Env, token: &Address, amount: i128) -> Result<(), AccountError> {
+    let Some(guard) = guard_of(env) else {
+        return Ok(());
+    };
+    let Some(index) = guard.limits.iter().position(|l| &l.token == token) else {
+        return Ok(());
+    };
+    let index = index as u32;
+    let mut spend = current_spend(env, &guard);
+    let spent = spend
+        .spent
+        .get_unchecked(index)
+        .checked_add(amount.max(0))
+        .ok_or(AccountError::GuardLimitExceeded)?;
+    if spent > guard.limits.get_unchecked(index).amount {
+        return Err(AccountError::GuardLimitExceeded);
+    }
+    spend.spent.set(index, spent);
+    env.storage().instance().set(&DataKey::GuardSpend, &spend);
     Ok(())
 }
 
@@ -642,7 +667,8 @@ impl PqAccount {
 
     /// Hands the vault to the new key once the recovery's wait is over and
     /// enough guardians still approve it. Anyone may call this. Cancels all
-    /// scheduled transfers and guard changes, and removes all agents.
+    /// scheduled transfers, guard changes, repeating payments and limit
+    /// orders, and removes all agents.
     pub fn finish_recovery(
         env: Env,
         new_public_key: BytesN<PUBLIC_KEY_LEN>,
@@ -669,6 +695,7 @@ impl PqAccount {
         storage.remove(&DataKey::GuardChange);
         storage.remove(&DataKey::Backup);
         clear_recovery(&env);
+        crate::plans::clear_plans(&env);
         for id in agent_ids(&env).iter() {
             env.storage()
                 .persistent()

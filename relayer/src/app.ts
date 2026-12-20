@@ -59,6 +59,8 @@ export function createApp(relayer: Relayer) {
   const proposeLimit = limit(new Limiter(10, MINUTE), new Limiter(1_000, HOUR));
   // Reads only cost RPC capacity.
   const readLimit = limit(new Limiter(120, MINUTE));
+  // Anyone may ask for due payments to be made; it only does what vaults already allow.
+  const keeperLimit = limit(new Limiter(2, MINUTE), new Limiter(120, HOUR));
   app.use(express.json({ limit: "64kb" }));
   app.use((req, res, next) => {
     res.setHeader("access-control-allow-origin", "*");
@@ -100,6 +102,10 @@ export function createApp(relayer: Relayer) {
   app.get("/api/agents/:vault", readLimit, handle((req) => relayer.agents(String(req.params.vault))));
   app.get("/api/vault/:vault/security", readLimit, handle((req) => relayer.security(String(req.params.vault))));
   app.get("/api/vault/:vault/backup", readLimit, handle((req) => relayer.backup(String(req.params.vault))));
+  app.get("/api/vault/:vault/plans", readLimit, handle((req) => relayer.plans(String(req.params.vault))));
+  // GET for the scheduled job, POST for apps.
+  app.get("/api/keeper", keeperLimit, handle(() => relayer.runKeeper()));
+  app.post("/api/keeper", keeperLimit, handle(() => relayer.runKeeper()));
   app.post("/api/vault/run", submitLimit, handle((req) => relayer.runOpen(req.body?.call)));
   app.post(
     "/api/treasury/deploy",

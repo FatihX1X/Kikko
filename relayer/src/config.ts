@@ -19,6 +19,8 @@ export interface Deployment {
   accountWasmHash: string;
   tokens: Record<TokenSymbol, string>;
   usdcIssuer: string;
+  /** Issuer of each classic asset behind a token (none for XLM). */
+  issuers?: Partial<Record<TokenSymbol, string>>;
   /** Present once the factory can deploy treasuries. */
   treasuryWasmHash?: string;
   /** The signed-records registry, when deployed. */
@@ -37,6 +39,7 @@ export function featuresOf(d: Deployment): RelayerFeatures {
     treasury: d.features?.treasury === true && !!d.treasuryWasmHash,
     records: d.features?.records === true && !!d.records,
     swap: d.features?.swap === true && !!d.swap,
+    plans: d.features?.plans === true,
   };
 }
 

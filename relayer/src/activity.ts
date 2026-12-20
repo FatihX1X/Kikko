@@ -73,6 +73,11 @@ export class ActivityStore {
     this.scheduleSave();
   }
 
+  /** Every known vault and treasury. */
+  vaultList(): string[] {
+    return [...this.vaultSet];
+  }
+
   isVault(address: string) {
     return this.vaultSet.has(address);
   }

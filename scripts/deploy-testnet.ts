@@ -2,7 +2,7 @@
 //   1. creates and funds the fee-paying relayer account if relayer/.env has none,
 //   2. uploads the vault, treasury, factory and records wasm,
 //   3. creates the factory and the signed-records registry and extends their life,
-//   4. makes sure the USDC asset contract exists,
+//   4. makes sure the USDC and EURC asset contracts exist,
 //   5. creates the XLM/USDC swap pool and fills it with liquidity (or, with
 //      --keep-swap, keeps the current one),
 //   6. writes the public ids to deployments/testnet.json.
@@ -20,6 +20,8 @@ import { setupSwapPool, TESTNET_PRICE_FEED } from "./swap-pool.js";
 const RPC_URL = "https://soroban-testnet.stellar.org";
 const PASSPHRASE = "Test SDF Network ; September 2015";
 const USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+/** The EURC stablecoin's issuer on testnet. */
+export const EURC_ISSUER = "GB3Q6QDZYTHWT7E5PVS3W7FUT5GVAFC5KSZFFLPU25GO7VTC3NM2ZTVO";
 const root = (p: string) => fileURLToPath(new URL(`../${p}`, import.meta.url));
 const ENV_FILE = root("relayer/.env");
 const WASM_DIR = root("contracts/target/wasm32v1-none/release");
@@ -125,6 +127,7 @@ async function main() {
   const tokens = {
     XLM: await ensureAssetContract(kp, Asset.native()),
     USDC: await ensureAssetContract(kp, new Asset("USDC", USDC_ISSUER)),
+    EURC: await ensureAssetContract(kp, new Asset("EURC", EURC_ISSUER)),
   };
   // --keep-swap keeps the current swap pool (it does not depend on the factory) and its liquidity.
   const previous = loadCurrentDeployment();
@@ -147,11 +150,12 @@ async function main() {
     accountWasmHash: Buffer.from(accountWasmHash).toString("hex"),
     tokens,
     usdcIssuer: USDC_ISSUER,
+    issuers: { USDC: USDC_ISSUER, EURC: EURC_ISSUER },
     treasuryWasmHash: Buffer.from(treasuryWasmHash).toString("hex"),
     records,
     swap,
     priceFeed: current?.priceFeed ?? TESTNET_PRICE_FEED,
-    features: { agents: true, treasury: true, records: true, swap: true },
+    features: { agents: true, treasury: true, records: true, swap: true, plans: true },
   };
   mkdirSync(dirname(DEPLOYMENT_FILE), { recursive: true });
   writeFileSync(DEPLOYMENT_FILE, JSON.stringify(deployment, null, 2) + "\n");

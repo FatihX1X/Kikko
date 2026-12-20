@@ -4,7 +4,19 @@
  * its ML-DSA key.
  */
 
-export type TokenSymbol = "XLM" | "USDC";
+/** Every token a Kikko vault holds and sends. */
+export const TOKEN_SYMBOLS = ["XLM", "USDC", "EURC"] as const;
+export type TokenSymbol = (typeof TOKEN_SYMBOLS)[number];
+
+/** The tokens the swap pool trades (token A is XLM, token B is USDC). */
+export const SWAP_TOKENS = ["XLM", "USDC"] as const;
+export type SwapToken = (typeof SWAP_TOKENS)[number];
+
+/** Classic Stellar assets behind the tokens: code and issuer, null for XLM. */
+export interface TokenAsset {
+  code: string;
+  issuer: string | null;
+}
 
 export interface RelayerInfo {
   network: string;
@@ -16,6 +28,8 @@ export interface RelayerInfo {
   accountWasmHash: string;
   tokens: Record<TokenSymbol, string>;
   usdcIssuer: string;
+  /** Issuer of each classic asset behind a token (none for XLM). Missing on older relayers. */
+  issuers?: Partial<Record<TokenSymbol, string>>;
   explorer: string;
   /** The signed-records registry, when deployed. */
   records?: string;
@@ -34,6 +48,8 @@ export interface RelayerFeatures {
   records: boolean;
   /** The XLM/USDC swap pool is deployed. Missing on older relayers. */
   swap?: boolean;
+  /** Vault code has repeating payments and limit orders. Missing on older relayers. */
+  plans?: boolean;
 }
 
 /** Per-period spending cap for one token, for an agent key. */
@@ -91,7 +107,7 @@ export type Action =
       /** Swap one token for the other in the Kikko pool, from a vault. */
       type: "swap";
       account: string;
-      tokenIn: TokenSymbol;
+      tokenIn: SwapToken;
       /** Stroops paid in, integer string. */
       amountIn: string;
       /** Fewest stroops of the other token to accept; the swap fails below it. */
@@ -170,7 +186,43 @@ export type Action =
       /** Move the vault to the account code its factory deploys now. */
       type: "upgradeVault";
       account: string;
-    };
+    }
+  | {
+      /**
+       * Pay `amount` of `token` to `to` every `interval` seconds from
+       * `firstAt`, `count` times (0: until cancelled). The vault pays each
+       * one itself when it is due; nobody else can change it.
+       */
+      type: "addRecurring";
+      account: string;
+      token: TokenSymbol;
+      to: string;
+      /** Stroops, integer string. */
+      amount: string;
+      /** Seconds between payments, at least 60. */
+      interval: number;
+      /** Unix seconds of the first payment; now or earlier means now. */
+      firstAt: number;
+      /** Number of payments; 0 for until cancelled. */
+      count: number;
+    }
+  | { type: "cancelRecurring"; account: string; /** Integer string. */ id: string }
+  | {
+      /**
+       * A limit order: swap `amountIn` of `tokenIn` in the pool as soon as
+       * that returns at least `minOut`, until `expiresAt`. The funds stay in
+       * the vault until it fills.
+       */
+      type: "placeOrder";
+      account: string;
+      tokenIn: SwapToken;
+      /** Stroops, integer strings. */
+      amountIn: string;
+      minOut: string;
+      /** Unix seconds. */
+      expiresAt: number;
+    }
+  | { type: "cancelOrder"; account: string; /** Integer string. */ id: string };
 
 /**
  * A vault call anyone may make, so the relayer submits it without a
@@ -179,7 +231,9 @@ export type Action =
 export type OpenCall =
   | { fn: "execute_transfer"; vault: string; /** Integer string. */ id: string }
   | { fn: "finish_guard_change"; vault: string }
-  | { fn: "finish_recovery"; vault: string; /** Base64 ML-DSA-65 public key. */ newPublicKey: string };
+  | { fn: "finish_recovery"; vault: string; /** Base64 ML-DSA-65 public key. */ newPublicKey: string }
+  | { fn: "pay_recurring"; vault: string; /** Integer string. */ id: string }
+  | { fn: "fill_order"; vault: string; /** Integer string. */ id: string };
 
 export interface DeployRequest {
   /** Base64 ML-DSA-65 public key. */
@@ -247,6 +301,7 @@ export interface ActivityItem {
    * treasury: a treasury changed its signers or threshold.
    * security: a waiting period, scheduled send, guardian or backup setting changed.
    * recovered: guardians handed the vault to a new key.
+   * plan: a repeating payment or limit order was set up or cancelled.
    */
   kind:
     | "in"
@@ -259,7 +314,8 @@ export interface ActivityItem {
     | "unsigned"
     | "treasury"
     | "security"
-    | "recovered";
+    | "recovered"
+    | "plan";
   token: TokenSymbol | null;
   /** Amount in stroops (integer string) for in / out, otherwise null. */
   amount: string | null;
@@ -387,31 +443,31 @@ export interface DocumentRecordsResponse {
 }
 
 export interface SwapQuoteResponse {
-  tokenIn: TokenSymbol;
-  tokenOut: TokenSymbol;
+  tokenIn: SwapToken;
+  tokenOut: SwapToken;
   /** Stroops, integer strings. */
   amountIn: string;
   amountOut: string;
   /** What the pool holds right now, in stroops. */
-  reserves: Record<TokenSymbol, string>;
+  reserves: Record<SwapToken, string>;
   /** Fee kept by the pool, in thousandths of the amount paid in. */
   feePerMille: number;
   /** The price feed's USD price per whole token, times 10^18 (integer strings). */
-  prices: Record<TokenSymbol, string>;
+  prices: Record<SwapToken, string>;
   /** When the feed produced each price, Unix seconds. */
-  priceUpdated: Record<TokenSymbol, number>;
+  priceUpdated: Record<SwapToken, number>;
 }
 
 /** The swap pool, and an account's part of it when one was asked for. */
 export interface SwapPoolResponse {
   /** What the pool holds, in stroops. */
-  reserves: Record<TokenSymbol, string>;
+  reserves: Record<SwapToken, string>;
   /** All pool shares out, integer string. */
   totalShares: string;
   /** The price feed's USD price per whole token, times 10^18 (integer strings). */
-  prices: Record<TokenSymbol, string>;
+  prices: Record<SwapToken, string>;
   /** When the feed produced each price, Unix seconds. */
-  priceUpdated: Record<TokenSymbol, number>;
+  priceUpdated: Record<SwapToken, number>;
   /** The pool stops trading on a price older than this, in seconds. */
   maxPriceAge: number;
   /** Fee on swaps and deposits, in thousandths. */
@@ -421,7 +477,7 @@ export interface SwapPoolResponse {
     /** Pool shares held, integer string. */
     shares: string;
     /** What those shares take out right now, in stroops. */
-    withdraw: Record<TokenSymbol, string>;
+    withdraw: Record<SwapToken, string>;
   };
 }
 
@@ -468,6 +524,48 @@ export interface SecurityResponse {
   hasBackup: boolean;
   /** False when the factory offers newer vault code (see the upgradeVault action). */
   upToDate: boolean;
+}
+
+export interface RecurringInfo {
+  /** Integer string. */
+  id: string;
+  token: TokenSymbol | null;
+  tokenContract: string;
+  to: string;
+  /** Stroops. */
+  amount: string;
+  /** Seconds between payments. */
+  interval: number;
+  /** Unix seconds the next payment is due. */
+  nextAt: number;
+  /** Payments still to make; 0 means until cancelled. */
+  remaining: number;
+}
+
+export interface OrderInfo {
+  /** Integer string. */
+  id: string;
+  pool: string;
+  tokenIn: SwapToken | null;
+  tokenOut: SwapToken | null;
+  /** Stroops. */
+  amountIn: string;
+  minOut: string;
+  /** Unix seconds. */
+  expiresAt: number;
+  /** What the pool would pay for it right now, in stroops; null without a price. */
+  quote: string | null;
+}
+
+/** A vault's repeating payments and limit orders. */
+export interface PlansResponse {
+  vault: string;
+  /** The relayer's clock, Unix seconds. */
+  now: number;
+  /** False when the vault runs older code without them (see the upgradeVault action). */
+  supported: boolean;
+  recurring: RecurringInfo[];
+  orders: OrderInfo[];
 }
 
 export interface BackupResponse {

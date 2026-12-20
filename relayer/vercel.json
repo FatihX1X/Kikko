@@ -4,5 +4,16 @@
   "installCommand": "cd .. && npm ci",
   "buildCommand": "npm run vercel-build",
   "outputDirectory": "public",
-  "rewrites": [{ "source": "/(.*)", "destination": "/api" }]
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/keeper",
+      "schedule": "0 6 * * *"
+    }
+  ]
 }

@@ -8,3 +8,4 @@ export * from "./documents.js";
 export * from "./agents.js";
 export * from "./actions.js";
 export * from "./passkey.js";
+export * from "./direct.js";

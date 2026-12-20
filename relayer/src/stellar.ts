@@ -174,8 +174,12 @@ export class Chain {
     if (res.pending) throw new RetryableError("Restoring contract data, try again shortly");
   }
 
-  /** Keeps ledger entries alive for at least `ledgers` more ledgers. */
-  async extendTtl(keys: xdr.LedgerKey[], ledgers: number, signer: Keypair) {
+  /**
+   * Keeps ledger entries alive for at least `ledgers` more ledgers. `maxFee`
+   * overrides this client's cap: the operator's own upkeep may cost more
+   * than one sponsored user action.
+   */
+  async extendTtl(keys: xdr.LedgerKey[], ledgers: number, signer: Keypair, maxFee = this.maxFee) {
     const source = await this.getAccount(signer.publicKey());
     const tx = new TransactionBuilder(source, { fee: INCLUSION_FEES[0], networkPassphrase: this.networkPassphrase })
       .setSorobanData(new SorobanDataBuilder().setReadOnly(keys).build())
@@ -183,7 +187,7 @@ export class Chain {
       .setTimeout(120)
       .build();
     const sim = await this.simulate(tx);
-    if (BigInt(sim.minResourceFee) > this.maxFee) throw new RejectedError("TTL extension too expensive");
+    if (BigInt(sim.minResourceFee) > maxFee) throw new RejectedError("TTL extension too expensive");
     const prepared = rpc.assembleTransaction(tx, sim).build();
     prepared.sign(signer);
     return this.send(prepared);
@@ -343,6 +347,12 @@ const KIKKO_ERRORS: Record<string, string> = {
   "124": "This key is not the one the trusted people approved",
   "125": "Not enough trusted people approve this key any more",
   "126": "The backup is too large",
+  "127": "Invalid repeating payment: check the amount, the recipient and the time between payments",
+  "128": "This vault already has the maximum number of repeating payments",
+  "129": "There is no such repeating payment (it may have finished or been cancelled)",
+  "130": "Invalid limit order: check the amounts and the end date",
+  "131": "This vault already has the maximum number of open orders",
+  "132": "There is no such order (it may have filled, run out of time or been cancelled)",
   "201": "Invalid treasury setup: check the signers and the number of approvals",
   "202": "Not enough approvals yet",
   "203": "An approval came from someone who is not a signer of this treasury",

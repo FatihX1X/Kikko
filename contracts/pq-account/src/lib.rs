@@ -15,10 +15,13 @@
 //! period, optionally only to listed recipients, and only until they expire.
 //!
 //! The `security` module adds a waiting period for large sends, recovery by
-//! guardians, a passkey backup and code updates.
+//! guardians, a passkey backup and code updates. The `plans` module adds
+//! repeating payments and swap limit orders that run without the owner.
 #![no_std]
 
+mod plans;
 mod security;
+pub use plans::*;
 pub use security::*;
 
 soroban_sdk::contractmeta!(key = "Description", val = "Kikko vault: an account that only moves funds with an ML-DSA-65 signature");
@@ -75,6 +78,10 @@ pub enum DataKey {
     Votes,
     Recovery,
     Backup,
+    Recurring,
+    NextRecurring,
+    Orders,
+    NextOrder,
 }
 
 #[contracterror]
@@ -110,6 +117,13 @@ pub enum AccountError {
     WrongRecoveryKey = 124,
     NotEnoughApprovals = 125,
     BackupTooLarge = 126,
+    // Repeating payments and limit orders.
+    InvalidRecurring = 127,
+    TooManyRecurring = 128,
+    UnknownRecurring = 129,
+    InvalidOrder = 130,
+    TooManyOrders = 131,
+    UnknownOrder = 132,
 }
 
 /// How much of one token an agent may send per period.
@@ -519,3 +533,5 @@ impl CustomAccountInterface for PqAccount {
 mod test;
 #[cfg(test)]
 mod security_test;
+#[cfg(test)]
+mod plans_test;

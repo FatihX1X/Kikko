@@ -40,14 +40,14 @@ function deployment(features = true): Deployment {
     relayer: "",
     factory: StrKey.encodeContract(Buffer.alloc(32, 7)),
     accountWasmHash: "00".repeat(32),
-    tokens: { XLM, USDC: StrKey.encodeContract(Buffer.alloc(32, 6)) },
+    tokens: { XLM, USDC: StrKey.encodeContract(Buffer.alloc(32, 6)), EURC: StrKey.encodeContract(Buffer.alloc(32, 4)) },
     usdcIssuer: "",
     ...(features
       ? {
           treasuryWasmHash: "11".repeat(32),
           records: StrKey.encodeContract(Buffer.alloc(32, 5)),
           swap: POOL,
-          features: { agents: true, treasury: true, records: true, swap: true },
+          features: { agents: true, treasury: true, records: true, swap: true, plans: true },
         }
       : {}),
   };
@@ -210,7 +210,7 @@ describe("treasury proposals", () => {
     await expect(r.propose(transfer)).rejects.toThrow(/treasury actions/);
 
     const plain = new Relayer(deployment(false), Keypair.random(), { payers: 1, friendbotUrl: null });
-    expect(plain.info().features).toEqual({ agents: false, treasury: false, records: false, swap: false });
+    expect(plain.info().features).toEqual({ plans: false, agents: false, treasury: false, records: false, swap: false });
     await expect(plain.propose(transfer)).rejects.toThrow(/not available/);
     await expect(plain.agents(VAULT)).rejects.toThrow(/not available/);
     await expect(plain.documentRecords("00".repeat(32))).rejects.toThrow(/not available/);
@@ -401,6 +401,107 @@ describe("vault security", () => {
   });
 });
 
+describe("repeating payments and limit orders", () => {
+  const EURC = StrKey.encodeContract(Buffer.alloc(32, 4));
+  function plansRelayer() {
+    const r = new Relayer(deployment(), Keypair.random(), { payers: 1, friendbotUrl: null });
+    r.isKikkoAccount = async (a: string) => a === VAULT;
+    const hostFunction = (r as unknown as { hostFunction(a: unknown): Promise<{ func: xdr.HostFunction; signer: string }> })
+      .hostFunction.bind(r);
+    return { r, hostFunction };
+  }
+  const later = () => Math.floor(Date.now() / 1000) + 3600;
+
+  it("builds them for the owner, in EURC too", async () => {
+    const { hostFunction } = plansRelayer();
+    const to = Keypair.random().publicKey();
+    const add = await hostFunction({ type: "addRecurring", account: VAULT, token: "EURC", to, amount: "50", interval: 2_592_000, firstAt: 0, count: 12 });
+    expect(add.signer).toBe(VAULT);
+    expect(callOf(add.func).fn).toBe("add_recurring");
+    expect(callOf(add.func).args.map((a) => scValToNative(a))).toEqual([EURC, to, 50n, 2_592_000n, 0n, 12]);
+    const expires = later();
+    const order = await hostFunction({ type: "placeOrder", account: VAULT, tokenIn: "USDC", amountIn: "100", minOut: "300", expiresAt: expires });
+    expect(callOf(order.func).fn).toBe("place_order");
+    expect(scValToNative(callOf(order.func).args[0])).toBe(POOL);
+    expect(scValToNative(callOf(order.func).args[4])).toBe(BigInt(expires));
+    expect(callOf((await hostFunction({ type: "cancelOrder", account: VAULT, id: "3" })).func).fn).toBe("cancel_order");
+    expect(callOf((await hostFunction({ type: "cancelRecurring", account: VAULT, id: "1" })).func).fn).toBe("cancel_recurring");
+  });
+
+  it("refuses bad ones before simulating", async () => {
+    const { hostFunction } = plansRelayer();
+    const to = Keypair.random().publicKey();
+    const ok = { type: "addRecurring", account: VAULT, token: "XLM", to, amount: "50", interval: 3600, firstAt: 0, count: 0 };
+    const order = { type: "placeOrder", account: VAULT, tokenIn: "XLM", amountIn: "10", minOut: "5", expiresAt: later() };
+    const bad = [
+      { ...ok, interval: 59 },
+      { ...ok, interval: 400 * 86_400 },
+      { ...ok, token: "BTC" },
+      { ...ok, to: VAULT },
+      { ...ok, amount: "0" },
+      { ...ok, count: -1 },
+      { ...ok, account: TREASURY },
+      { ...order, tokenIn: "EURC" },
+      { ...order, minOut: "0" },
+      { ...order, expiresAt: 5 },
+      { ...order, expiresAt: later() + 400 * 86_400 },
+      { type: "cancelOrder", account: VAULT, id: "x" },
+    ];
+    for (const action of bad) {
+      await expect(hostFunction(action), JSON.stringify(action).slice(0, 90)).rejects.toBeInstanceOf(BadRequest);
+    }
+  });
+
+  it("lists them, and the keeper pays what is due and fills what is reached", async () => {
+    const { r } = plansRelayer();
+    const now = Math.floor(Date.now() / 1000);
+    const f = r as unknown as Record<string, unknown>;
+    f.view = async (func: xdr.HostFunction) => {
+      const { fn, args } = callOf(func);
+      if (fn === "recurring")
+        return [
+          { id: 1n, token: EURC, to: VAULT, amount: 5n, interval: 60n, next_at: BigInt(now - 1), remaining: 0 },
+          { id: 2n, token: XLM, to: VAULT, amount: 5n, interval: 60n, next_at: BigInt(now + 999), remaining: 3 },
+        ];
+      if (fn === "orders")
+        return [
+          { id: 7n, pool: POOL, token_in: XLM, amount_in: 100n, min_out: 30n, expires_at: BigInt(now + 999) },
+          { id: 8n, pool: POOL, token_in: XLM, amount_in: 100n, min_out: 90n, expires_at: BigInt(now + 999) },
+          { id: 9n, pool: POOL, token_in: XLM, amount_in: 100n, min_out: 90n, expires_at: BigInt(now - 5) },
+        ];
+      if (fn === "quote") return BigInt(scValToNative(args[1])) / 2n;
+      throw new Error(fn);
+    };
+    const plans = await r.plans(VAULT);
+    expect(plans.supported).toBe(true);
+    expect(plans.recurring[0]).toMatchObject({ id: "1", token: "EURC", amount: "5", interval: 60, remaining: 0 });
+    expect(plans.orders[0]).toMatchObject({ id: "7", tokenIn: "XLM", tokenOut: "USDC", quote: "50" });
+
+    const ran: string[] = [];
+    r.runOpen = async (call) => {
+      ran.push(`${call.fn}:${(call as { id: string }).id}`);
+      return { hash: "ab".repeat(32), ledger: 1 };
+    };
+    expect(await r.runKeeper()).toEqual({ checked: 1, ran: 3 });
+    expect(ran).toEqual(["pay_recurring:1", "fill_order:7", "fill_order:9"]);
+  });
+
+  it("says so for vaults on older code, and runs only the open calls it knows", async () => {
+    const { r } = plansRelayer();
+    (r as unknown as Record<string, unknown>).view = async () => {
+      throw new Error("no such function");
+    };
+    expect(await r.plans(VAULT)).toMatchObject({ supported: false, recurring: [], orders: [] });
+    await expect(r.runOpen({ fn: "pay_recurring", vault: VAULT, id: "x" })).rejects.toBeInstanceOf(BadRequest);
+    await expect(r.runOpen({ fn: "fill_order", vault: TREASURY, id: "1" })).rejects.toBeInstanceOf(BadRequest);
+  });
+
+  it("explains plan errors", () => {
+    expect(simulationMessage("HostError: Error(Contract, #127)")).toMatch(/repeating payment/i);
+    expect(simulationMessage("HostError: Error(Contract, #130)")).toMatch(/order/i);
+  });
+});
+
 describe("vaults from before an update", () => {
   const OLD = StrKey.encodeContract(Buffer.alloc(32, 2));
   const OLD_FACTORY = StrKey.encodeContract(Buffer.alloc(32, 1));
@@ -422,7 +523,7 @@ describe("vaults from before an update", () => {
   it("lists them with what they hold", async () => {
     const { r } = relayer();
     expect(await r.legacyVaults("ab".repeat(32))).toEqual({
-      vaults: [{ address: OLD, balances: { XLM: "2690094048", USDC: "2690094048" } }],
+      vaults: [{ address: OLD, balances: { XLM: "2690094048", USDC: "2690094048", EURC: "2690094048" } }],
     });
     await expect(r.legacyVaults("nope")).rejects.toBeInstanceOf(BadRequest);
   });

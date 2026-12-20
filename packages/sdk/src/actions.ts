@@ -5,7 +5,8 @@ import { fromBase64, fromHex } from "./keys.js";
 
 /** The contract ids an action refers to by name. */
 export interface ActionContext {
-  tokens: Record<TokenSymbol, string>;
+  /** Token contract ids; a deployment may not have every token yet. */
+  tokens: Partial<Record<TokenSymbol, string>>;
   /** The signed-records registry, for document actions. */
   records?: string;
   /** The swap pool, for swaps. */
@@ -22,6 +23,13 @@ export interface ActionCall {
 }
 
 const address = (a: string) => nativeToScVal(a, { type: "address" });
+
+/** The contract id of a token, or an error when the deployment has no such token. */
+export function tokenContract(ctx: ActionContext, symbol: TokenSymbol): string {
+  const id = ctx.tokens[symbol];
+  if (!id) throw new Error("Unsupported token");
+  return id;
+}
 const i128 = (v: string) => nativeToScVal(BigInt(v), { type: "i128" });
 const u64 = (v: string | number) => nativeToScVal(BigInt(v), { type: "u64" });
 const bytes32 = (hex: string) => {
@@ -47,6 +55,10 @@ export function actionSigner(action: Action): string {
     case "cancelRecovery":
     case "setBackup":
     case "upgradeVault":
+    case "addRecurring":
+    case "cancelRecurring":
+    case "placeOrder":
+    case "cancelOrder":
     case "rotate":
     case "addAgent":
     case "revokeAgent":
@@ -68,7 +80,7 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
   switch (action.type) {
     case "transfer":
       return {
-        contract: ctx.tokens[action.token],
+        contract: tokenContract(ctx, action.token),
         fn: "transfer",
         args: [address(action.from), address(action.to), i128(action.amount)],
       };
@@ -85,7 +97,7 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
         args: [
           xdr.ScVal.scvBytes(fromBase64(action.publicKey)),
           xdr.ScVal.scvVec(
-            action.limits.map((l) => scStruct({ amount: i128(l.amount), token: address(ctx.tokens[l.token]) })),
+            action.limits.map((l) => scStruct({ amount: i128(l.amount), token: address(tokenContract(ctx, l.token)) })),
           ),
           xdr.ScVal.scvVec(action.recipients.map(address)),
           xdr.ScVal.scvU32(action.periodLedgers),
@@ -120,8 +132,7 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
       return { contract: action.treasury, fn: "set_threshold", args: [xdr.ScVal.scvU32(action.threshold)] };
     case "swap": {
       if (!ctx.swap) throw new Error("No swap pool on this deployment");
-      const tokenIn = ctx.tokens[action.tokenIn];
-      if (!tokenIn) throw new Error("Unsupported token");
+      const tokenIn = tokenContract(ctx, action.tokenIn);
       return {
         contract: ctx.swap,
         fn: "swap",
@@ -141,8 +152,8 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
       const pool = ctx.swap;
       // The pool takes each token it is given, in pool order (XLM, then USDC), under the deposit.
       const legs: [string, string][] = [
-        [ctx.tokens.XLM, action.amountXlm],
-        [ctx.tokens.USDC, action.amountUsdc],
+        [tokenContract(ctx, "XLM"), action.amountXlm],
+        [tokenContract(ctx, "USDC"), action.amountUsdc],
       ];
       return {
         contract: pool,
@@ -171,7 +182,7 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
         fn: "set_guard",
         args: [
           xdr.ScVal.scvVec(
-            action.limits.map((l) => scStruct({ amount: i128(l.amount), token: address(ctx.tokens[l.token]) })),
+            action.limits.map((l) => scStruct({ amount: i128(l.amount), token: address(tokenContract(ctx, l.token)) })),
           ),
           u64(action.delay),
         ],
@@ -182,7 +193,7 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
       return {
         contract: action.account,
         fn: "schedule_transfer",
-        args: [address(ctx.tokens[action.token]), address(action.to), i128(action.amount)],
+        args: [address(tokenContract(ctx, action.token)), address(action.to), i128(action.amount)],
       };
     case "cancelTransfer":
       return { contract: action.account, fn: "cancel_transfer", args: [u64(action.id)] };
@@ -208,6 +219,34 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
       return { contract: action.account, fn: "set_backup", args: [xdr.ScVal.scvBytes(fromBase64(action.data))] };
     case "upgradeVault":
       return { contract: action.account, fn: "upgrade", args: [] };
+    case "addRecurring": {
+      const token = tokenContract(ctx, action.token);
+      return {
+        contract: action.account,
+        fn: "add_recurring",
+        args: [
+          address(token),
+          address(action.to),
+          i128(action.amount),
+          u64(action.interval),
+          u64(action.firstAt),
+          xdr.ScVal.scvU32(action.count),
+        ],
+      };
+    }
+    case "cancelRecurring":
+      return { contract: action.account, fn: "cancel_recurring", args: [u64(action.id)] };
+    case "placeOrder": {
+      if (!ctx.swap) throw new Error("No swap pool on this deployment");
+      const tokenIn = tokenContract(ctx, action.tokenIn);
+      return {
+        contract: action.account,
+        fn: "place_order",
+        args: [address(ctx.swap), address(tokenIn), i128(action.amountIn), i128(action.minOut), u64(action.expiresAt)],
+      };
+    }
+    case "cancelOrder":
+      return { contract: action.account, fn: "cancel_order", args: [u64(action.id)] };
     default:
       throw new Error("Unsupported action");
   }
@@ -226,6 +265,10 @@ export function openCall(call: OpenCall): ActionCall {
         fn: "finish_recovery",
         args: [xdr.ScVal.scvBytes(fromBase64(call.newPublicKey))],
       };
+    case "pay_recurring":
+      return { contract: call.vault, fn: "pay_recurring", args: [u64(call.id)] };
+    case "fill_order":
+      return { contract: call.vault, fn: "fill_order", args: [u64(call.id)] };
     default:
       throw new Error("Unsupported call");
   }
