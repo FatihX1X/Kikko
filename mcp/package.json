@@ -1,0 +1,23 @@
+{
+  "name": "@kikko/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP server that lets Claude use a Kikko vault through a limited agent key",
+  "bin": {
+    "kikko-mcp": "./src/main.ts"
+  },
+  "scripts": {
+    "start": "node --import tsx src/main.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@kikko/sdk": "0.1.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@stellar/stellar-sdk": "^17.5.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  }
+}

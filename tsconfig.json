@@ -25,6 +25,8 @@
     "relayer/api",
     "relayer/test",
     "scripts",
-    "examples"
+    "examples",
+    "mcp/src",
+    "mcp/test"
   ]
 }

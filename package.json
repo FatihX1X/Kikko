@@ -5,14 +5,15 @@
   "workspaces": [
     "packages/sdk",
     "relayer",
-    "app"
+    "app",
+    "mcp"
   ],
   "scripts": {
     "build:contracts": "cd contracts && stellar contract build --optimize=false",
     "test:contracts": "cd contracts && cargo test",
     "test:sdk": "npm test -w @kikko/sdk",
     "test:relayer": "npm test -w @kikko/relayer",
-    "test": "npm run test:sdk && npm run test:relayer && npm run test:app && npm run test:agent && npm run test:contracts",
+    "test": "npm run test:sdk && npm run test:relayer && npm run test:app && npm run test:agent && npm run test:mcp && npm run test:contracts",
     "deploy:testnet": "node --env-file-if-exists=relayer/.env --import tsx scripts/deploy-testnet.ts",
     "deploy:swap": "node --env-file-if-exists=relayer/.env --import tsx scripts/deploy-swap.ts",
     "e2e": "node --import tsx scripts/e2e-testnet.ts",
@@ -25,7 +26,10 @@
     "test:app": "npm test -w @kikko/app",
     "test:agent": "vitest run --root examples/agent",
     "upgrade:testnet": "node --env-file-if-exists=relayer/.env --import tsx scripts/upgrade-testnet.ts",
-    "e2e:plans": "node --import tsx scripts/e2e-plans.ts"
+    "e2e:plans": "node --import tsx scripts/e2e-plans.ts",
+    "mcp": "node --env-file-if-exists=mcp/.env --import tsx mcp/src/main.ts",
+    "test:mcp": "npm test -w @kikko/mcp",
+    "e2e:mcp": "node --env-file-if-exists=examples/agent/.env --import tsx mcp/test/smoke.live.ts"
   },
   "devDependencies": {
     "tsx": "^4.23.15",
