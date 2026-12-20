@@ -88,8 +88,8 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
           key exists for it.
         </Step>
         <Step n={3} icon="deposit" title="You put money in">
-          Send XLM or USDC from any Stellar wallet, or move a whole existing account into your vault in one
-          step.
+          Send XLM, USDC or EURC from any Stellar wallet, or move a whole existing account into your vault in
+          one step. Or skip the 24 words entirely and start with your fingerprint or face.
         </Step>
         <Step n={4} icon="send" title="You approve, we pay the fee">
           When you send, your browser signs the payment. Our service pays the network fee and passes it on.
@@ -164,9 +164,22 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
           <Feature icon="move" title="Move an old account">
             Bring the funds of a normal Stellar wallet into a vault with one approval.
           </Feature>
-          <Feature icon="spark" title="Agent keys">
+          <Feature icon="spark" title="Use it from Claude">
+            Ask Claude to pay, swap or set up a weekly payment. It uses an agent key with your limits, and the vault
+            refuses anything past them.
+          </Feature>
+          <Feature icon="key" title="Agent keys">
             Give a program or a helper a separate key with a spending limit, an end date and, if you want, a
             list of who it may pay.
+          </Feature>
+          <Feature icon="clock" title="Repeating payments">
+            Rent or an allowance: approve once, and it pays the same amount every day, week or month.
+          </Feature>
+          <Feature icon="refresh" title="Price orders">
+            Sell XLM for USDC, or the other way round, once the market reaches the price you chose.
+          </Feature>
+          <Feature icon="book" title="Address book">
+            Save the people you pay by name. The list stays in this browser.
           </Feature>
           <Feature icon="users" title="Shared treasury">
             A team account where, for example, any 2 of 3 people must approve before money moves.
@@ -187,10 +200,16 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
             Lost your 24 words? People you chose can together hand your vault to a new key.
           </Feature>
           <Feature icon="key" title="Fingerprint or face">
-            Unlock with your device's own lock, and bring your vault to a new device with your passkey.
+            Start a vault with just a passkey, unlock with your device's own lock, and bring your vault to a new
+            device with it.
           </Feature>
           <Feature icon="swap" title="Swap at the market price">
             Trade XLM and USDC inside your vault at Chainlink's market price, or add to the pool and earn its fees.
+            Your balance is valued at the same prices.
+          </Feature>
+          <Feature icon="wallet" title="Withdraw without Kikko">
+            If our service is ever down, pay the small network fee yourself from any Stellar account and take
+            your money out.
           </Feature>
         </div>
       </div>
@@ -224,7 +243,17 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
           </Qa>
           <Qa q="What happens if the Kikko service stops?">
             Your vault is a program on Stellar, not a record in our database, so your funds stay where they
-            are. The service is a helper that pays fees, not the owner of your vault.
+            are. The service is a helper that pays fees, not the owner of your vault. <b>Withdraw without Kikko</b>{" "}
+            in Settings takes your money out with a fee you pay yourself.
+          </Qa>
+          <Qa q="Can Claude empty my vault?">
+            No. Claude only gets an agent key, and the vault itself checks each request: allowed tokens, your limit
+            per day or week, the people it may pay and an end date. It cannot touch your own key, your trusted people
+            or plans you made. You can remove the key in one click.
+          </Qa>
+          <Qa q="Who pays my repeating payments when I'm offline?">
+            Anyone may trigger a payment once it is due, but only to the person and amount you signed. The Kikko
+            service does it for you; your daily limit still applies.
           </Qa>
           <Qa q="Is this real money?">
             Not yet. Kikko runs on the Stellar test network, where coins have no value. Do not send real funds.
@@ -254,11 +283,15 @@ const TOC = [
   ["relayer", "The relayer and trust"],
   ["contexts", "Domain separation"],
   ["agents", "Agent keys"],
+  ["claude", "Claude (MCP)"],
+  ["swap", "Prices and the swap pool"],
+  ["plans", "Repeating payments and orders"],
   ["treasury", "N-of-M treasury"],
   ["records", "Signed records"],
   ["migrate", "Migration and rotation"],
   ["security", "Waiting period and recovery"],
   ["passkey", "Passkeys"],
+  ["direct", "Without the Kikko service"],
   ["sizes", "Sizes and costs"],
 ] as const;
 
@@ -276,8 +309,9 @@ function Detailed() {
 
       <Section id="arch" n="01" title="Architecture">
         <p className="muted">
-          Kikko has three parts. Keys and signing live only in the browser. A small relayer builds and pays for
-          transactions. Four Soroban contracts on Stellar hold the rules and the money.
+          Kikko has three parts. Keys and signing live only in the browser (or, for an agent key, in the program
+          that holds it, such as the Kikko MCP server for Claude). A small relayer builds and pays for
+          transactions. Five Soroban contracts on Stellar hold the rules and the money.
         </p>
         <div className="hiw-arch">
           <div className="hiw-node">
@@ -331,6 +365,9 @@ function Detailed() {
               </li>
               <li>
                 <code>pq-records</code> document hashes
+              </li>
+              <li>
+                <code>pq-swap</code> pool at Chainlink prices
               </li>
             </ul>
           </div>
@@ -485,11 +522,18 @@ function Detailed() {
           stolen or misbehaving agent key can never go past them.
         </p>
         <ul className="hiw-list">
-          <li>Only token transfers out of this vault, and only of allowed tokens (up to 4).</li>
-          <li>A spending limit per token per period; the period resets on its own.</li>
-          <li>An optional list of allowed recipients (up to 10).</li>
+          <li>Allowed tokens (up to 4), each with a spending limit per period; the period resets on its own.</li>
+          <li>An optional list of allowed recipients (up to 10). Adding the swap pool lets it swap and add or remove liquidity.</li>
+          <li>
+            It may call <code>transfer</code>, the pool's <code>swap</code>, <code>deposit</code> and{" "}
+            <code>withdraw</code>, and set up its own repeating payments and price orders. Every token that leaves is
+            charged to its limit, also each time one of its plans pays out.
+          </li>
           <li>An expiry ledger; at most about 6 months. Up to 10 agents per vault.</li>
-          <li>The owner can revoke an agent at any time. Agents cannot add agents, rotate keys or sign anything else.</li>
+          <li>
+            The owner can revoke an agent at any time, which also ends its plans. An agent cannot add agents, rotate
+            keys, touch the owner's plans or sign anything else.
+          </li>
         </ul>
         <p className="muted small">
           An agent holds no XLM and has no Stellar account: it only signs, and the relayer pays. The repository
@@ -497,7 +541,70 @@ function Detailed() {
         </p>
       </Section>
 
-      <Section id="treasury" n="08" title="N-of-M treasury">
+      <Section id="claude" n="08" title="Claude, through the Model Context Protocol">
+        <Flow
+          items={[
+            { label: "You ask Claude", sub: '"pay Mom 20 USDC"' },
+            { label: "Kikko MCP server", sub: "on your computer" },
+            { label: "Agent key signs", sub: 'ML-DSA-65, "kikko:agent:v1"' },
+            { label: "Relayer pays the fee", sub: "same allowlist" },
+            { label: "Vault checks policy", sub: "on chain" },
+          ]}
+        />
+        <ul className="hiw-list">
+          <li>
+            <code>mcp/</code> is an MCP server over stdio for Claude Code and Claude Desktop. It holds one agent key
+            and offers 16 tools: balances, prices, history, send, payment links, swap, pool, repeating payments and
+            price orders.
+          </li>
+          <li>
+            Before signing it checks the request against the key's policy and explains a refusal in plain words. That
+            is a courtesy: the vault contract runs the same checks and is what actually enforces them.
+          </li>
+          <li>
+            The key never leaves your computer. The app's <b>Use with Claude</b> page writes the exact setup command
+            for you.
+          </li>
+        </ul>
+      </Section>
+
+      <Section id="swap" n="09" title="Prices and the swap pool">
+        <ul className="hiw-list">
+          <li>
+            <code>pq-swap</code> is an XLM/USDC pool that trades at the <b>Chainlink</b> price on Stellar, not at the
+            ratio of its reserves, with a 0.3% fee that goes to liquidity providers. A stale or missing price stops
+            trading instead of guessing.
+          </li>
+          <li>
+            Anyone can add both tokens and receive pool shares; withdrawing returns their part of the reserves,
+            fees included.
+          </li>
+          <li>
+            The wallet values balances at the same feed (XLM, USDC and EURC), so a swap never makes your total look
+            larger than it is.
+          </li>
+        </ul>
+      </Section>
+
+      <Section id="plans" n="10" title="Repeating payments and price orders">
+        <ul className="hiw-list">
+          <li>
+            <b>Repeating payments</b> live in the vault: token, recipient, amount, interval and how many times. The
+            owner signs once. After that anyone may call <code>pay_recurring</code> when one is due; the vault pays only
+            what was signed, and the daily limit still applies.
+          </li>
+          <li>
+            <b>Price orders</b> sell a fixed amount on the pool once it returns at least the minimum you set.{" "}
+            <code>fill_order</code> is also open to anyone, and the vault checks the swap's result itself.
+          </li>
+          <li>
+            The relayer runs a keeper that triggers due payments and fillable orders. Plans can be cancelled at any
+            time, and plans made by an agent end when the agent expires or is revoked.
+          </li>
+        </ul>
+      </Section>
+
+      <Section id="treasury" n="11" title="N-of-M treasury">
         <ul className="hiw-list">
           <li>A separate account contract controlled by M ML-DSA-65 keys (up to 10), of which any N must approve.</li>
           <li>
@@ -513,7 +620,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="records" n="09" title="Signed records and public verification">
+      <Section id="records" n="12" title="Signed records and public verification">
         <Flow
           items={[
             { label: "Your file", sub: "stays on your device" },
@@ -536,7 +643,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="migrate" n="10" title="Migration and key rotation">
+      <Section id="migrate" n="13" title="Migration and key rotation">
         <ul className="hiw-list">
           <li>
             <b>Migration:</b> the factory's <code>migrate</code> moves several token balances from a classic{" "}
@@ -551,7 +658,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="security" n="11" title="Waiting period and recovery">
+      <Section id="security" n="14" title="Waiting period and recovery">
         <ul className="hiw-list">
           <li>
             <b>Daily limit:</b> the vault checks every signature it accepts, the owner's and its agents', against a
@@ -579,7 +686,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="passkey" n="12" title="Passkeys">
+      <Section id="passkey" n="15" title="Passkeys">
         <ul className="hiw-list">
           <li>
             A passkey never signs for the vault: the vault only accepts ML-DSA. Kikko uses the passkey's PRF
@@ -596,7 +703,21 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="sizes" n="13" title="Sizes and costs">
+      <Section id="direct" n="16" title="Without the Kikko service">
+        <ul className="hiw-list">
+          <li>
+            Any Stellar account can submit a vault transaction; the relayer is just a convenient one. The{" "}
+            <b>Withdraw without Kikko</b> page builds the transfer in the browser, simulates it against public Stellar
+            RPC, has your vault key sign it, and lets an account you choose pay the fee.
+          </li>
+          <li>
+            A passkey quick-start vault keeps its sealed phrase on the vault itself, so even that needs nothing from
+            Kikko to open.
+          </li>
+        </ul>
+      </Section>
+
+      <Section id="sizes" n="17" title="Sizes and costs">
         <div className="hiw-table" role="table">
           <div className="hiw-tr hiw-th" role="row">
             <span role="columnheader" />

@@ -2981,28 +2981,16 @@ input[type="file"] {
   }
 }
 
-/* On a desktop screen tall enough, the welcome fits the window. */
+/* On a desktop screen tall enough, the welcome fills the first screen; the
+   rest of the landing follows below it. */
 @media (min-width: 900px) and (min-height: 600px) {
-  .shell:has(.welcome) {
-    height: 100vh;
-    height: 100dvh;
-    min-height: 0;
-  }
-  .shell:has(.welcome) main {
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-  }
-  .shell:has(.welcome) .footer {
-    margin-top: 0;
-    padding-top: 12px;
-    padding-bottom: 14px;
-  }
   .welcome.page {
     width: 100%;
+    min-height: calc(100vh - 64px);
+    min-height: calc(100dvh - 64px);
     padding-top: 20px;
     padding-bottom: 20px;
+    align-content: center;
   }
 }
 
@@ -3164,4 +3152,414 @@ input[type="file"] {
 .error-text {
   color: var(--bad, #b3261e);
   font-size: 0.85rem;
+}
+
+/* ==========================================================================
+   Landing below the fold: features, the Claude band, the trust steps
+   ========================================================================== */
+
+.scroll-cue {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  min-height: 44px;
+  padding: 0 4px;
+  font-size: 0.86rem;
+  color: var(--muted);
+  text-decoration: none;
+  animation: rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) 0.9s backwards;
+}
+.scroll-cue .icon {
+  animation: cue-bob 2.4s ease-in-out 1.6s infinite;
+}
+.scroll-cue:hover {
+  color: var(--pine);
+}
+.scroll-cue:focus-visible {
+  outline: 2px solid var(--pine-soft);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+@keyframes cue-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(3px); }
+}
+
+.landing {
+  position: relative;
+  z-index: 1;
+  scroll-margin-top: 64px;
+}
+.landing-section {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: clamp(56px, 9vw, 104px) 20px;
+}
+.landing-head {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 640px;
+  margin-bottom: 40px;
+}
+.landing-head h2,
+.landing-claude h2 {
+  font-size: clamp(1.6rem, 3.2vw, 2.25rem);
+  line-height: 1.3;
+}
+.landing-head p {
+  max-width: 58ch;
+}
+.landing-kicker {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pine);
+}
+
+.landing-features {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+  background: rgba(251, 252, 250, 0.86);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.landing-feature {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 24px 22px 26px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  transition: background 0.2s;
+}
+.landing-feature:hover {
+  background: rgba(26, 99, 64, 0.04);
+}
+.landing-feature strong {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.98rem;
+}
+.landing-feature p,
+.landing-steps p {
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+.landing-feature-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid var(--line-2);
+  color: var(--pine);
+  background: var(--surface);
+  transition: transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1.3);
+}
+.landing-feature:hover .landing-feature-icon {
+  transform: rotate(-8deg) scale(1.06);
+}
+.landing-tag {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--pine-deep);
+  background: var(--pine-wash);
+}
+
+/* The dark pine band: the one loud moment on the page. */
+.landing-claude {
+  position: relative;
+  color: #e9f1ec;
+  background:
+    radial-gradient(120% 140% at 85% 0%, rgba(36, 135, 90, 0.45), transparent 55%),
+    radial-gradient(90% 120% at 0% 100%, rgba(10, 40, 26, 0.9), transparent 60%),
+    var(--pine-deep);
+  overflow: hidden;
+}
+.landing-claude::before {
+  /* the shell lattice, faintly, as a texture */
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0.08;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='52' height='90' viewBox='0 0 52 90'%3E%3Cpath d='M26 0l26 15v30L26 60 0 45V15zM26 60v30M0 45l-26 15M52 45l26 15' fill='none' stroke='%23fff' stroke-width='1'/%3E%3C/svg%3E");
+}
+.landing-claude-inner {
+  position: relative;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: clamp(56px, 9vw, 104px) 20px;
+  display: grid;
+  gap: 40px;
+  align-items: center;
+}
+.landing-claude p {
+  color: rgba(233, 241, 236, 0.82);
+  max-width: 54ch;
+}
+.landing-claude .landing-kicker {
+  color: #9fd6b8;
+}
+.landing-claude-points {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.92rem;
+}
+.landing-claude-points li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.landing-claude-points .icon {
+  color: #9fd6b8;
+}
+.landing-claude .btn-primary {
+  background: #f3f5f1;
+  color: var(--pine-deep);
+  border-color: #f3f5f1;
+}
+.landing-claude .btn-primary:hover:not(:disabled) {
+  background: #fff;
+  border-color: #fff;
+}
+.landing-claude .btn-primary:focus-visible {
+  outline: 2px solid #9fd6b8;
+  outline-offset: 2px;
+}
+@media (min-width: 900px) {
+  .landing-claude-inner {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 64px;
+  }
+}
+
+.landing-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+}
+.landing-steps li {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 26px 22px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(251, 252, 250, 0.9);
+}
+.landing-step-n {
+  position: absolute;
+  top: 14px;
+  right: 18px;
+  font-family: var(--serif);
+  font-size: 2.4rem;
+  line-height: 1;
+  color: var(--line-2);
+}
+.landing-cta {
+  margin-top: 40px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 22px 24px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--pine);
+  border-radius: 10px;
+  background: rgba(251, 252, 250, 0.92);
+}
+
+.reveal {
+  opacity: 0;
+  transform: translateY(14px);
+  transition: opacity 0.6s cubic-bezier(0.2, 0.8, 0.2, 1), transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.reveal.in {
+  opacity: 1;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .reveal {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ==========================================================================
+   Use with Claude
+   ========================================================================== */
+
+.claude-page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.claude-hero {
+  display: grid;
+  gap: 32px;
+  align-items: center;
+  padding: 8px 0 12px;
+}
+.claude-hero h1 {
+  font-size: clamp(1.9rem, 3.8vw, 2.6rem);
+}
+@media (min-width: 900px) {
+  .claude-hero {
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    gap: 48px;
+  }
+}
+.claude-grid {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+}
+.checks-no .icon {
+  color: var(--shu);
+}
+
+.claude-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 24px 48px -30px rgba(20, 73, 47, 0.4);
+}
+.landing-claude .claude-chat {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(251, 252, 250, 0.97);
+  color: var(--ink);
+}
+.bubble {
+  max-width: 88%;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  animation: rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+.bubble:nth-child(2) { animation-delay: 0.15s; }
+.bubble:nth-child(3) { animation-delay: 0.3s; }
+.bubble:nth-child(4) { animation-delay: 0.45s; }
+.bubble-user {
+  align-self: flex-end;
+  background: var(--pine);
+  color: var(--accent-ink);
+  border-bottom-right-radius: 4px;
+}
+.bubble-claude {
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--well);
+  color: var(--ink);
+  border-bottom-left-radius: 4px;
+}
+.bubble-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--pine-deep);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--pine-wash);
+}
+
+.claude-setup-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.claude-step {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 14px;
+}
+.claude-step-n {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  font-family: var(--serif);
+  font-size: 1rem;
+  color: var(--pine);
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+}
+.claude-step .stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.claude-cmd {
+  max-height: none;
+  font-size: 0.78rem;
+}
+.claude-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.86rem;
+  color: var(--ink-2);
+}
+.claude-prompts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.claude-prompts li {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 0.86rem;
+  color: var(--ink-2);
+}
+.claude-link {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--pine);
+}
+.claude-setup .claude-setup-steps {
+  margin-top: 12px;
 }
