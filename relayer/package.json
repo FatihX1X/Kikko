@@ -7,7 +7,7 @@
     "dev": "node --env-file-if-exists=.env --import tsx src/server.ts",
     "start": "node --env-file-if-exists=.env --import tsx src/server.ts",
     "test": "vitest run",
-    "vercel-build": "esbuild ../packages/sdk/src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=../packages/sdk/dist/index.js && esbuild ../mcp/src/server.ts --bundle --platform=node --format=esm --packages=external --outfile=../mcp/dist/server.js && cd ../packages/sdk && npm pkg delete exports && npm pkg set main=dist/index.js && cd ../../mcp && npm pkg set exports./server=./dist/server.js"
+    "vercel-build": "esbuild ../packages/sdk/src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=../packages/sdk/dist/index.js && esbuild ../mcp/src/server.ts --bundle --platform=node --format=esm --packages=external --outfile=../mcp/dist/server.js && cd ../packages/sdk && npm pkg delete exports && npm pkg set main=dist/index.js && cd ../../mcp && node -e \"const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.exports={'./server':'./dist/server.js'};fs.writeFileSync('package.json',JSON.stringify(p,null,2))\""
   },
   "dependencies": {
     "@kikko/sdk": "0.1.0",
