@@ -1,5 +1,6 @@
 import express, { type NextFunction, type Request, type Response } from "express";
 import { BadRequest, Relayer } from "./relayer.js";
+import { mcpRoutes, type McpOptions } from "./mcp.js";
 import { RejectedError, RetryableError } from "./stellar.js";
 
 /**
@@ -46,7 +47,8 @@ function limit(perIp: Limiter, global?: Limiter) {
   };
 }
 
-export function createApp(relayer: Relayer) {
+/** `mcp` turns on Kikko for Claude at /mcp, with its sign-in. */
+export function createApp(relayer: Relayer, opts: { mcp?: McpOptions } = {}) {
   const app = express();
   // Only trust X-Forwarded-For from a known number of proxies in front of us;
   // trusting it blindly would let any client pick its own IP.
@@ -64,8 +66,9 @@ export function createApp(relayer: Relayer) {
   app.use(express.json({ limit: "64kb" }));
   app.use((req, res, next) => {
     res.setHeader("access-control-allow-origin", "*");
-    res.setHeader("access-control-allow-headers", "content-type");
-    res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+    res.setHeader("access-control-allow-headers", "content-type, authorization, mcp-protocol-version, mcp-session-id");
+    res.setHeader("access-control-allow-methods", "GET, POST, DELETE, OPTIONS");
+    res.setHeader("access-control-expose-headers", "www-authenticate, mcp-session-id");
     if (req.method === "OPTIONS") return res.sendStatus(204);
     next();
   });
@@ -146,6 +149,7 @@ export function createApp(relayer: Relayer) {
     submitLimit,
     handle((req) => relayer.submit(req.body?.action, req.body?.authEntries)),
   );
+  if (opts.mcp) app.use(mcpRoutes(relayer, opts.mcp));
   app.use((_req, res) => res.status(404).json({ error: "Not found" }));
   return app;
 }

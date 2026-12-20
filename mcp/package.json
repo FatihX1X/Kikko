@@ -19,5 +19,8 @@
   },
   "devDependencies": {
     "vitest": "^5.1.2"
+  },
+  "exports": {
+    "./server": "./src/server.ts"
   }
 }

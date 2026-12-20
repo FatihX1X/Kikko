@@ -7,7 +7,8 @@ import { createApp } from "../src/app.js";
 import { loadRelayerKey } from "../src/config.js";
 import { Relayer } from "../src/relayer.js";
 
-const relayer = new Relayer(deployment, loadRelayerKey(), {
+const key = loadRelayerKey();
+const relayer = new Relayer(deployment, key, {
   payers: Number(process.env.RELAYER_PAYERS ?? 4),
   // Only /tmp is writable in a function.
   activityFile: process.env.ACTIVITY_FILE ?? "/tmp/activity.json",
@@ -17,7 +18,10 @@ const relayer = new Relayer(deployment, loadRelayerKey(), {
 // Log and keep serving: a background job failing must not take the API down.
 process.on("unhandledRejection", (e) => console.error("[relayer] unhandled rejection:", e));
 
-const app = createApp(relayer);
+// Kikko for Claude lives at /mcp: https://kikko-relayer.vercel.app/mcp
+const app = createApp(relayer, {
+  mcp: { secret: key.rawSecretKey(), appUrl: process.env.KIKKO_APP_URL, publicUrl: process.env.KIKKO_RELAYER_PUBLIC_URL },
+});
 // Funds the payers once per instance; the background jobs then run while it stays warm.
 const ready = relayer.start().catch((e) => console.error("[relayer] start failed:", e));
 

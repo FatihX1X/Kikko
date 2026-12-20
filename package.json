@@ -31,7 +31,8 @@
     "mcp": "node --env-file-if-exists=mcp/.env mcp/kikko-mcp.mjs",
     "test:mcp": "npm test -w @kikko/mcp",
     "e2e:mcp": "node --env-file-if-exists=examples/agent/.env --import tsx mcp/test/smoke.live.ts",
-    "e2e:agent": "node --import tsx scripts/e2e-agent.ts"
+    "e2e:agent": "node --import tsx scripts/e2e-agent.ts",
+    "e2e:connect": "node --import tsx scripts/e2e-connect.ts"
   },
   "devDependencies": {
     "tsx": "^4.23.15",
