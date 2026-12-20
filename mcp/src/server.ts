@@ -10,7 +10,10 @@ import {
   type AgentInfo,
   type AgentKey,
   type AgentsResponse,
+  type DepositQuoteResponse,
   type PlansResponse,
+  type PricesResponse,
+  type SwapPoolResponse,
   type RelayerInfo,
   type SubmitResponse,
   type SwapQuoteResponse,
@@ -27,6 +30,9 @@ export interface KikkoApi {
   agents(vault: string): Promise<AgentsResponse>;
   plans(vault: string): Promise<PlansResponse>;
   swapQuote(tokenIn: "XLM" | "USDC", amountIn: string): Promise<SwapQuoteResponse>;
+  swapPool(account?: string): Promise<SwapPoolResponse>;
+  depositQuote(amountXlm: string, amountUsdc: string): Promise<DepositQuoteResponse>;
+  prices(): Promise<PricesResponse>;
   executeAsAgent(action: Action, vault: string, agent: PqKeypair, networkPassphrase: string): Promise<SubmitResponse>;
 }
 
@@ -87,6 +93,35 @@ export function resolveRecipient(to: string, contacts: Record<string, string> = 
   throw new Error(`"${to}" is neither a Stellar address nor a saved contact`);
 }
 
+const ONE = 10_000_000n;
+const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
+
+/** Parses a decimal amount into stroops; throws a readable error. */
+export function parseAmount(amount: string): bigint {
+  let stroops: bigint;
+  try {
+    stroops = BigInt(toStroops(amount.trim()));
+  } catch {
+    throw new Error(`"${amount}" is not an amount`);
+  }
+  if (stroops <= 0n) throw new Error("The amount must be greater than zero.");
+  return stroops;
+}
+
+/**
+ * The least a price order must get back, from a price in USDC per XLM:
+ * selling XLM gets amount × price USDC, buying XLM gets amount ÷ price XLM.
+ * Rounded up so it never fills below the price.
+ */
+export function orderMinOut(tokenIn: "XLM" | "USDC", amountIn: bigint, price: bigint): bigint {
+  return tokenIn === "XLM" ? ceilDiv(amountIn * price, ONE) : ceilDiv(amountIn * ONE, price);
+}
+
+/** A USD price from the feed (USD × 10^18) as a number. */
+export const usd = (raw: string) => Number(BigInt(raw) / 10n ** 10n) / 1e8;
+
+export const REPEAT_SECONDS = { minute: 60, hour: 3_600, day: 86_400, week: 7 * 86_400, month: 30 * 86_400 } as const;
+
 export function limitsText(agent: AgentInfo, latestLedger: number, contacts: Record<string, string> = {}): string {
   const left = leftToSpend(agent, latestLedger);
   const lines = agent.limits.map((l) => {
@@ -102,11 +137,28 @@ export function limitsText(agent: AgentInfo, latestLedger: number, contacts: Rec
   return [`Spending limits:`, ...lines, who, until].join("\n");
 }
 
+/** "day", "3 hours", "30 days" for an interval in seconds. */
+export function everyText(seconds: number): string {
+  const units: [number, string][] = [
+    [86_400, "day"],
+    [3_600, "hour"],
+    [60, "minute"],
+  ];
+  for (const [n, name] of units) {
+    if (seconds % n === 0) {
+      const k = seconds / n;
+      return k === 1 ? name : `${k} ${name}s`;
+    }
+  }
+  return `${seconds} seconds`;
+}
+
 /**
  * The Kikko MCP server. It holds one agent key: Claude can read the vault and
- * pay within the limits the owner set. The vault contract enforces those
- * limits itself, so nothing here can spend more, pay someone else, or touch
- * the owner key.
+ * use it within the limits the owner set: send, swap, move pool liquidity and
+ * run its own repeating payments and price orders. The vault contract enforces
+ * those limits itself, so nothing here can spend more, pay someone else, or
+ * touch the owner key or the vault's security settings.
  */
 export function createServer(o: ServerOptions): McpServer {
   const { api, key } = o;
@@ -118,8 +170,10 @@ export function createServer(o: ServerOptions): McpServer {
     { name: "kikko", version: "0.1.0" },
     {
       instructions:
-        "Kikko is a post-quantum Stellar wallet. These tools act through an agent key with spending limits set by the vault owner. " +
-        "Before paying, check the limits and confirm the recipient and amount with the user. Amounts are decimal strings like \"12.5\".",
+        "Kikko is a post-quantum Stellar wallet. These tools act through an agent key with spending limits set by the vault owner: " +
+        "it can send, swap, add or take out pool liquidity, and set up or stop its own repeating payments and price orders. " +
+        "Security settings, keys and recovery stay with the owner. Before anything that moves funds, check the limits and confirm " +
+        "the details with the user. Amounts are decimal strings like \"12.5\".",
     },
   );
 
@@ -236,11 +290,78 @@ export function createServer(o: ServerOptions): McpServer {
     },
   );
 
+  /**
+   * Checks what the agent key itself would refuse, so Claude gets a clear
+   * answer before anything is signed: an expired key, a token it may not
+   * spend, an amount over what is left, a recipient it may not pay. The vault
+   * checks all of this again on-chain.
+   */
+  async function checkSpend(spends: [TokenSymbol, bigint][], to: string | null, opts: { perPayment?: boolean } = {}) {
+    const [ag, acc, i] = await Promise.all([api.agents(key.vault), api.account(key.vault), info()]);
+    const me = findAgent(ag, key.id);
+    if (me.expired) throw new Error("This agent key has expired. Ask the owner for a new one.");
+    if (to !== null && me.recipients.length > 0 && !me.recipients.includes(to)) {
+      throw new Error(
+        to === i.swap
+          ? "The owner limited this key to certain recipients and the swap pool is not one of them, so it cannot swap or add liquidity."
+          : "The owner did not allow this recipient for this agent key.",
+      );
+    }
+    const left = leftToSpend(me, ag.latestLedger);
+    for (const [token, amount] of spends) {
+      if (amount <= 0n) continue;
+      if (!i.tokens[token]) throw new Error(`This Kikko service has no ${token}.`);
+      const limit = me.limits.find((l) => l.token === token);
+      if (!limit) throw new Error(`This agent key may not spend ${token}.`);
+      if (opts.perPayment) {
+        if (amount > BigInt(limit.amount)) throw new Error(`Over the limit: this key may spend at most ${money(limit.amount, token)} per ${ledgersText(me.periodLedgers)}.`);
+      } else {
+        const l = left.get(token) ?? 0n;
+        if (amount > l) throw new Error(`Over the limit: only ${money(l, token)} left in this period.`);
+        if (amount > BigInt(acc.balances[token] ?? "0")) throw new Error(`The vault holds only ${money(acc.balances[token] ?? "0", token)}.`);
+      }
+    }
+    return { me, acc, i };
+  }
+
+  async function run(action: Action, done: string) {
+    const i = await info();
+    const res = await api.executeAsAgent(action, key.vault, key.keypair, i.networkPassphrase);
+    return text(`${res.pending ? "Sent, waiting for confirmation" : "Done"}: ${done}\n${i.explorer}/tx/${res.hash}`);
+  }
+
+  server.registerTool(
+    "kikko_prices",
+    {
+      title: "Prices and vault value",
+      description: "Market USD prices of the vault's tokens from the Chainlink price feed, and what the vault's balances are worth.",
+      annotations: { readOnlyHint: true },
+    },
+    async () => {
+      try {
+        const [p, acc, i] = await Promise.all([api.prices(), api.account(key.vault), info()]);
+        let total = 0;
+        const lines = TOKEN_SYMBOLS.filter((t) => i.tokens[t]).map((t) => {
+          const raw = p.prices[t];
+          const bal = Number(acc.balances[t] ?? "0") / 1e7;
+          if (!raw) return `- ${t}: no price · ${money(acc.balances[t] ?? "0", t)}`;
+          const price = usd(raw);
+          total += bal * price;
+          const when = p.updated[t] ? ` (updated ${new Date(p.updated[t]! * 1000).toISOString()})` : "";
+          return `- ${t}: $${price.toFixed(4)}${when} · ${money(acc.balances[t] ?? "0", t)} = $${(bal * price).toFixed(2)}`;
+        });
+        return text(["Prices from Chainlink:", ...lines, `Vault value: about $${total.toFixed(2)}`].join("\n"));
+      } catch (e) {
+        return fail(message(e));
+      }
+    },
+  );
+
   server.registerTool(
     "kikko_swap_price",
     {
       title: "Swap price",
-      description: "What the XLM/USDC pool pays right now for an amount. Read only; agent keys cannot swap.",
+      description: "What the XLM/USDC pool pays right now for an amount. Read only.",
       inputSchema: { tokenIn: z.enum(["XLM", "USDC"]), amount: z.string().min(1) },
       annotations: { readOnlyHint: true },
     },
@@ -255,10 +376,135 @@ export function createServer(o: ServerOptions): McpServer {
   );
 
   server.registerTool(
+    "kikko_swap",
+    {
+      title: "Swap XLM and USDC",
+      description:
+        "Swaps in the Kikko pool at the Chainlink market price minus 0.3%. What goes in counts against this key's limit. " +
+        "Confirm the amount with the user first.",
+      inputSchema: {
+        tokenIn: z.enum(["XLM", "USDC"]).describe("The token to pay with; you get the other one"),
+        amount: z.string().min(1).describe('Decimal amount of tokenIn, e.g. "100"'),
+        maxSlippagePercent: z.number().min(0).max(5).optional().describe("Fail if the price moves more than this, default 1"),
+      },
+      annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ tokenIn, amount, maxSlippagePercent }) => {
+      try {
+        const stroops = parseAmount(amount);
+        const { i } = await checkSpend([[tokenIn, stroops]], (await info()).swap ?? null);
+        if (!i.features?.swap || !i.swap) return fail("This Kikko service has no swap pool.");
+        const q = await api.swapQuote(tokenIn, stroops.toString());
+        const slip = BigInt(Math.round((maxSlippagePercent ?? 1) * 100));
+        const minOut = (BigInt(q.amountOut) * (10_000n - slip)) / 10_000n;
+        if (minOut <= 0n) return fail("That amount is too small to swap.");
+        return await run(
+          { type: "swap", account: key.vault, tokenIn, amountIn: stroops.toString(), minOut: minOut.toString() },
+          `swapped ${money(stroops, tokenIn)} for about ${money(q.amountOut, q.tokenOut)} (at least ${money(minOut, q.tokenOut)}).`,
+        );
+      } catch (e) {
+        return fail(`The swap did not go through: ${message(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "kikko_pool",
+    {
+      title: "Pool and the vault's share",
+      description: "The XLM/USDC pool's holdings and the vault's liquidity in it. Read only.",
+      annotations: { readOnlyHint: true },
+    },
+    async () => {
+      try {
+        const p = await api.swapPool(key.vault);
+        const mine = p.account;
+        return text(
+          [
+            `Pool holds ${money(p.reserves.XLM, "XLM")} and ${money(p.reserves.USDC, "USDC")}.`,
+            mine && BigInt(mine.shares) > 0n
+              ? `The vault has ${mine.shares} of ${p.totalShares} shares, worth ${money(mine.withdraw.XLM, "XLM")} and ${money(mine.withdraw.USDC, "USDC")} if taken out now.`
+              : "The vault has no liquidity in the pool.",
+          ].join("\n"),
+        );
+      } catch (e) {
+        return fail(message(e));
+      }
+    },
+  );
+
+  server.registerTool(
+    "kikko_add_liquidity",
+    {
+      title: "Add liquidity",
+      description:
+        "Puts XLM and/or USDC from the vault into the swap pool for pool shares; they earn the pool's fees and can be taken out later. " +
+        "What goes in counts against this key's limit.",
+      inputSchema: {
+        xlm: z.string().optional().describe('XLM to add, e.g. "50"; leave out for none'),
+        usdc: z.string().optional().describe('USDC to add; leave out for none'),
+      },
+      annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ xlm, usdc }) => {
+      try {
+        const ax = xlm?.trim() ? parseAmount(xlm) : 0n;
+        const au = usdc?.trim() ? parseAmount(usdc) : 0n;
+        if (ax === 0n && au === 0n) return fail("Give an amount of XLM, USDC or both.");
+        const { i } = await checkSpend([["XLM", ax], ["USDC", au]], (await info()).swap ?? null);
+        if (!i.features?.swap || !i.swap) return fail("This Kikko service has no swap pool.");
+        const q = await api.depositQuote(ax.toString(), au.toString());
+        const minShares = (BigInt(q.shares) * 99n) / 100n;
+        return await run(
+          { type: "addLiquidity", account: key.vault, amountXlm: ax.toString(), amountUsdc: au.toString(), minShares: minShares.toString() },
+          `added ${[ax > 0n ? money(ax, "XLM") : "", au > 0n ? money(au, "USDC") : ""].filter(Boolean).join(" and ")} to the pool for about ${q.shares} shares.`,
+        );
+      } catch (e) {
+        return fail(`Adding liquidity did not go through: ${message(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "kikko_remove_liquidity",
+    {
+      title: "Take liquidity out",
+      description: "Takes part or all of the vault's pool shares out, back to the vault as XLM and USDC.",
+      inputSchema: { percent: z.number().min(1).max(100).describe("How much of the vault's shares, 1 to 100") },
+      annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ percent }) => {
+      try {
+        await checkSpend([], null);
+        const p = await api.swapPool(key.vault);
+        const held = BigInt(p.account?.shares ?? "0");
+        if (held <= 0n) return fail("The vault has no liquidity in the pool.");
+        const pc = BigInt(Math.round(percent * 100));
+        const shares = percent >= 100 ? held : (held * pc) / 10_000n;
+        if (shares <= 0n) return fail("That is too small a part to take out.");
+        const outX = (BigInt(p.account!.withdraw.XLM) * shares) / held;
+        const outU = (BigInt(p.account!.withdraw.USDC) * shares) / held;
+        return await run(
+          {
+            type: "removeLiquidity",
+            account: key.vault,
+            shares: shares.toString(),
+            minXlm: ((outX * 99n) / 100n).toString(),
+            minUsdc: ((outU * 99n) / 100n).toString(),
+          },
+          `took out ${shares} shares for about ${money(outX, "XLM")} and ${money(outU, "USDC")}.`,
+        );
+      } catch (e) {
+        return fail(`Taking liquidity out did not go through: ${message(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
     "kikko_plans",
     {
       title: "Repeating payments and price orders",
-      description: "The vault's repeating payments and open price orders. Read only; only the owner can change them.",
+      description: "The vault's repeating payments and open price orders, with their ids.",
       annotations: { readOnlyHint: true },
     },
     async () => {
@@ -269,17 +515,125 @@ export function createServer(o: ServerOptions): McpServer {
           `Repeating payments: ${p.recurring.length === 0 ? "none" : ""}`,
           ...p.recurring.map(
             (r) =>
-              `- ${money(r.amount, r.token ?? "?")} to ${r.to} every ${Math.round(r.interval / 3600)} h, next at ${new Date(r.nextAt * 1000).toISOString()}${r.remaining ? `, ${r.remaining} left` : ""}`,
+              `- #${r.id}: ${money(r.amount, r.token ?? "?")} to ${r.to} every ${everyText(r.interval)}, next at ${new Date(r.nextAt * 1000).toISOString()}${r.remaining ? `, ${r.remaining} left` : ""}`,
           ),
           `Price orders: ${p.orders.length === 0 ? "none" : ""}`,
           ...p.orders.map(
             (x) =>
-              `- swap ${money(x.amountIn, x.tokenIn ?? "?")} for at least ${money(x.minOut, x.tokenOut ?? "?")} until ${new Date(x.expiresAt * 1000).toISOString()}${x.quote ? ` (pool now gives ${money(x.quote, x.tokenOut ?? "?")})` : ""}`,
+              `- #${x.id}: swap ${money(x.amountIn, x.tokenIn ?? "?")} for at least ${money(x.minOut, x.tokenOut ?? "?")} until ${new Date(x.expiresAt * 1000).toISOString()}${x.quote ? ` (pool now gives ${money(x.quote, x.tokenOut ?? "?")})` : ""}`,
           ),
+          "This key can stop only the plans it set up itself.",
         ];
         return text(lines.join("\n"));
       } catch (e) {
         return fail(message(e));
+      }
+    },
+  );
+
+  server.registerTool(
+    "kikko_add_recurring",
+    {
+      title: "Set up a repeating payment",
+      description:
+        "Pays someone the same amount on a schedule, e.g. 20 USDC every week. Each payment counts against this key's limit when it is made, " +
+        "and the plan ends if the key expires or is removed. Confirm recipient, amount and schedule with the user first.",
+      inputSchema: {
+        to: z.string().min(1).describe("Recipient address or contact name"),
+        token: tokenEnum,
+        amount: z.string().min(1).describe("Amount of each payment"),
+        every: z.enum(["minute", "hour", "day", "week", "month"]).describe("How often; a month is 30 days"),
+        times: z.number().int().min(0).max(10_000).optional().describe("How many payments; 0 or left out means until stopped"),
+        startAt: z.string().optional().describe("ISO date and time of the first payment; left out means now"),
+      },
+      annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ to, token, amount, every, times, startAt }) => {
+      try {
+        const recipient = resolveRecipient(to, contacts);
+        if (recipient === key.vault) return fail("That is the vault itself.");
+        const stroops = parseAmount(amount);
+        let firstAt = Math.floor(Date.now() / 1000);
+        if (startAt?.trim()) {
+          const t = Date.parse(startAt);
+          if (Number.isNaN(t)) return fail(`"${startAt}" is not a date`);
+          firstAt = Math.max(firstAt, Math.floor(t / 1000));
+        }
+        await checkSpend([[token, stroops]], recipient, { perPayment: true });
+        const interval = REPEAT_SECONDS[every];
+        return await run(
+          { type: "addRecurring", account: key.vault, token, to: recipient, amount: stroops.toString(), interval, firstAt, count: times ?? 0 },
+          `${money(stroops, token)} to ${recipient} every ${everyText(interval)}${times ? `, ${times} times` : " until stopped"}, starting ${new Date(firstAt * 1000).toISOString()}.`,
+        );
+      } catch (e) {
+        return fail(`The repeating payment was not set up: ${message(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "kikko_cancel_recurring",
+    {
+      title: "Stop a repeating payment",
+      description: "Stops a repeating payment this key set up, by its id from kikko_plans.",
+      inputSchema: { id: z.string().regex(/^\d+$/).describe("The payment's id") },
+      annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    async ({ id }) => {
+      try {
+        return await run({ type: "cancelRecurring", account: key.vault, id }, `repeating payment #${id} stopped.`);
+      } catch (e) {
+        return fail(`It was not stopped: ${message(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "kikko_place_order",
+    {
+      title: "Place a price order",
+      description:
+        "Swaps automatically once the pool reaches a price, e.g. sell 100 XLM when 1 XLM is worth at least 0.15 USDC. " +
+        "The funds stay in the vault until then; the swap counts against this key's limit when it happens.",
+      inputSchema: {
+        side: z.enum(["sell XLM", "buy XLM"]).describe("Sell XLM for USDC, or buy XLM with USDC"),
+        amount: z.string().min(1).describe("XLM to sell, or USDC to spend"),
+        price: z.string().min(1).describe("Price in USDC per 1 XLM: the least to sell at, or the most to buy at"),
+        days: z.number().int().min(1).max(366).optional().describe("How long the order stays open, default 7"),
+      },
+      annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ side, amount, price, days }) => {
+      try {
+        const tokenIn = side === "sell XLM" ? "XLM" : "USDC";
+        const stroops = parseAmount(amount);
+        const p = parseAmount(price);
+        const minOut = orderMinOut(tokenIn, stroops, p);
+        await checkSpend([[tokenIn, stroops]], (await info()).swap ?? null, { perPayment: true });
+        const expiresAt = Math.floor(Date.now() / 1000) + (days ?? 7) * 86_400;
+        return await run(
+          { type: "placeOrder", account: key.vault, tokenIn, amountIn: stroops.toString(), minOut: minOut.toString(), expiresAt },
+          `order to ${side === "sell XLM" ? `sell ${money(stroops, "XLM")}` : `spend ${money(stroops, "USDC")} on XLM`} at ${fromStroops(p.toString())} USDC per XLM, open for ${days ?? 7} days.`,
+        );
+      } catch (e) {
+        return fail(`The order was not placed: ${message(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "kikko_cancel_order",
+    {
+      title: "Cancel a price order",
+      description: "Cancels a price order this key placed, by its id from kikko_plans.",
+      inputSchema: { id: z.string().regex(/^\d+$/).describe("The order's id") },
+      annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    async ({ id }) => {
+      try {
+        return await run({ type: "cancelOrder", account: key.vault, id }, `price order #${id} cancelled.`);
+      } catch (e) {
+        return fail(`It was not cancelled: ${message(e)}`);
       }
     },
   );

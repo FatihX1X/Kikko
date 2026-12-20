@@ -29,7 +29,8 @@
     "e2e:plans": "node --import tsx scripts/e2e-plans.ts",
     "mcp": "node --env-file-if-exists=mcp/.env --import tsx mcp/src/main.ts",
     "test:mcp": "npm test -w @kikko/mcp",
-    "e2e:mcp": "node --env-file-if-exists=examples/agent/.env --import tsx mcp/test/smoke.live.ts"
+    "e2e:mcp": "node --env-file-if-exists=examples/agent/.env --import tsx mcp/test/smoke.live.ts",
+    "e2e:agent": "node --import tsx scripts/e2e-agent.ts"
   },
   "devDependencies": {
     "tsx": "^4.23.15",
