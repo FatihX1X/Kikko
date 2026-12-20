@@ -156,7 +156,7 @@ main {
   border-bottom: 1px solid var(--line);
 }
 .topbar-inner {
-  max-width: 1000px;
+  max-width: 1240px;
   margin: 0 auto;
   padding: 14px 20px;
   display: flex;
@@ -196,7 +196,7 @@ main {
 }
 
 .footer {
-  max-width: 1000px;
+  max-width: 1240px;
   width: 100%;
   margin: 40px auto 0;
   padding: 22px 20px calc(28px + env(safe-area-inset-bottom));
@@ -1156,7 +1156,7 @@ textarea {
 /* ---------- status banners, activity ---------- */
 
 .banners {
-  max-width: 1000px;
+  max-width: 1240px;
   margin: 0 auto;
   padding: 20px 20px 0;
   display: flex;
@@ -2122,19 +2122,51 @@ input[type="file"] {
 }
 
 /* ==========================================================================
-   Home: balance on top, assets and activity side by side
+   Home: balance and actions on the left, assets and activity on the right
    ========================================================================== */
 
-.dash-fit {
-  display: flex;
-  flex-direction: column;
+.dash-fit.page {
+  max-width: 1240px;
+}
+.dash-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
 }
-.hero-card {
+.dash-side,
+.dash-main {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 22px 26px 24px;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* The balance sits on a plate of the shell's pine, with the lattice pressed faintly into it. */
+.balance-card {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 22px 24px 24px;
+  border-radius: 14px;
+  color: #f2f7f3;
+  background:
+    radial-gradient(120% 90% at 100% 0%, rgba(36, 135, 90, 0.55), transparent 60%),
+    linear-gradient(160deg, var(--pine) 0%, var(--pine-deep) 100%);
+  box-shadow: 0 18px 36px -24px rgba(20, 73, 47, 0.8);
+  isolation: isolate;
+}
+.balance-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='34.64' height='60' viewBox='0 0 34.64 60'%3E%3Cpath d='M17.32 0L34.64 10V30L17.32 40L0 30V10ZM17.32 40V60' fill='none' stroke='%23ffffff' stroke-width='0.7'/%3E%3C/svg%3E");
+  background-size: 40px 69px;
+  opacity: 0.09;
+  -webkit-mask-image: linear-gradient(200deg, #000 10%, transparent 75%);
+  mask-image: linear-gradient(200deg, #000 10%, transparent 75%);
 }
 .hero-top {
   display: flex;
@@ -2144,6 +2176,40 @@ input[type="file"] {
 }
 .hero-top .address-row {
   justify-content: flex-start;
+  min-width: 0;
+}
+.balance-card .address-chip {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+.balance-card .address-chip code {
+  color: #e7f1ea;
+}
+.balance-card .chip-btn {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #f2f7f3;
+}
+.balance-card .chip-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.35);
+}
+.balance-card .link {
+  color: #bfe3cd;
+}
+.balance-card .icon-btn {
+  flex: none;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #f2f7f3;
+}
+.balance-card .icon-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.4);
+}
+.balance-card .skeleton {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.08) 25%, rgba(255, 255, 255, 0.18) 50%, rgba(255, 255, 255, 0.08) 75%);
+  background-size: 200% 100%;
 }
 .hero-balance {
   display: flex;
@@ -2152,51 +2218,57 @@ input[type="file"] {
 }
 .hero-label {
   font-size: 0.8rem;
-  color: var(--muted);
-  letter-spacing: 0.02em;
+  letter-spacing: 0.04em;
+  color: rgba(242, 247, 243, 0.72);
 }
 .hero-total {
   font-family: var(--serif);
-  font-size: clamp(2rem, 4.4vw, 2.7rem);
+  font-size: clamp(2.1rem, 3.4vw, 2.8rem);
   font-weight: 500;
-  line-height: 1.2;
+  line-height: 1.15;
   font-variant-numeric: tabular-nums;
-  min-height: 1.2em;
+  min-height: 1.15em;
   display: flex;
   align-items: center;
+  color: #fff;
 }
 .hero-total-tokens {
-  font-size: 0.62em;
+  font-size: 0.6em;
 }
 .hero-note {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-top: 4px;
+  margin-top: 6px;
   font-size: 0.8rem;
-  color: var(--muted);
+  color: rgba(242, 247, 243, 0.78);
 }
 .hero-note .icon {
-  color: var(--pine);
+  color: #9fdcbb;
 }
 
+/* Actions: a grid of plates, three to a row beside the balance. */
 .tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 10px;
 }
 .tile {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 14px 6px 12px;
-  border: 1px solid var(--line);
+  justify-content: center;
+  gap: 7px;
+  min-height: 78px;
+  padding: 12px 4px 10px;
+  border: 1px solid transparent;
   border-radius: 10px;
   background: var(--paper);
   color: var(--ink-2);
   font-size: 0.82rem;
   font-weight: 500;
+  line-height: 1.2;
   transition: background 0.18s, border-color 0.18s, color 0.18s, transform 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.2),
     box-shadow 0.18s;
   animation: rise 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
@@ -2208,9 +2280,10 @@ input[type="file"] {
 .tile:nth-child(6) { animation-delay: 150ms; }
 .tile:nth-child(7) { animation-delay: 180ms; }
 .tile:nth-child(8) { animation-delay: 210ms; }
+.tile:nth-child(9) { animation-delay: 240ms; }
 .tile:hover:not(:disabled) {
   background: var(--pine-wash);
-  border-color: rgba(36, 135, 90, 0.35);
+  border-color: rgba(36, 135, 90, 0.3);
   color: var(--pine-deep);
   transform: translateY(-2px);
   box-shadow: 0 8px 18px -12px rgba(20, 73, 47, 0.45);
@@ -2223,13 +2296,23 @@ input[type="file"] {
   cursor: not-allowed;
 }
 .tile-icon {
+  width: 34px;
+  height: 34px;
   display: grid;
   place-items: center;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1px solid var(--line);
   color: var(--pine);
-  transition: transform 0.2s;
+  transition: transform 0.2s, background 0.18s, border-color 0.18s;
+}
+.tile-icon .icon {
+  display: block;
 }
 .tile:hover:not(:disabled) .tile-icon {
   transform: scale(1.08);
+  background: #fff;
+  border-color: rgba(36, 135, 90, 0.35);
 }
 .tile-label {
   white-space: nowrap;
@@ -2238,15 +2321,56 @@ input[type="file"] {
   max-width: 100%;
 }
 
-.dash-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+.receive-card {
+  display: flex;
+  align-items: center;
   gap: 18px;
+  padding: 16px 18px;
+  min-height: 0;
 }
+.receive-qr {
+  flex: none;
+  padding: 6px;
+  border-radius: 10px;
+  background: #fff;
+  border: 1px solid var(--line);
+  line-height: 0;
+  transition: transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1.3), box-shadow 0.2s;
+}
+.receive-qr img {
+  display: block;
+  border-radius: 4px;
+}
+.receive-card:hover .receive-qr {
+  transform: scale(1.04) rotate(-1.5deg);
+  box-shadow: 0 10px 22px -16px rgba(20, 73, 47, 0.6);
+}
+.receive-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  line-height: 1.45;
+}
+.receive-body strong {
+  font-weight: 700;
+}
+.receive-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: 8px;
+}
+.receive-actions .text-btn {
+  font-size: 0.84rem;
+}
+
 .dash-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   padding: 20px 24px;
   min-width: 0;
 }
@@ -2256,39 +2380,137 @@ input[type="file"] {
   justify-content: space-between;
   gap: 10px;
 }
-.dash-panel .tokens {
-  border-top: 0;
+.dash-panel-head .link {
+  font-size: 0.82rem;
 }
-.dash-panel .token-row {
-  padding: 13px 2px;
-  animation: rise 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
-}
-.dash-panel .token-row:last-child {
-  border-bottom: 0;
-}
-.dash-panel .token-amount {
+
+/* Assets read as a small table: token, price, amount, value. */
+.alloc {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
-  font-size: 1.3rem;
-  line-height: 1.3;
+  gap: 6px;
 }
-.dash-panel .token-amount small {
-  font-family: var(--sans);
-  font-size: 0.78rem;
+.alloc-bar {
+  display: flex;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--well);
+  gap: 2px;
+}
+.alloc-bar span {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.7s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.alloc-legend {
+  display: flex;
+  gap: 16px;
+  font-size: 0.76rem;
   color: var(--muted);
 }
+.alloc-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.alloc-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.alloc-xlm {
+  background: var(--ink-2);
+}
+.alloc-usdc {
+  background: #2775ca;
+}
+.assets {
+  display: flex;
+  flex-direction: column;
+}
+.asset-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 12px 8px;
+  border-bottom: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+  animation: rise 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+.asset-row:last-child {
+  border-bottom: 0;
+}
+.asset-row > :not(:first-child) {
+  text-align: right;
+  justify-self: end;
+}
+.asset-head {
+  padding-top: 4px;
+  padding-bottom: 8px;
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+  animation: none;
+}
+.asset-coin {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.asset-coin .token-badge {
+  width: 36px;
+  height: 36px;
+}
+.asset-price {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.asset-amount {
+  font-family: var(--serif);
+  font-size: 1.25rem;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.asset-value {
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
 .dash-scroll {
   min-height: 0;
   overflow-y: auto;
-  margin-right: -10px;
-  padding-right: 10px;
+  margin-right: -12px;
+  padding-right: 12px;
   scrollbar-width: thin;
   scrollbar-color: var(--line-2) transparent;
 }
-.dash-panel .activity-item {
-  padding: 10px 0;
+.dash-activity .activity-item {
+  padding: 10px 8px;
+  margin: 0 -8px;
+  border-radius: 8px;
   animation: fade-in 0.35s ease backwards;
+  transition: background 0.15s;
+}
+.dash-activity .activity-item + .activity-item {
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+.dash-activity .activity-item:hover {
+  background: var(--paper);
+}
+.dash-activity .activity-icon {
+  width: 34px;
+  height: 34px;
+  background: var(--paper);
+}
+.dash-activity .activity-in .activity-icon,
+.dash-activity .activity-recovered .activity-icon {
+  background: var(--pine-wash);
 }
 .empty {
   display: flex;
@@ -2309,14 +2531,23 @@ input[type="file"] {
   color: var(--faint);
 }
 
-@media (min-width: 860px) {
-  .dash-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+/* Side by side from a laptop width up. */
+@media (min-width: 900px) {
+  .dash-layout {
+    grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+}
+@media (min-width: 1280px) {
+  .dash-layout {
+    grid-template-columns: 400px minmax(0, 1fr);
+    gap: 24px;
   }
 }
 
 /* On a desktop screen tall enough, home fits the window: only the activity list scrolls. */
-@media (min-width: 860px) and (min-height: 620px) {
+@media (min-width: 900px) and (min-height: 620px) {
   .shell:has(.dash-fit) {
     height: 100vh;
     height: 100dvh;
@@ -2344,37 +2575,77 @@ input[type="file"] {
     width: 100%;
     padding-top: 24px;
     padding-bottom: 18px;
+    display: flex;
+    flex-direction: column;
   }
-  .dash-fit .dash-grid {
+  .dash-layout {
     flex: 1;
     min-height: 0;
+    align-items: stretch;
   }
-  .dash-fit .dash-panel {
+  .dash-side {
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+    /* room for the balance card's shadow inside the scroll box */
+    margin: 0 -8px;
+    padding: 0 8px 14px;
+  }
+  .dash-main {
+    min-height: 0;
+  }
+  .dash-activity {
+    flex: 1;
     min-height: 0;
     overflow: hidden;
   }
-  .dash-fit .dash-scroll {
+  /* The receive card fills what is left beside the activity list. */
+  .receive-card {
+    flex: 1;
+  }
+  .dash-activity .dash-scroll {
     flex: 1;
   }
 }
 
-@media (max-width: 520px) {
-  .hero-card {
-    padding: 20px 18px;
+/* On a short desktop window the actions come first; the QR stays one click away under Receive. */
+@media (min-width: 900px) and (min-height: 620px) and (max-height: 820px) {
+  .receive-card {
+    display: none;
   }
+  .dash-side .tiles {
+    flex: 1;
+    grid-auto-rows: 1fr;
+  }
+}
+
+/* On narrow screens the Receive action is enough; assets come right after the actions. */
+@media (max-width: 899px) {
+  .receive-card {
+    display: none;
+  }
+}
+
+@media (min-width: 560px) and (max-width: 899px) {
   .tiles {
-    grid-template-columns: repeat(4, 1fr);
-    gap: 8px;
+    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
   }
-  .tile {
-    padding: 12px 2px 10px;
-    font-size: 0.74rem;
+}
+@media (max-width: 560px) {
+  .balance-card {
+    padding: 20px 18px;
   }
   .dash-panel {
     padding: 18px;
   }
-  .dash-panel .token-amount {
-    font-size: 1.15rem;
+  .asset-row {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .asset-row > .asset-price {
+    display: none;
+  }
+  .asset-amount {
+    font-size: 1.1rem;
   }
   .net-menu {
     left: auto;
@@ -2450,11 +2721,13 @@ input[type="file"] {
 }
 .screen-enter .page > .stack > *,
 .screen-enter .page > .panel,
-.screen-enter .dash-fit > * {
+.screen-enter .dash-side > *,
+.screen-enter .dash-main > * {
   animation: rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
 .screen-enter .page > .stack > :nth-child(2),
-.screen-enter .dash-fit > :nth-child(2) {
+.screen-enter .dash-main > :first-child,
+.screen-enter .dash-side > :nth-child(2) {
   animation-delay: 60ms;
 }
 .screen-enter .page > .stack > :nth-child(3) {

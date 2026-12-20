@@ -6,6 +6,7 @@ import {
   Alert,
   AddressChip,
   Button,
+  CopyButton,
   ExplorerLink,
   Icon,
   Page,
@@ -17,6 +18,7 @@ import { LegacyFunds } from "../components/LegacyFunds";
 import { poolMove } from "../lib/swap";
 import { displayAmount, relativeTime, shortAddress } from "../lib/format";
 import { useAccount } from "../lib/useAccount";
+import { useQr } from "./Receive";
 
 function Action({ icon, label, to, disabled }: { icon: IconName; label: string; to: Screen; disabled?: boolean }) {
   const { go } = useApp();
@@ -133,6 +135,27 @@ function ActivityList({ items, info }: { items: ActivityItem[]; info: RelayerInf
   );
 }
 
+/** A quick way to get paid: the vault's address as a QR code, beside the actions. */
+function ReceiveCard({ address }: { address: string }) {
+  const { go } = useApp();
+  const qr = useQr(address, 220);
+  return (
+    <section className="panel receive-card" aria-label="Receive">
+      <div className="receive-qr">{qr ? <img src={qr} width={104} height={104} alt="QR code of your vault address" /> : <Skeleton width={104} height={104} />}</div>
+      <div className="receive-body">
+        <strong>Get paid</strong>
+        <span className="muted small">Scan to send XLM or USDC to this vault.</span>
+        <div className="receive-actions">
+          <CopyButton text={address} label="Copy address" />
+          <button type="button" className="text-btn" onClick={() => go("receive")}>
+            Request an amount
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function ActivitySkeleton() {
   return (
     <ul className="activity" aria-hidden="true">
@@ -224,21 +247,41 @@ function TokenRow({
   index: number;
 }) {
   return (
-    <div className="token-row" style={{ animationDelay: `${index * 60}ms` }}>
-      <CoinLogo symbol={symbol} />
-      <div className="token-name">
-        <strong>{symbol}</strong>
-        <span>{price !== null ? usdPrice.format(price) : name}</span>
+    <div className="asset-row" style={{ animationDelay: `${index * 60}ms` }}>
+      <div className="asset-coin">
+        <CoinLogo symbol={symbol} />
+        <div className="token-name">
+          <strong>{symbol}</strong>
+          <span>{name}</span>
+        </div>
       </div>
-      <div className="token-amount">
-        {amount === undefined ? (
-          <Skeleton width={90} height={20} />
-        ) : (
-          <>
-            <span>{displayAmount(amount)}</span>
-            {price !== null && <small>{usd.format(units(amount) * price)}</small>}
-          </>
-        )}
+      <span className="asset-price">{price !== null ? usdPrice.format(price) : "–"}</span>
+      <span className="asset-amount">{amount === undefined ? <Skeleton width={80} height={18} /> : displayAmount(amount)}</span>
+      <span className="asset-value">
+        {amount === undefined ? <Skeleton width={60} height={14} /> : price !== null ? usd.format(units(amount) * price) : "–"}
+      </span>
+    </div>
+  );
+}
+
+/** How the total splits between XLM and USDC, as one bar. */
+function Allocation({ xlm, usdc }: { xlm: number; usdc: number }) {
+  const sum = xlm + usdc;
+  if (sum <= 0) return null;
+  const x = (xlm / sum) * 100;
+  return (
+    <div className="alloc">
+      <div className="alloc-bar" role="img" aria-label={`XLM ${x.toFixed(0)} percent, USDC ${(100 - x).toFixed(0)} percent`}>
+        <span className="alloc-xlm" style={{ width: `${x}%` }} />
+        <span className="alloc-usdc" style={{ width: `${100 - x}%` }} />
+      </div>
+      <div className="alloc-legend">
+        <span>
+          <i className="alloc-dot alloc-xlm" /> XLM {x.toFixed(0)}%
+        </span>
+        <span>
+          <i className="alloc-dot alloc-usdc" /> USDC {(100 - x).toFixed(0)}%
+        </span>
       </div>
     </div>
   );
@@ -278,121 +321,146 @@ export function Dashboard() {
     if (!loading) setManual(false);
   }, [loading]);
 
+  const xlmValue = data && xlmPrice !== null ? units(data.balances.XLM) * xlmPrice : 0;
+  const usdcValue = data && xlmPrice !== null ? units(data.balances.USDC) : 0;
+
   return (
     <Page wide className="dash-fit">
-      <section className="panel hero-card">
-        <div className="hero-top">
-          <div className="address-row">
-            <AddressChip address={address} />
-            {info && <ExplorerLink href={`${info.explorer}/contract/${address}`}>Explorer</ExplorerLink>}
-          </div>
-          <button
-            type="button"
-            className={`icon-btn${manual && loading ? " spinning" : ""}`}
-            onClick={() => {
-              setManual(true);
-              void refresh();
-            }}
-            aria-label="Refresh balances"
-            disabled={loading}
-          >
-            <Icon name="refresh" size={16} />
-          </button>
-        </div>
-
-        <div className="hero-balance">
-          <span className="hero-label">Total balance</span>
-          <span className="hero-total">
-            {shownTotal !== null ? (
-              usd.format(shownTotal)
-            ) : data ? (
-              <span className="hero-total-tokens">
-                {displayAmount(data.balances.XLM ?? "0", 2)} XLM · {displayAmount(data.balances.USDC ?? "0", 2)} USDC
-              </span>
-            ) : (
-              <Skeleton width={200} height={40} />
-            )}
-          </span>
-          <span className="hero-note">
-            <Icon name="shield" size={14} /> Protected vault · No network fees
-          </span>
-        </div>
-
-        {vaultGone && (
-          <Alert kind="warn" title="Vault not found">
-            This vault no longer exists on testnet (testnet resets wipe it). Create a new one with Restore,
-            using the same phrase.{" "}
-            <button type="button" className="text-btn" onClick={() => go("restore")}>
-              Restore with my phrase
-            </button>
-          </Alert>
-        )}
-        {keyMismatch && (
-          <Alert kind="warn" title="Key mismatch">
-            The key on-chain differs from the key on this device. If you rotated your key elsewhere, restore
-            from your newest recovery phrase.
-          </Alert>
-        )}
-        {error && <Alert kind="error">{error}</Alert>}
-        {recoveryUnderway && (
-          <Alert kind="warn" title="Someone is recovering this vault">
-            Trusted people approved handing this vault to a new key. If this is not you, stop it now.{" "}
-            <button type="button" className="text-btn" onClick={() => go("security")}>
-              Open Security
-            </button>
-          </Alert>
-        )}
-        {waitingSends > 0 && (
-          <Alert kind="info">
-            {waitingSends} scheduled {waitingSends === 1 ? "send is" : "sends are"} waiting to go out.{" "}
-            <button type="button" className="text-btn" onClick={() => go("security")}>
-              See or cancel
-            </button>
-          </Alert>
-        )}
-        {!vaultGone && <LegacyFunds onMoved={() => void refresh()} />}
-
-        <nav className="tiles" aria-label="Actions">
-          <Action icon="send" label="Send" to="send" disabled={offline || vaultGone} />
-          <Action icon="receive" label="Receive" to="receive" />
-          <Action icon="deposit" label="Deposit" to="deposit" />
-          {info?.features?.swap === true && !!info.swap && <Action icon="swap" label="Swap" to="swap" disabled={offline || vaultGone} />}
-          <Action icon="move" label="Move account" to="migrate" />
-          {info?.features?.treasury === true && <Action icon="users" label="Treasury" to="treasury" disabled={offline || vaultGone} />}
-          {info?.features?.records === true && !!info.records && <Action icon="doc" label="Records" to="records" disabled={offline || vaultGone} />}
-          <Action icon="shield" label="Security" to="security" />
-          <Action icon="settings" label="Settings" to="settings" />
-        </nav>
-      </section>
-
-      <div className="dash-grid">
-        <section className="panel dash-panel" aria-label="Assets">
-          <div className="dash-panel-head">
-            <h3>Assets</h3>
-            {readOnly && !vaultGone && <span className="muted small">Read from Stellar directly</span>}
-          </div>
-          {!vaultGone && (
-            <div className="tokens">
-              <TokenRow index={0} symbol="XLM" name="Stellar Lumens" amount={data?.balances.XLM} price={xlmPrice} />
-              <TokenRow index={1} symbol="USDC" name="USD Coin" amount={data?.balances.USDC} price={xlmPrice !== null ? 1 : null} />
+      <div className="dash-layout">
+        <div className="dash-side">
+          <section className="balance-card" aria-label="Balance">
+            <div className="hero-top">
+              <div className="address-row">
+                <AddressChip address={address} />
+                {info && <ExplorerLink href={`${info.explorer}/contract/${address}`}>Explorer</ExplorerLink>}
+              </div>
+              <button
+                type="button"
+                className={`icon-btn${manual && loading ? " spinning" : ""}`}
+                onClick={() => {
+                  setManual(true);
+                  void refresh();
+                }}
+                aria-label="Refresh balances"
+                disabled={loading}
+              >
+                <Icon name="refresh" size={16} />
+              </button>
             </div>
-          )}
-        </section>
 
-        <section className="panel dash-panel" aria-label="Recent activity">
-          <div className="dash-panel-head">
-            <h3>Recent activity</h3>
-          </div>
-          <div className="dash-scroll">
-            {vaultGone ? null : activity && info ? (
-              <ActivityList items={activity} info={info} />
-            ) : loading ? (
-              <ActivitySkeleton />
-            ) : (
-              <p className="muted small">Activity is not available right now.</p>
+            <div className="hero-balance">
+              <span className="hero-label">Total balance</span>
+              <span className="hero-total">
+                {shownTotal !== null ? (
+                  usd.format(shownTotal)
+                ) : data ? (
+                  <span className="hero-total-tokens">
+                    {displayAmount(data.balances.XLM ?? "0", 2)} XLM · {displayAmount(data.balances.USDC ?? "0", 2)} USDC
+                  </span>
+                ) : (
+                  <Skeleton width={200} height={40} />
+                )}
+              </span>
+              <span className="hero-note">
+                <Icon name="shield" size={14} /> Protected vault · No network fees
+              </span>
+            </div>
+          </section>
+
+          {vaultGone && (
+            <Alert kind="warn" title="Vault not found">
+              This vault no longer exists on testnet (testnet resets wipe it). Create a new one with Restore,
+              using the same phrase.{" "}
+              <button type="button" className="text-btn" onClick={() => go("restore")}>
+                Restore with my phrase
+              </button>
+            </Alert>
+          )}
+          {keyMismatch && (
+            <Alert kind="warn" title="Key mismatch">
+              The key on-chain differs from the key on this device. If you rotated your key elsewhere, restore
+              from your newest recovery phrase.
+            </Alert>
+          )}
+          {error && <Alert kind="error">{error}</Alert>}
+          {recoveryUnderway && (
+            <Alert kind="warn" title="Someone is recovering this vault">
+              Trusted people approved handing this vault to a new key. If this is not you, stop it now.{" "}
+              <button type="button" className="text-btn" onClick={() => go("security")}>
+                Open Security
+              </button>
+            </Alert>
+          )}
+          {waitingSends > 0 && (
+            <Alert kind="info">
+              {waitingSends} scheduled {waitingSends === 1 ? "send is" : "sends are"} waiting to go out.{" "}
+              <button type="button" className="text-btn" onClick={() => go("security")}>
+                See or cancel
+              </button>
+            </Alert>
+          )}
+          {!vaultGone && <LegacyFunds onMoved={() => void refresh()} />}
+
+          <nav className="panel tiles" aria-label="Actions">
+            <Action icon="send" label="Send" to="send" disabled={offline || vaultGone} />
+            <Action icon="receive" label="Receive" to="receive" />
+            <Action icon="deposit" label="Deposit" to="deposit" />
+            {info?.features?.swap === true && !!info.swap && <Action icon="swap" label="Swap" to="swap" disabled={offline || vaultGone} />}
+            <Action icon="move" label="Move account" to="migrate" />
+            {info?.features?.treasury === true && <Action icon="users" label="Treasury" to="treasury" disabled={offline || vaultGone} />}
+            {info?.features?.records === true && !!info.records && <Action icon="doc" label="Records" to="records" disabled={offline || vaultGone} />}
+            <Action icon="shield" label="Security" to="security" />
+            <Action icon="settings" label="Settings" to="settings" />
+          </nav>
+
+          {!vaultGone && <ReceiveCard address={address} />}
+        </div>
+
+        <div className="dash-main">
+          <section className="panel dash-panel" aria-label="Assets">
+            <div className="dash-panel-head">
+              <h3>Assets</h3>
+              {readOnly && !vaultGone ? (
+                <span className="muted small">Read from Stellar directly</span>
+              ) : xlmPrice !== null ? (
+                <span className="muted small">Prices from the swap pool</span>
+              ) : null}
+            </div>
+            {!vaultGone && (
+              <>
+                <Allocation xlm={xlmValue} usdc={usdcValue} />
+                <div className="assets" role="table" aria-label="Your tokens">
+                  <div className="asset-row asset-head" role="row">
+                    <span>Token</span>
+                    <span>Price</span>
+                    <span>Amount</span>
+                    <span>Value</span>
+                  </div>
+                  <TokenRow index={0} symbol="XLM" name="Stellar Lumens" amount={data?.balances.XLM} price={xlmPrice} />
+                  <TokenRow index={1} symbol="USDC" name="USD Coin" amount={data?.balances.USDC} price={xlmPrice !== null ? 1 : null} />
+                </div>
+              </>
             )}
-          </div>
-        </section>
+          </section>
+
+          <section className="panel dash-panel dash-activity" aria-label="Recent activity">
+            <div className="dash-panel-head">
+              <h3>Recent activity</h3>
+              {info && (
+                <ExplorerLink href={`${info.explorer}/contract/${address}`}>All on explorer</ExplorerLink>
+              )}
+            </div>
+            <div className="dash-scroll">
+              {vaultGone ? null : activity && info ? (
+                <ActivityList items={activity} info={info} />
+              ) : loading ? (
+                <ActivitySkeleton />
+              ) : (
+                <p className="muted small">Activity is not available right now.</p>
+              )}
+            </div>
+          </section>
+        </div>
       </div>
     </Page>
   );

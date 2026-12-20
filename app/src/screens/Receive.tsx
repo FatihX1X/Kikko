@@ -7,7 +7,7 @@ import { Alert, AddressChip, BackLink, Button, CopyButton, Field, Icon, Page, Sp
 import { errorMessage, normalizeAmount } from "../lib/format";
 import { MAX_NOTE, payLinkFor } from "../lib/payment";
 
-function useQr(text: string | null, width = 280): string | null {
+export function useQr(text: string | null, width = 280): string | null {
   const [qr, setQr] = useState<string | null>(null);
   useEffect(() => {
     if (!text) {
