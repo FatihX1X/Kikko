@@ -1,2 +1,162 @@
 # Kikko
-Kikko is a Walllet, Vault and a whole post-quantum ecosystem on Stellar. 
+
+Kikko is a wallet, vault and a whole post-quantum ecosystem on Stellar.
+
+Every Stellar account today is protected by an Ed25519 key, and a large enough quantum computer could work that key out from the public address. A Kikko **vault** is a Soroban smart account that has no Ed25519 key at all: it only obeys **ML-DSA-65** signatures (NIST FIPS 204), checked on chain by the vault contract. Keys are made and kept in the browser, a relayer pays every network fee, and the vault itself enforces the rules: daily limits, agent keys, recovery and plans.
+
+**Live on testnet: https://kikko-xi.vercel.app** · relayer: https://kikko-relayer.vercel.app/api/info
+
+> Testnet only. Coins there have no value. Do not send real funds.
+
+## Who it is for
+
+- **People who hold money on Stellar** and want it to stay safe after quantum computers arrive, without learning anything new: no seed of an old key to protect, no XLM needed for fees, a passkey is enough to start.
+- **People who want an AI assistant to handle payments** without handing it their wallet. Claude gets an agent key with limits the vault enforces on chain.
+- **Teams and small businesses** that need a shared N-of-M treasury, signed records, repeating payments and payment links.
+- **Stellar developers** who want a working, tested example of a custom account contract with post-quantum signatures, policy-checked agent keys and a gasless relayer.
+
+## What it does
+
+| | |
+|---|---|
+| **Post-quantum vault** | A custom account contract (`__check_auth`) that verifies ML-DSA-65 signatures through Stellar's ML-DSA host function. Deterministic address per key; restore from 24 words. |
+| **No network fees** | The relayer adds the fee and submits. It cannot change, fake or replay what you signed: the signature covers the whole contract call, a nonce and a short expiry. |
+| **Quick start with a passkey** | Fingerprint or face only. The phrase's entropy is sealed with a key from the passkey's PRF extension (AES-256-GCM) and stored on the vault, so the passkey alone restores it on a new device. |
+| **Use it from Claude (MCP)** | An MCP server for Claude Code and Claude Desktop with 16 tools: balances, prices, history, send, payment links, swap, liquidity, repeating payments and price orders, all through an agent key. |
+| **Agent keys** | Separate ML-DSA keys with per-token limits per period, an allowed-recipient list, an expiry and revocation. They may transfer, swap, use the pool and run their own plans; every token that leaves is charged to the limit. |
+| **Swap at the Chainlink price** | `pq-swap`, an XLM/USDC pool priced by the Chainlink feed on Stellar (not by its reserves), 0.3% fee to liquidity providers. Balances (XLM, USDC, EURC) are valued at the same feed. |
+| **Repeating payments and price orders** | Stored in the vault; signed once by the owner; anyone (the relayer's keeper) may trigger them when due, and the vault pays only what was signed. |
+| **Address book, payment links** | Pay saved contacts by name; share `#/pay/<vault>?token=USDC&amount=…` links. |
+| **Waiting period and recovery** | Daily limits with delayed, cancellable larger sends; trusted guardians can move the vault to a new key after a delay. Key rotation keeps the same address. |
+| **N-of-M treasury, signed records** | A shared account where any N of M ML-DSA keys approve; document hashes signed on chain and verifiable by anyone without a wallet. |
+| **Move an old account, withdraw without Kikko** | Move a classic `G…` account into a vault in one approval; if the Kikko service is ever down, withdraw by paying the fee from any Stellar account. |
+
+The app explains all of this in plain words and in technical detail under **How it works** (`#/how`), and **Use with Claude** (`#/claude`) walks through the Claude setup.
+
+## Architecture
+
+```
+ Browser wallet (React)            Relayer (Node, Express)               Stellar testnet (Soroban)
+ ─────────────────────             ──────────────────────               ──────────────────────────
+ 24 words / passkey                allowlist of Kikko actions           pq-factory   deploy, index, migrate
+   → ML-DSA-65 key       ──sign──▶ simulate, set resources   ──tx──▶    pq-account   the vault: owner, agents,
+ encrypted keystore                pool of fee-paying accounts                       limits, recovery, plans
+ checks every auth entry           keeper for plans, prices             pq-treasury  N-of-M account
+                                                                       pq-records   document hashes
+ Claude ─▶ Kikko MCP server ─(agent key signs)──▶ same relayer         pq-swap      pool at Chainlink prices
+```
+
+| Folder | What it is |
+|---|---|
+| `contracts/` | Five Soroban contracts in Rust (`pq-account`, `pq-factory`, `pq-treasury`, `pq-records`, `pq-swap`) with their tests. |
+| `packages/sdk` | Shared TypeScript: key derivation, ML-DSA signing, auth entries, agent key format, relayer client. |
+| `relayer/` | The fee-paying service: builds and submits transactions, collects treasury approvals, runs the plans keeper and serves prices. Deployed on Vercel. |
+| `app/` | The wallet (React 19 + Vite). Deployed on Vercel. |
+| `mcp/` | The MCP server that lets Claude use a vault through an agent key. |
+| `examples/agent` | A small program that pays for tasks on its own with an agent key. |
+| `scripts/` | Deploy, upgrade, the local demo and end-to-end checks against testnet. |
+| `deployments/testnet.json` | Contract IDs and settings the relayer and app read. |
+
+## On Stellar testnet
+
+| Contract | ID |
+|---|---|
+| Factory (`pq-factory`) | [`CDACKFKYCDY22E534XP5ECW7ZR3QBX74RLZMKPZJKNMCZX5ZGGKDEL3T`](https://stellar.expert/explorer/testnet/contract/CDACKFKYCDY22E534XP5ECW7ZR3QBX74RLZMKPZJKNMCZX5ZGGKDEL3T) |
+| Swap pool (`pq-swap`) | [`CCD5WRXTCU3EIZG42ST65LCA6BHAECQO7V7F5M77G6VLF2CVYWHWUEME`](https://stellar.expert/explorer/testnet/contract/CCD5WRXTCU3EIZG42ST65LCA6BHAECQO7V7F5M77G6VLF2CVYWHWUEME) |
+| Signed records (`pq-records`) | [`CBMXMOEC5Y2FGM6S5EGFJT6OWG3E53VXQRRAQVX3DOVKSNEDUBD5PQZ3`](https://stellar.expert/explorer/testnet/contract/CBMXMOEC5Y2FGM6S5EGFJT6OWG3E53VXQRRAQVX3DOVKSNEDUBD5PQZ3) |
+| Vault code (`pq-account` wasm hash) | `fba46c6c641d90b32b72306a0cff2a74de5fd389b81bd6dd21978cbeec227999` |
+| Treasury code (`pq-treasury` wasm hash) | `b7b3f011a23a2ddc7c16bb033c297400dfb8f47c816dfd2e7246bbadcf7c7435` |
+| Chainlink price feed used by the pool | `CBUF6IADAWPWIDWRTHJNINKXHG2UTIQ6TU2F2HRAXWAI7OT3KJPKK6O4` |
+| Tokens | XLM `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` · USDC `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` · EURC `CCUUDM434BMZMYWYDITHFXHDMIVTGGD6T2I5UKNX5BSLXLW7HVR4MCGZ` |
+| A demo vault used by an agent key | [`CCR436IPWAZBQZUQGCLTP43CHP7Y2WHLCHDJ6ZJOO4LHOT5EAYC7QKDE`](https://stellar.expert/explorer/testnet/contract/CCR436IPWAZBQZUQGCLTP43CHP7Y2WHLCHDJ6ZJOO4LHOT5EAYC7QKDE) |
+
+Some transactions from the end-to-end runs:
+
+| What happened | Transaction |
+|---|---|
+| An agent key swaps XLM for USDC, signed with ML-DSA through the MCP server | [`a119c25684156bbdda279f921704e1c6fd9b67172605deaafdf64b8a7286cac2`](https://stellar.expert/explorer/testnet/tx/a119c25684156bbdda279f921704e1c6fd9b67172605deaafdf64b8a7286cac2) |
+| The agent adds liquidity to the pool | [`fcbaf0255cab3506e6f87cb90c5f67d74721ad59182cc1370107e14a9a7b861b`](https://stellar.expert/explorer/testnet/tx/fcbaf0255cab3506e6f87cb90c5f67d74721ad59182cc1370107e14a9a7b861b) |
+| The keeper pays an agent's repeating payment, charged to its limit | [`6892ca22a3b7b3ff30b94fedcd1d2afdaf93ba9cedc832381ef38ab5abe07710`](https://stellar.expert/explorer/testnet/tx/6892ca22a3b7b3ff30b94fedcd1d2afdaf93ba9cedc832381ef38ab5abe07710) |
+| The keeper fills a price order | [`6a6277df6599f9af664f4eaa4b87dc10d53bfae15a4600813fbf9cffcea7fb88`](https://stellar.expert/explorer/testnet/tx/6a6277df6599f9af664f4eaa4b87dc10d53bfae15a4600813fbf9cffcea7fb88) |
+| The owner updates the vault to new account code | [`0ba36df5d29c0c595e61155db7a20dd40029e7726e342545320f863754631c1c`](https://stellar.expert/explorer/testnet/tx/0ba36df5d29c0c595e61155db7a20dd40029e7726e342545320f863754631c1c) |
+
+## How to run
+
+**Easiest:** open https://kikko-xi.vercel.app and choose **Quick start with a passkey** (or **Create a vault**). To get test coins, open **Deposit**: Friendbot funds a normal testnet account for free, and one approval moves it into your vault.
+
+**Locally, one command.** You need [Node.js 22](https://nodejs.org) or newer and git.
+
+```bash
+git clone https://github.com/FatihX1X/Kikko.git
+cd Kikko
+npm install
+npm run demo
+```
+
+`npm run demo` uses the contracts already deployed on testnet, so nothing is compiled or deployed. On the first run it creates a testnet fee-paying key in `relayer/.env` (funded by friendbot; the file is git-ignored), then starts the relayer on http://localhost:8787 and the wallet on http://localhost:5173. Open the wallet and create a vault. Ctrl+C stops both.
+
+### Settings
+
+No secret is needed to run the demo. These are the environment variables the parts read:
+
+| Variable | Where | Meaning |
+|---|---|---|
+| `RELAYER_SECRET` | `relayer/.env` | Testnet secret of the main fee payer. `npm run demo` writes one; see `relayer/.env.example`. |
+| `RELAYER_PAYERS` | `relayer/.env` | How many fee-paying accounts to derive and run in parallel (default 4). |
+| `PORT` | `relayer/.env` | Relayer port (default 8787). |
+| `VITE_RELAYER_URL` | `app/.env.local` | The relayer the wallet talks to (default `http://localhost:8787`). |
+| `KIKKO_AGENT_KEY` | MCP server | The agent key text from the app (`kikko-agent-1:…`). Or `KIKKO_AGENT_KEY_FILE` with a file that holds it. |
+| `KIKKO_RELAYER_URL` | MCP server, agent example | Relayer for the agent (default `https://kikko-relayer.vercel.app`). |
+| `KIKKO_APP_URL` | MCP server | Wallet address used in payment links (default `https://kikko-xi.vercel.app`). |
+| `KIKKO_CONTACTS_FILE` | MCP server | Optional JSON `{"Mom": "G…"}` so Claude can pay by name. |
+
+### Use your vault from Claude
+
+1. In the wallet, open **Settings → Agent keys**, create a key with the limits you want (tick **Also let it swap and use the pool** if Claude should trade) and copy it.
+2. Clone this repository and run `npm install` (above).
+3. Claude Code:
+
+   ```bash
+   claude mcp add kikko --scope user --env KIKKO_AGENT_KEY=kikko-agent-1:… -- node /path/to/Kikko/mcp/kikko-mcp.mjs
+   ```
+
+   Claude Desktop (`claude_desktop_config.json`):
+
+   ```json
+   { "mcpServers": { "kikko": { "command": "node", "args": ["/path/to/Kikko/mcp/kikko-mcp.mjs"],
+       "env": { "KIKKO_AGENT_KEY": "kikko-agent-1:…" } } } }
+   ```
+
+4. Ask: "How much is my vault worth?", "Pay Mom 20 USDC", "Swap 50 XLM to USDC", "Send Ali 10 USDC every week, four times", "Sell 100 XLM when it reaches 0.15".
+
+The **Use with Claude** page in the app (`#/claude`) fills these in with your key and folder. The key signs on your computer and is never sent to Kikko; the vault refuses anything outside its policy even if the key leaks.
+
+### Tests and checks
+
+```bash
+npm test             # contracts (cargo), SDK, relayer, wallet, agent example and MCP server
+npm run e2e          # testnet: create, migrate, send, rotate, recover, agents, treasury, records, swap, security
+npm run e2e:plans    # testnet: EURC, repeating payment by the keeper, price orders, withdraw without the relayer
+npm run e2e:agent    # testnet: everything an agent key can do, through the MCP tools as Claude calls them
+npm run e2e:mcp      # starts the MCP server like Claude does and calls its tools
+```
+
+The `e2e` scripts need a relayer running (`npm run relayer` in another terminal). Contract tests need Rust with the `wasm32v1-none` target; building contracts needs the Stellar CLI (`npm run build:contracts`). To deploy your own copy: `npm run deploy:testnet`, then `npm run deploy:swap`; `npm run upgrade:testnet` publishes new vault code that existing vaults can move to.
+
+## What is unfinished or limited
+
+Being honest about the edges:
+
+- **Testnet only.** Nothing has been audited. Contract IDs above can change after a testnet reset.
+- **The keeper runs once a day on Vercel** (the free plan's cron limit), so repeating payments and price orders may wait up to a day there. A locally running relayer checks every minute, and anyone may trigger a due plan.
+- **Price orders and the pool are XLM/USDC only.** EURC can be held, sent and valued, but not swapped yet.
+- **The pool's liquidity is small** and comes from the deployer, so large swaps fail on slippage. Prices come from the Chainlink feed on testnet and trading stops if it is older than 25 hours.
+- **The MCP server runs from a clone** of this repository (`node mcp/kikko-mcp.mjs`); it is not published as a package yet.
+- **Vaults made before an update keep their old code** until the owner taps **Update vault**; new agent powers need the current code.
+- **Passkeys depend on the browser:** the PRF extension is needed (recent Chrome, Edge and Safari have it; some password managers do not).
+- **The relayer is one service.** It cannot steal or change anything, but if it is down you need **Withdraw without Kikko**, which asks you to pay the fee yourself.
+- ML-DSA signatures are 3,309 bytes, so transactions cost more than Ed25519 ones; the relayer absorbs this.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
