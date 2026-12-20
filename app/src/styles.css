@@ -3467,9 +3467,6 @@ input[type="file"] {
   line-height: 1.55;
   animation: rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
-.bubble:nth-child(2) { animation-delay: 0.15s; }
-.bubble:nth-child(3) { animation-delay: 0.3s; }
-.bubble:nth-child(4) { animation-delay: 0.45s; }
 .bubble-user {
   align-self: flex-end;
   background: var(--pine);
@@ -3562,4 +3559,583 @@ input[type="file"] {
 }
 .claude-setup .claude-setup-steps {
   margin-top: 12px;
+}
+
+/* ==========================================================================
+   Motion: the chat that types, live prices, numbers that count, light that
+   follows the pointer. Transform and opacity only; all off with reduced motion.
+   ========================================================================== */
+
+:root {
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.2, 0.9, 0.3, 1.3);
+}
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* --- the chat ------------------------------------------------------------ */
+.claude-chat {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.claude-chat-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--well);
+}
+.claude-chat-bar span {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--line-2);
+}
+.claude-chat-bar small {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  color: var(--pine);
+}
+.claude-chat-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px 18px;
+  min-height: 292px;
+}
+.bubble {
+  transform-origin: bottom left;
+  animation: bubble-in 0.45s var(--ease-spring) backwards;
+}
+.bubble-user {
+  transform-origin: bottom right;
+}
+@keyframes bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.92);
+  }
+}
+.bubble-tool .icon:last-child {
+  color: var(--pine-soft);
+  animation: pop-in 0.35s var(--ease-spring) 0.2s backwards;
+}
+.bubble-typing {
+  flex-direction: row;
+  gap: 5px;
+  padding: 13px 16px;
+}
+.bubble-typing span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+  animation: typing 1s ease-in-out infinite;
+}
+.bubble-typing span:nth-child(2) { animation-delay: 0.15s; }
+.bubble-typing span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes typing {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.5; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+
+/* --- live prices ----------------------------------------------------------- */
+.ticker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  align-self: flex-start;
+  padding: 7px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(251, 252, 250, 0.8);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  animation: rise 0.5s var(--ease-out) 0.85s backwards;
+}
+.ticker-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pine);
+}
+.ticker-dot {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pine-soft);
+}
+.ticker-dot::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid var(--pine-soft);
+  animation: ping 1.8s var(--ease-out) infinite;
+}
+@keyframes ping {
+  from { transform: scale(0.4); opacity: 0.9; }
+  to { transform: scale(1.6); opacity: 0; }
+}
+.ticker-item {
+  animation: tick-in 0.6s var(--ease-out) backwards;
+}
+.ticker-item:nth-of-type(2) { animation-delay: 0.08s; }
+.ticker-item:nth-of-type(3) { animation-delay: 0.16s; }
+.ticker-item b {
+  font-weight: 700;
+  margin-right: 3px;
+}
+@keyframes tick-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+.ticker-src {
+  font-size: 0.7rem;
+  color: var(--faint);
+}
+
+/* --- the choices card leans toward the pointer ------------------------------ */
+.welcome-card.tilt {
+  --tilt-x: 0deg;
+  --tilt-y: 0deg;
+  transform: perspective(1100px) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
+  transition: transform 0.35s var(--ease-out), box-shadow 0.35s;
+  will-change: transform;
+}
+.welcome-card.tilt::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(420px circle at var(--glow-x, 50%) var(--glow-y, 0%), rgba(36, 135, 90, 0.09), transparent 60%);
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+.welcome-card.tilt:hover::before {
+  opacity: 1;
+}
+.welcome-card {
+  position: relative;
+}
+
+/* --- numbers ----------------------------------------------------------------- */
+.landing-stats {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 0 20px clamp(40px, 7vw, 80px);
+  display: grid;
+  gap: 1px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px 4px 4px;
+  border-top: 2px solid var(--pine);
+}
+.stat-value {
+  font-family: var(--serif);
+  font-size: clamp(2.2rem, 4.6vw, 3.2rem);
+  line-height: 1.1;
+  color: var(--pine-deep);
+  font-variant-numeric: tabular-nums;
+}
+.stat-label {
+  color: var(--muted);
+  font-size: 0.88rem;
+  max-width: 26ch;
+}
+
+/* --- light following the pointer over the features ----------------------------- */
+.landing-features {
+  position: relative;
+}
+.landing-features::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(360px circle at var(--spot-x, -400px) var(--spot-y, -400px), rgba(36, 135, 90, 0.11), transparent 65%);
+  transition: opacity 0.3s;
+  opacity: 0;
+}
+.landing-features:hover::before {
+  opacity: 1;
+}
+.landing-feature {
+  position: relative;
+  z-index: 1;
+  transition: background 0.2s, transform 0.6s var(--ease-out), opacity 0.6s var(--ease-out);
+}
+.landing-feature:hover {
+  background: transparent;
+  transform: translateY(-3px);
+}
+.landing-feature-icon {
+  transition: transform 0.3s var(--ease-spring), background 0.2s, color 0.2s, border-color 0.2s;
+}
+.landing-feature:hover .landing-feature-icon {
+  background: var(--pine);
+  border-color: var(--pine);
+  color: var(--accent-ink);
+}
+.reveal.in .landing-feature-icon,
+.landing-feature.reveal.in .landing-feature-icon {
+  animation: pop-in 0.5s var(--ease-spring) 0.15s backwards;
+}
+
+/* --- section kickers draw a short line --------------------------------------------- */
+.landing-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.landing-kicker::before {
+  content: "";
+  width: 28px;
+  height: 1.5px;
+  background: currentColor;
+  transform-origin: left;
+  transform: scaleX(0);
+  transition: transform 0.7s var(--ease-out) 0.2s;
+}
+.reveal.in .landing-kicker::before {
+  transform: scaleX(1);
+}
+
+/* --- the Claude band: the lattice drifts slowly ---------------------------------------- */
+@media (prefers-reduced-motion: no-preference) {
+  .landing-claude::before {
+    animation: lattice-drift 40s linear infinite;
+  }
+}
+@keyframes lattice-drift {
+  to {
+    background-position: 52px 90px;
+  }
+}
+.landing-claude .btn-primary {
+  transition: transform 0.2s var(--ease-out), box-shadow 0.2s, background 0.15s;
+}
+.landing-claude .btn-primary:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px -12px rgba(0, 0, 0, 0.6);
+}
+
+/* --- trust steps are joined by a line that draws in -------------------------------------- */
+.landing-steps {
+  position: relative;
+}
+@media (min-width: 820px) {
+  .landing-steps::before {
+    content: "";
+    position: absolute;
+    top: 45px;
+    left: 8%;
+    right: 8%;
+    height: 1.5px;
+    background: linear-gradient(90deg, var(--pine-soft), var(--line-2));
+    transform-origin: left;
+    transform: scaleX(0);
+    transition: transform 1.2s var(--ease-out) 0.2s;
+  }
+  .landing-steps:has(.reveal.in)::before {
+    transform: scaleX(1);
+  }
+  .landing-steps li {
+    z-index: 1;
+  }
+}
+.landing-steps li {
+  transition: transform 0.25s var(--ease-out), box-shadow 0.25s, border-color 0.2s, opacity 0.6s var(--ease-out);
+}
+.landing-steps li:hover {
+  transform: translateY(-3px);
+  border-color: var(--line-2);
+  box-shadow: 0 18px 36px -28px rgba(20, 73, 47, 0.45);
+}
+
+/* ==========================================================================
+   Connect with one link (Use with Claude)
+   ========================================================================== */
+
+.connector {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: clamp(18px, 3vw, 28px);
+  border-color: var(--line-2);
+}
+.connector-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.connector-head h2 {
+  font-size: clamp(1.35rem, 2.4vw, 1.7rem);
+}
+.connector-plug {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  color: var(--accent-ink);
+  background: var(--pine);
+  box-shadow: 0 0 0 6px var(--pine-wash);
+  animation: plug 2.8s ease-in-out infinite;
+}
+@keyframes plug {
+  0%, 100% { box-shadow: 0 0 0 6px var(--pine-wash); }
+  50% { box-shadow: 0 0 0 11px rgba(228, 238, 231, 0.45); }
+}
+.connector-url {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 12px 12px 16px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--well);
+}
+.connector-url code {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.95rem;
+  color: var(--ink);
+}
+.connector-url .chip-btn {
+  min-height: 40px;
+  padding: 0 14px;
+  background: var(--pine);
+  color: var(--accent-ink);
+  border-color: var(--pine);
+}
+.connector-url .chip-btn:hover {
+  background: var(--pine-deep);
+}
+.connector-tabs {
+  align-self: flex-start;
+}
+.connector-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  counter-reset: step;
+}
+.connector-steps li {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  font-size: 0.95rem;
+  color: var(--ink-2);
+  animation: rise 0.45s var(--ease-out) backwards;
+}
+.connector-step-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--line-2);
+  color: var(--pine);
+  background: var(--surface);
+}
+.connector-promises {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  border-top: 1px solid var(--line);
+  margin: 4px calc(-1 * clamp(18px, 3vw, 28px)) calc(-1 * clamp(18px, 3vw, 28px));
+}
+.connector-promises > div {
+  display: flex;
+  gap: 10px;
+  padding: 14px clamp(18px, 3vw, 28px);
+  border-right: 1px solid var(--line);
+}
+.connector-promises > div:last-child {
+  border-right: 0;
+}
+.connector-promises .icon {
+  flex: none;
+  margin-top: 3px;
+  color: var(--pine);
+}
+.connector-promises span {
+  display: flex;
+  flex-direction: column;
+}
+.connector-promises strong {
+  font-size: 0.9rem;
+}
+.connector-promises small {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.claude-advanced summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.claude-advanced summary::-webkit-details-marker {
+  display: none;
+}
+.claude-advanced summary > span {
+  display: flex;
+  flex-direction: column;
+}
+.claude-advanced summary .icon {
+  transition: transform 0.25s var(--ease-out);
+}
+.claude-advanced[open] summary .icon {
+  transform: rotate(180deg);
+}
+.claude-advanced[open] > .stack {
+  margin-top: 18px;
+  animation: rise 0.35s var(--ease-out);
+}
+
+/* ==========================================================================
+   The Allow screen for a Claude sign-in
+   ========================================================================== */
+
+.connect {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.connect-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+}
+.connect-node {
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  animation: pop-in 0.5s var(--ease-spring) backwards;
+}
+.connect-node-claude {
+  color: #c15f3c;
+}
+.connect-node-kikko {
+  animation-delay: 0.15s;
+}
+.connect-wire {
+  position: relative;
+  width: clamp(80px, 22vw, 140px);
+  height: 2px;
+  background: var(--line-2);
+  overflow: hidden;
+}
+.connect-wire span {
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, var(--pine-soft), transparent);
+  animation: wire 1.6s ease-in-out infinite;
+}
+@keyframes wire {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+.connect-title {
+  font-size: clamp(1.5rem, 4vw, 2rem);
+}
+.connect-limit {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  background: var(--surface);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.connect-limit:focus-within {
+  border-color: var(--pine-soft);
+  box-shadow: 0 0 0 3px var(--pine-wash);
+}
+.connect-limit input {
+  flex: 1;
+  min-width: 0;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  font-variant-numeric: tabular-nums;
+}
+.connect-limit span {
+  padding: 0 12px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+.connect-row {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+.connect-terms {
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: var(--pine-wash);
+}
+.connect-actions {
+  justify-content: flex-end;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-card.tilt {
+    transform: none;
+  }
+  .landing-kicker::before,
+  .landing-steps::before {
+    transform: none !important;
+  }
 }

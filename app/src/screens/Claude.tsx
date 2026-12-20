@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type React from "react";
 import { useApp } from "../state";
 import { BackLink, Button, CopyButton, Icon, Page, type IconName } from "../components/ui";
 import { RELAYER_URL } from "../lib/config";
-import { openSettingsAt } from "./Settings";
 
 const REPO = "https://github.com/FatihX1X/Kikko";
 const DEFAULT_RELAYER = "https://kikko-relayer.vercel.app";
@@ -166,31 +166,220 @@ export function ClaudeSetup({ agentKey }: { agentKey?: string }) {
   );
 }
 
-/** A short made-up exchange, to show what using Kikko from Claude looks like. */
+const CHAT: { who: "user" | "claude"; text: string; tool?: [IconName, string] }[] = [
+  { who: "user", text: "Pay Mom 20 USDC and tell me what's left for today." },
+  { who: "claude", tool: ["shield", "kikko_send · 20 USDC → Mom"], text: "Done. Mom got 20 USDC. You can spend 30 more USDC today." },
+  { who: "user", text: "Sell 100 XLM if it reaches 0.15." },
+  { who: "claude", tool: ["clock", "kikko_place_order · 100 XLM ≥ 0.15"], text: "Order placed for 7 days. It swaps on its own once the price is there." },
+];
+
+const reducedMotion = () =>
+  typeof window !== "undefined" && (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
+
+/**
+ * A short made-up exchange, to show what using Kikko from Claude looks like.
+ * It plays once when it scrolls into view: each answer "thinks", runs its tool, then speaks.
+ */
 export function ClaudeChat() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [shown, setShown] = useState(() => (reducedMotion() ? CHAT.length : 0));
+  const [typing, setTyping] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || shown >= CHAT.length) return;
+    let timers: number[] = [];
+    const play = () => {
+      let t = 200;
+      CHAT.forEach((m, i) => {
+        if (m.who === "claude") {
+          timers.push(window.setTimeout(() => setTyping(true), t));
+          t += 1100;
+        }
+        timers.push(
+          window.setTimeout(() => {
+            setTyping(false);
+            setShown(i + 1);
+          }, t),
+        );
+        t += m.who === "user" ? 700 : 900;
+      });
+    };
+    if (typeof IntersectionObserver === "undefined") {
+      setShown(CHAT.length);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          io.disconnect();
+          play();
+        }
+      },
+      { threshold: 0.35 },
+    );
+    io.observe(el);
+    return () => {
+      io.disconnect();
+      timers.forEach(clearTimeout);
+      timers = [];
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
-    <div className="claude-chat" aria-label="Example conversation with Claude">
-      <div className="bubble bubble-user">Pay Mom 20 USDC and tell me what's left for today.</div>
-      <div className="bubble bubble-claude">
-        <span className="bubble-tool">
-          <Icon name="shield" size={13} /> kikko_send · 20 USDC → Mom
-        </span>
-        Done. Mom got 20 USDC. Your agent key can spend 30 more USDC today.
+    <div ref={ref} className="claude-chat" aria-label="Example conversation with Claude">
+      <div className="claude-chat-bar" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+        <small>Claude · Kikko connected</small>
       </div>
-      <div className="bubble bubble-user">Sell 100 XLM if it reaches 0.15.</div>
-      <div className="bubble bubble-claude">
-        <span className="bubble-tool">
-          <Icon name="clock" size={13} /> kikko_place_order · sell 100 XLM ≥ 0.15
-        </span>
-        Order placed for 7 days. It swaps on its own once the price is there.
+      {/* Screen readers get the whole exchange at once. */}
+      <div className="sr-only">
+        {CHAT.map((m) => `${m.who === "user" ? "You" : "Claude"}: ${m.text}`).join(" ")}
+      </div>
+      <div className="claude-chat-body" aria-hidden="true">
+        {CHAT.slice(0, shown).map((m, i) =>
+          m.who === "user" ? (
+            <div key={i} className="bubble bubble-user">
+              {m.text}
+            </div>
+          ) : (
+            <div key={i} className="bubble bubble-claude">
+              {m.tool && (
+                <span className="bubble-tool">
+                  <Icon name={m.tool[0]} size={13} /> {m.tool[1]}
+                  <Icon name="check" size={12} />
+                </span>
+              )}
+              {m.text}
+            </div>
+          ),
+        )}
+        {typing && (
+          <div className="bubble bubble-claude bubble-typing">
+            <span />
+            <span />
+            <span />
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
+/** The one link Claude needs: the relayer's MCP endpoint. */
+export const CONNECTOR_URL = `${RELAYER_URL.replace(/\/+$/, "")}/mcp`;
+
+const CONNECT_STEPS: { icon: IconName; text: React.ReactNode }[] = [
+  {
+    icon: "settings",
+    text: (
+      <>
+        In Claude open <b>Settings</b>, then <b>Connectors</b>, then <b>Add custom connector</b>.
+      </>
+    ),
+  },
+  {
+    icon: "link",
+    text: (
+      <>
+        Name it <b>Kikko</b> and paste the link below. Leave the OAuth fields empty.
+      </>
+    ),
+  },
+  {
+    icon: "shield",
+    text: (
+      <>
+        Press <b>Connect</b>. Kikko opens: unlock your vault, choose how much Claude may spend and press <b>Allow</b>.
+      </>
+    ),
+  },
+  {
+    icon: "spark",
+    text: (
+      <>
+        Ask: “How much is my vault worth?” or “Pay Mom 20 USDC”. Keep Kikko's payment tools on <b>Needs approval</b>.
+      </>
+    ),
+  },
+];
+
+const PROMISES: { icon: IconName; title: string; text: string }[] = [
+  { icon: "eye", title: "Reads run freely", text: "Balances, prices, history and plans need no approval." },
+  { icon: "check", title: "Payments ask you first", text: "Claude asks before it sends, swaps or sets up a plan." },
+  { icon: "lock", title: "Your vault keeps the limits", text: "Stellar refuses anything past what you allowed." },
+];
+
+/** The main way in: paste one link into Claude. */
+function ConnectorCard() {
+  const [tab, setTab] = useState<"app" | "code">("app");
+  const codeCmd = `claude mcp add --transport http kikko ${CONNECTOR_URL}`;
+  return (
+    <section className="panel connector" aria-labelledby="connector-title">
+      <div className="connector-head">
+        <span className="connector-plug" aria-hidden="true">
+          <Icon name="link" size={26} />
+        </span>
+        <div>
+          <h2 id="connector-title">Connect with one link</h2>
+          <p className="muted small">claude.ai, Claude Desktop and the Claude mobile app. Nothing to install.</p>
+        </div>
+      </div>
+
+      <div className="connector-url">
+        <code>{CONNECTOR_URL}</code>
+        <CopyButton text={CONNECTOR_URL} label="Copy link" />
+      </div>
+
+      <div className="segmented connector-tabs" role="radiogroup" aria-label="Which Claude">
+        <button type="button" role="radio" aria-checked={tab === "app"} className={tab === "app" ? "on" : ""} onClick={() => setTab("app")}>
+          Claude app or website
+        </button>
+        <button type="button" role="radio" aria-checked={tab === "code"} className={tab === "code" ? "on" : ""} onClick={() => setTab("code")}>
+          Claude Code
+        </button>
+      </div>
+
+      {tab === "app" ? (
+        <ol className="connector-steps">
+          {CONNECT_STEPS.map((s, i) => (
+            <li key={i} style={{ animationDelay: `${i * 80}ms` }}>
+              <span className="connector-step-icon">
+                <Icon name={s.icon} size={18} />
+              </span>
+              <span>{s.text}</span>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <div className="stack-sm connector-code">
+          <p className="muted small">Run this once, then type <code>/mcp</code> in Claude Code and choose Kikko to sign in.</p>
+          <pre className="tech claude-cmd">{codeCmd}</pre>
+          <div className="row">
+            <CopyButton text={codeCmd} label="Copy command" />
+          </div>
+        </div>
+      )}
+
+      <div className="connector-promises">
+        {PROMISES.map((p) => (
+          <div key={p.title}>
+            <Icon name={p.icon} size={16} />
+            <span>
+              <strong>{p.title}</strong>
+              <small>{p.text}</small>
+            </span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export function Claude() {
-  const { go, session, info } = useApp();
-  const agentsOn = info?.features?.agents === true;
+  const { go } = useApp();
   return (
     <Page wide>
       <div className="claude-page">
@@ -202,12 +391,14 @@ export function Claude() {
             </span>
             <h1>Let Claude run your vault, inside limits you set.</h1>
             <p className="lead">
-              Ask in plain words: pay a friend, swap, set up a weekly payment. Claude uses an agent key you create,
-              and your vault itself refuses anything outside its limits.
+              Ask in plain words: pay a friend, swap, set up a weekly payment. Claude gets its own key with the limits you
+              choose, and your vault itself refuses anything outside them.
             </p>
           </div>
           <ClaudeChat />
         </div>
+
+        <ConnectorCard />
 
         <div className="claude-grid">
           <section className="panel stack">
@@ -233,42 +424,32 @@ export function Claude() {
                 </li>
               ))}
             </ul>
-            <p className="muted small">The vault contract checks every request on Stellar, so this holds even if the key leaks.</p>
+            <p className="muted small">
+              Kikko keeps Claude's key sealed inside the sign-in Claude holds; it is never stored on our side. To disconnect,
+              remove the key in Settings → Agent keys.
+            </p>
           </section>
         </div>
 
-        <section className="panel stack">
-          <h2>Set it up in four steps</h2>
-          <div className="claude-setup-steps">
+        <details className="panel claude-advanced">
+          <summary>
+            <span>
+              <strong>Advanced: run the Kikko MCP server on your own computer</strong>
+              <small className="muted">The agent key then never leaves your machine. Needs Node.js and a terminal.</small>
+            </span>
+            <Icon name="chevron" size={18} />
+          </summary>
+          <div className="stack">
             <div className="claude-step">
               <span className="claude-step-n">1</span>
               <div className="stack-sm">
                 <strong>Create an agent key</strong>
-                <p className="muted small">
-                  Choose how much Claude may spend per day or week, for how long, and optionally who it may pay.
-                  Copy the key it shows you; it is shown only once.
-                </p>
-                <div className="row">
-                  {session && agentsOn ? (
-                    <Button
-                      onClick={() => {
-                        openSettingsAt("agents");
-                        go("settings");
-                      }}
-                    >
-                      <Icon name="key" size={16} /> Create an agent key
-                    </Button>
-                  ) : (
-                    <Button variant="ghost" onClick={() => go("home")}>
-                      {session ? "Agent keys are off on this service" : "Open or create your vault first"}
-                    </Button>
-                  )}
-                </div>
+                <p className="muted small">In Settings → Agent keys. Copy the key it shows you; it is shown only once.</p>
               </div>
             </div>
+            <ClaudeSetup />
           </div>
-          <ClaudeSetup />
-        </section>
+        </details>
       </div>
     </Page>
   );

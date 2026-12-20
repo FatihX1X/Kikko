@@ -17,6 +17,7 @@ import { Records } from "./screens/Records";
 import { Verify } from "./screens/Verify";
 import { HowItWorks } from "./screens/HowItWorks";
 import { Claude } from "./screens/Claude";
+import { Connect } from "./screens/Connect";
 import { Swap } from "./screens/Swap";
 import { PayRequestScreen } from "./screens/PayRequest";
 import { Direct } from "./screens/Direct";
@@ -129,7 +130,7 @@ function Header() {
 function StatusBanners() {
   const { info, offline, health, reloadInfo, networkMismatch, screen, session, go } = useApp();
   // The verification page reads Stellar directly; notices about sending and sponsoring do not apply there.
-  if (!info || screen === "verify" || screen === "how" || screen === "claude") return null;
+  if (!info || screen === "verify" || screen === "how" || screen === "claude" || screen === "connect") return null;
   return (
     <div className="banners">
       {networkMismatch && (
@@ -221,6 +222,8 @@ function Screens() {
   if (screen === "migrate") return <Migrate />;
   // A payment link: payable from this vault, or from any Stellar wallet without one.
   if (screen === "pay") return <PayRequestScreen />;
+  // Claude asks to connect: unlock first, or make a vault and come back.
+  if (screen === "connect") return vault && !session ? <Unlock /> : <Connect />;
   // Lost phrase: works without a vault on this device.
   if (screen === "recover") return <Recover />;
 

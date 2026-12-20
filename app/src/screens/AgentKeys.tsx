@@ -408,7 +408,7 @@ function NewAgentKey({
 }
 
 /** Offers the vault code update when the factory has newer code, which agent keys need to swap and plan. */
-function VaultUpdateNote() {
+export function VaultUpdateNote() {
   const { session } = useApp();
   const mounted = useMounted();
   const update = useOwnerAction();

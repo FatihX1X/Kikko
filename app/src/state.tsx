@@ -59,6 +59,8 @@ export type Screen =
   | "how"
   /** Public page: use the vault from Claude through an agent key. Opened by `#/claude`. */
   | "claude"
+  /** Claude asks to connect: the Allow screen, opened by `#/connect?req=…` from the sign-in. */
+  | "connect"
   /** Public page: check who signed a file. Opened by `#/verify` or `#/verify/<hash>`. */
   | "verify"
   /** A payment request opened from a `#/pay/<address>?…` link. */
@@ -89,12 +91,42 @@ function recoverRoute(): RecoverRoute | null {
   return typeof window === "undefined" ? null : parseRecoverHash(window.location.hash);
 }
 
+/** The sealed sign-in request in a `#/connect?req=…` link, if any. */
+export function connectRequest(): string | null {
+  if (typeof window === "undefined" || !window.location.hash.startsWith("#/connect?")) return null;
+  return new URLSearchParams(window.location.hash.slice("#/connect?".length)).get("req");
+}
+
+const PENDING_CONNECT = "kikko.connect";
+const PENDING_CONNECT_MS = 15 * 60_000;
+
+/** Keeps a Claude sign-in request across making or opening a vault in this tab. */
+export function rememberConnect(req: string | null) {
+  try {
+    if (req) sessionStorage.setItem(PENDING_CONNECT, JSON.stringify({ req, at: Date.now() }));
+    else sessionStorage.removeItem(PENDING_CONNECT);
+  } catch {
+    // Private mode: the person can start again from Claude.
+  }
+}
+function pendingConnect(): string | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_CONNECT);
+    if (!raw) return null;
+    const { req, at } = JSON.parse(raw) as { req: string; at: number };
+    return Date.now() - at < PENDING_CONNECT_MS ? req : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Public pages with their own address. */
 const PAGE_HASHES: Partial<Record<Screen, string>> = { how: "#/how", claude: "#/claude" };
 
 /** The page a link opens, from the address bar. */
 function linkedScreen(): Screen | null {
   if (onVerifyHash()) return "verify";
+  if (connectRequest()) return "connect";
   if (typeof window !== "undefined") {
     const page = (Object.entries(PAGE_HASHES) as [Screen, string][]).find(([, h]) => h === window.location.hash);
     if (page) return page[0];
@@ -367,11 +399,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const linked = linkedScreen();
       if (linked === "pay") setPay(payRoute());
       if (linked === "approve") setRecover(recoverRoute());
-      setScreen((cur) => linked ?? (cur === "verify" || cur === "pay" || cur === "approve" || cur in PAGE_HASHES ? "home" : cur));
+      setScreen((cur) => linked ?? (cur === "verify" || cur === "pay" || cur === "approve" || cur === "connect" || cur in PAGE_HASHES ? "home" : cur));
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
+
+  // A Claude sign-in that waited for a vault to be made or unlocked comes back.
+  useEffect(() => {
+    if (!session || screen !== "home") return;
+    const req = pendingConnect();
+    if (!req || connectRequest()) return;
+    window.history.pushState(window.history.state, "", `#/connect?req=${encodeURIComponent(req)}`);
+    setScreen("connect");
+  }, [session, screen]);
 
   // Leaving a linked page in the app (back link, lock, ...) drops its link from the address bar.
   useEffect(() => {
