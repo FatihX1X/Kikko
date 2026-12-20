@@ -16,6 +16,7 @@ import { Treasury } from "./screens/Treasury";
 import { Records } from "./screens/Records";
 import { Verify } from "./screens/Verify";
 import { HowItWorks } from "./screens/HowItWorks";
+import { Claude } from "./screens/Claude";
 import { Swap } from "./screens/Swap";
 import { PayRequestScreen } from "./screens/PayRequest";
 import { Direct } from "./screens/Direct";
@@ -128,7 +129,7 @@ function Header() {
 function StatusBanners() {
   const { info, offline, health, reloadInfo, networkMismatch, screen, session, go } = useApp();
   // The verification page reads Stellar directly; notices about sending and sponsoring do not apply there.
-  if (!info || screen === "verify" || screen === "how") return null;
+  if (!info || screen === "verify" || screen === "how" || screen === "claude") return null;
   return (
     <div className="banners">
       {networkMismatch && (
@@ -184,6 +185,8 @@ function Screens() {
   if (screen === "verify") return <Verify />;
   // A static explainer: needs no vault, no session and no Kikko service.
   if (screen === "how") return <HowItWorks />;
+  // How to use the vault from Claude: public, so it can be read before having a vault.
+  if (screen === "claude") return <Claude />;
 
   if (infoError) {
     return (
@@ -280,6 +283,10 @@ export function App() {
           Kikko ·{" "}
           <button type="button" className="text-btn footer-link" onClick={() => go("how")}>
             How it works
+          </button>{" "}
+          ·{" "}
+          <button type="button" className="text-btn footer-link" onClick={() => go("claude")}>
+            Use with Claude
           </button>
         </span>
         <span>Testnet only. Do not use funds you cannot lose.</span>

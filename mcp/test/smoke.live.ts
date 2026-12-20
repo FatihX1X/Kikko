@@ -1,11 +1,12 @@
 // Live check: starts the real MCP server over stdio and calls it like Claude would.
 // Usage: node --env-file=examples/agent/.env --import tsx mcp/test/smoke.live.ts [payTo]
+import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ["--import", "tsx", "mcp/src/main.ts"],
+  args: [fileURLToPath(new URL("../kikko-mcp.mjs", import.meta.url))],
   env: {
     ...(process.env as Record<string, string>),
     KIKKO_RELAYER_URL: process.env.KIKKO_RELAYER_URL || "http://localhost:8787",

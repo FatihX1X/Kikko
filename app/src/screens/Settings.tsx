@@ -25,8 +25,18 @@ import { useContacts, type Contact } from "../lib/contacts";
 
 type View = "main" | "phrase" | "rotate" | "agents" | "contacts" | "device" | "about";
 
+/** The page Settings opens at next time, for links from other screens. */
+let nextView: View | null = null;
+export function openSettingsAt(v: View) {
+  nextView = v;
+}
+
 export function Settings() {
-  const [view, setView] = useState<View>("main");
+  const [view, setView] = useState<View>(() => {
+    const v = nextView ?? "main";
+    nextView = null;
+    return v;
+  });
   const back = () => setView("main");
   // Each sub-page gets its own key, so it rises in like a new screen.
   return (
@@ -94,7 +104,10 @@ function Menu({ onOpen }: { onOpen: (v: View) => void }) {
           <MenuRow icon="eye" title="Recovery phrase" text="See your 24 words" onClick={() => onOpen("phrase")} />
           <MenuRow icon="refresh" title="Rotate key" text="Switch to a new phrase, same address" onClick={() => onOpen("rotate")} />
           {info?.features?.agents === true && (
-            <MenuRow icon="key" title="Agent keys" text="Let apps spend within limits you set" onClick={() => onOpen("agents")} />
+            <>
+              <MenuRow icon="key" title="Agent keys" text="Let apps spend within limits you set" onClick={() => onOpen("agents")} />
+              <MenuRow icon="spark" title="Use with Claude" text="Pay, swap and plan by asking Claude" onClick={() => go("claude")} />
+            </>
           )}
           <MenuRow icon="book" title="Address book" text="Save the people you send to by name" onClick={() => onOpen("contacts")} />
           {info?.features?.plans === true && (

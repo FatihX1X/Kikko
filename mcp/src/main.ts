@@ -9,11 +9,12 @@
 //   KIKKO_APP_URL         default https://kikko-xi.vercel.app (for payment links)
 //   KIKKO_CONTACTS_FILE   optional JSON {"Mom": "G…"} so Claude can pay by name
 //
-// Claude Code, from the repository root:
-//   claude mcp add kikko --env KIKKO_AGENT_KEY=kikko-agent-1:… -- node --import tsx mcp/src/main.ts
-// Claude Desktop (claude_desktop_config.json), with the key in mcp/.env:
-//   { "mcpServers": { "kikko": { "command": "npm",
-//       "args": ["--prefix", "/path/to/Kikko", "run", "-s", "mcp"] } } }
+// Claude Code:
+//   claude mcp add kikko --scope user --env KIKKO_AGENT_KEY=kikko-agent-1:… -- node /path/to/Kikko/mcp/kikko-mcp.mjs
+// Claude Desktop (claude_desktop_config.json):
+//   { "mcpServers": { "kikko": { "command": "node", "args": ["/path/to/Kikko/mcp/kikko-mcp.mjs"],
+//       "env": { "KIKKO_AGENT_KEY": "kikko-agent-1:…" } } } }
+// The Kikko app (Use with Claude) writes both for you.
 // The key can only spend within the limits set in the Kikko app; the vault
 // contract refuses anything else.
 import { readFileSync } from "node:fs";

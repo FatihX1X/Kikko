@@ -5,10 +5,10 @@
   "type": "module",
   "description": "MCP server that lets Claude use a Kikko vault through a limited agent key",
   "bin": {
-    "kikko-mcp": "./src/main.ts"
+    "kikko-mcp": "./kikko-mcp.mjs"
   },
   "scripts": {
-    "start": "node --import tsx src/main.ts",
+    "start": "node kikko-mcp.mjs",
     "test": "vitest run"
   },
   "dependencies": {

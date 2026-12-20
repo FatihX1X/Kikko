@@ -15,6 +15,7 @@ import { formatId } from "../lib/describe";
 import { relayer } from "../lib/config";
 import { useMounted } from "../lib/useMounted";
 import { useOwnerAction } from "../lib/useOwnerAction";
+import { ClaudeSetup } from "./Claude";
 import {
   buildAddAgentAction,
   expiryText,
@@ -28,7 +29,7 @@ import {
 
 /** Agent keys section of Settings: list, remove and create. */
 export function AgentKeys({ onBack }: { onBack?: () => void } = {}) {
-  const { session, info } = useApp();
+  const { session, info, go } = useApp();
   const mounted = useMounted();
   const vault = session!.address;
   const [data, setData] = useState<AgentsResponse | null>(null);
@@ -89,6 +90,9 @@ export function AgentKeys({ onBack }: { onBack?: () => void } = {}) {
       </div>
 
       <VaultUpdateNote />
+      <button type="button" className="text-btn claude-link" onClick={() => go("claude")}>
+        <Icon name="spark" size={15} /> How to use an agent key with Claude
+      </button>
 
       {!data && !loadError && <Spinner size={18} />}
       {loadError && <Alert kind="error">{loadError}</Alert>}
@@ -285,10 +289,10 @@ function NewAgentKey({
           <summary>Use this key with Claude</summary>
           <p className="muted small">
             Kikko comes with an MCP server, so Claude can check your balances and prices, pay, swap, use the pool and
-            set up repeating payments and price orders within these limits when you ask. In a copy of the Kikko code, run:
+            set up repeating payments and price orders within these limits when you ask. The key is already filled in
+            below.
           </p>
-          <pre className="tech">{claudeCommand(agentKey)}</pre>
-          <CopyButton text={claudeCommand(agentKey)} label="Copy command" />
+          <ClaudeSetup agentKey={agentKey} />
         </details>
         <div>
           <Button onClick={done}>I have saved it</Button>
@@ -439,9 +443,4 @@ function VaultUpdateNote() {
       </span>
     </Alert>
   );
-}
-
-/** Adds the Kikko MCP server to Claude Code with this agent key. */
-function claudeCommand(agentKey: string): string {
-  return `claude mcp add kikko --env KIKKO_AGENT_KEY=${agentKey} -- node --import tsx mcp/src/main.ts`;
 }

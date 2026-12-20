@@ -55,8 +55,10 @@ export type Screen =
   /** Quick setup: a vault protected by a passkey, no phrase to write down. */
   | "quick"
   | "restore"
-  /** Public page that explains Kikko, in a simple and a detailed version. */
+  /** Public page that explains Kikko, in a simple and a detailed version. Opened by `#/how`. */
   | "how"
+  /** Public page: use the vault from Claude through an agent key. Opened by `#/claude`. */
+  | "claude"
   /** Public page: check who signed a file. Opened by `#/verify` or `#/verify/<hash>`. */
   | "verify"
   /** A payment request opened from a `#/pay/<address>?…` link. */
@@ -87,9 +89,16 @@ function recoverRoute(): RecoverRoute | null {
   return typeof window === "undefined" ? null : parseRecoverHash(window.location.hash);
 }
 
+/** Public pages with their own address. */
+const PAGE_HASHES: Partial<Record<Screen, string>> = { how: "#/how", claude: "#/claude" };
+
 /** The page a link opens, from the address bar. */
 function linkedScreen(): Screen | null {
   if (onVerifyHash()) return "verify";
+  if (typeof window !== "undefined") {
+    const page = (Object.entries(PAGE_HASHES) as [Screen, string][]).find(([, h]) => h === window.location.hash);
+    if (page) return page[0];
+  }
   if (payRoute()) return "pay";
   if (recoverRoute()) return "approve";
   return null;
@@ -358,7 +367,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const linked = linkedScreen();
       if (linked === "pay") setPay(payRoute());
       if (linked === "approve") setRecover(recoverRoute());
-      setScreen((cur) => linked ?? (cur === "verify" || cur === "pay" || cur === "approve" ? "home" : cur));
+      setScreen((cur) => linked ?? (cur === "verify" || cur === "pay" || cur === "approve" || cur in PAGE_HASHES ? "home" : cur));
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -383,6 +392,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const go = useCallback((s: Screen) => {
     // Give the verification page its own address, so it can be shared and the back button works.
     if (s === "verify" && !onVerifyHash()) window.history.pushState(window.history.state, "", VERIFY_HASH);
+    const page = PAGE_HASHES[s];
+    if (page && window.location.hash !== page) window.history.pushState(window.history.state, "", page);
     setScreen(s);
     window.scrollTo({ top: 0 });
   }, []);
