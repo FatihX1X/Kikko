@@ -6,13 +6,18 @@ import deployment from "../../deployments/testnet.json" with { type: "json" };
 import { createApp } from "../src/app.js";
 import { loadRelayerKey } from "../src/config.js";
 import { Relayer } from "../src/relayer.js";
+import { storesFromEnv } from "../src/stores.js";
 
 const key = loadRelayerKey();
 const relayer = new Relayer(deployment, key, {
   payers: Number(process.env.RELAYER_PAYERS ?? 4),
-  // Only /tmp is writable in a function.
-  activityFile: process.env.ACTIVITY_FILE ?? "/tmp/activity.json",
-  proposalFile: process.env.PROPOSAL_FILE ?? "/tmp/proposals.json",
+  // Several copies of this function run at once: with DATABASE_URL they share
+  // history, proposals and limits. Without it each copy keeps its own in /tmp,
+  // the only writable place in a function.
+  stores: storesFromEnv(deployment.factory, {
+    activity: process.env.ACTIVITY_FILE ?? "/tmp/activity.json",
+    proposals: process.env.PROPOSAL_FILE ?? "/tmp/proposals.json",
+  }),
 });
 
 // Log and keep serving: a background job failing must not take the API down.

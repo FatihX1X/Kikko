@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { scValToNative, xdr } from "@stellar/stellar-sdk";
 import type { ActivityItem, TokenSymbol } from "@kikko/sdk";
 import { Chain, sleep } from "./stellar.js";
+import type { ActivityRepo, Shared } from "./store.js";
 
 const MAX_ITEMS_PER_ADDRESS = 100;
 const MAX_ADDRESSES = 20_000;
@@ -25,6 +26,10 @@ interface Persisted {
   vaults?: string[];
   /** Hex key hash -> treasuries that key is a signer of. */
   members?: Record<string, string[]>;
+  /** Vaults with repeating payments or orders. */
+  planVaults?: string[];
+  /** Other small named values. */
+  state?: Record<string, string>;
   byAddress: Record<string, ActivityItem[]>;
 }
 
@@ -131,6 +136,30 @@ export class ActivityStore {
     return [...(this.data.members?.[keyHash] ?? [])];
   }
 
+  setPlans(vault: string, hasPlans: boolean) {
+    const set = new Set(this.data.planVaults ?? []);
+    if (hasPlans === set.has(vault)) return;
+    if (hasPlans) set.add(vault);
+    else set.delete(vault);
+    this.data.planVaults = [...set];
+    this.scheduleSave();
+  }
+
+  planVaults(): string[] {
+    return [...(this.data.planVaults ?? [])];
+  }
+
+  getState(key: string): string | null {
+    return this.data.state?.[key] ?? null;
+  }
+
+  setState(key: string, value: string | null) {
+    const state = (this.data.state ??= {});
+    if (value === null) delete state[key];
+    else state[key] = value;
+    this.scheduleSave();
+  }
+
   list(address: string, limit: number): ActivityItem[] {
     return (this.data.byAddress[address] ?? []).slice(0, Math.max(1, Math.min(limit, MAX_ITEMS_PER_ADDRESS)));
   }
@@ -156,9 +185,79 @@ export class ActivityStore {
   }
 }
 
+/** The file store behind the ActivityRepo interface, for one long-running process. */
+export class FileActivity implements ActivityRepo {
+  constructor(readonly store: ActivityStore) {}
+
+  async list(address: string, limit: number) {
+    return this.store.list(address, limit);
+  }
+
+  async add(address: string, item: ActivityItem) {
+    this.store.add(address, item);
+  }
+
+  async addMany(rows: [string, ActivityItem][]) {
+    for (const [address, item] of rows) this.store.add(address, item);
+  }
+
+  async addVault(address: string) {
+    this.store.addVault(address);
+  }
+
+  async vaultsAmong(addresses: string[]) {
+    return new Set(addresses.filter((a) => this.store.isVault(a)));
+  }
+
+  async vaultList(limit: number) {
+    return this.store.vaultList().slice(-limit).reverse();
+  }
+
+  async setPlans(vault: string, hasPlans: boolean) {
+    this.store.setPlans(vault, hasPlans);
+  }
+
+  async planVaults() {
+    return this.store.planVaults();
+  }
+
+  async setMember(treasury: string, keyHash: string, added: boolean) {
+    this.store.setMember(treasury, keyHash, added);
+  }
+
+  async treasuriesOf(keyHash: string) {
+    return this.store.treasuriesOf(keyHash);
+  }
+
+  async getState(key: string) {
+    if (key === FACTORY_CURSOR) return this.store.cursor;
+    if (key === TRANSFER_CURSOR) return this.store.transferCursor;
+    return this.store.getState(key);
+  }
+
+  async setState(key: string, value: string | null) {
+    if (key === FACTORY_CURSOR) this.store.cursor = value;
+    else if (key === TRANSFER_CURSOR) this.store.transferCursor = value;
+    else this.store.setState(key, value);
+  }
+
+  flush() {
+    this.store.saveNow();
+  }
+}
+
 export function activityId(hash: string, kind: ActivityItem["kind"], token: string | null) {
   return `${hash}:${kind}:${token ?? ""}`;
 }
+
+/** Where the follower is in the factory's events (per factory: a new deployment starts over). */
+export const FACTORY_CURSOR = "follower:factory";
+/** Where the follower is in the token transfer events. */
+export const TRANSFER_CURSOR = "follower:transfers";
+/** The oldest ledger the RPC still has events for. */
+export const OLDEST_LEDGER = "follower:oldest";
+/** How long one relayer copy holds the follower before another may take over. */
+const FOLLOWER_LEASE_SECONDS = 30;
 
 type ChainEvent = {
   id: string;
@@ -174,6 +273,7 @@ type ChainEvent = {
  * Follows the chain and records Kikko history: the factory's events (new
  * vaults, migrations) from the start of the RPC's retention window, and every
  * XLM/USDC transfer that touches a known vault from the moment it first ran.
+ * When several relayer copies run, only the one holding the lease polls.
  */
 export class FactoryFollower {
   private stopped = false;
@@ -181,7 +281,8 @@ export class FactoryFollower {
 
   constructor(
     private readonly chain: Chain,
-    private readonly store: ActivityStore,
+    private readonly store: ActivityRepo,
+    private readonly shared: Shared,
     private readonly factory: string,
     private readonly tokens: Record<TokenSymbol, string>,
   ) {}
@@ -192,42 +293,65 @@ export class FactoryFollower {
 
   async run() {
     while (!this.stopped) {
+      let leader = false;
+      try {
+        leader = await this.shared.lease("follower", FOLLOWER_LEASE_SECONDS);
+      } catch (e) {
+        console.error(`[activity] lease: ${(e as Error).message}`);
+      }
+      if (!leader) {
+        await sleep(POLL_MS * 2);
+        continue;
+      }
       let factoryDone = true;
       let transfersDone = true;
       try {
         factoryDone = await this.pollFactory();
       } catch (e) {
-        this.recover(e, "cursor");
+        await this.recover(e, FACTORY_CURSOR);
       }
       try {
         transfersDone = await this.pollTransfers();
       } catch (e) {
-        this.recover(e, "transferCursor");
+        await this.recover(e, TRANSFER_CURSOR);
       }
       await sleep(factoryDone && transfersDone ? POLL_MS : 500);
     }
   }
 
-  private recover(e: unknown, which: "cursor" | "transferCursor") {
+  private async recover(e: unknown, which: string) {
     const msg = (e as Error)?.message ?? String(e);
     console.error(`[activity] ${msg}`);
     // A cursor older than the RPC's retention window cannot be resumed.
-    if (this.store[which] && /cursor|startLedger must be|out of range/i.test(msg)) this.store[which] = null;
+    if (/cursor|startLedger must be|out of range/i.test(msg)) {
+      await this.store.setState(which, null).catch(() => undefined);
+    }
   }
 
   /** One page of factory events. Returns true once it has reached the latest ledger. */
   async pollFactory(): Promise<boolean> {
     const filters = [{ type: "contract" as const, contractIds: [this.factory] }];
+    const cursor = await this.store.getState(FACTORY_CURSOR);
     let res;
-    if (this.store.cursor) {
-      res = await this.chain.server.getEvents({ cursor: this.store.cursor, filters, limit: PAGE });
+    if (cursor) {
+      res = await this.chain.server.getEvents({ cursor, filters, limit: PAGE });
     } else {
       const health = await this.chain.server.getHealth();
       res = await this.chain.server.getEvents({ startLedger: health.oldestLedger, filters, limit: PAGE });
     }
-    this.oldestLedger = res.oldestLedger;
-    this.each(res.events, (e) => this.recordFactory(e));
-    this.store.cursor = res.cursor;
+    if (res.oldestLedger !== this.oldestLedger) {
+      this.oldestLedger = res.oldestLedger;
+      await this.store.setState(OLDEST_LEDGER, String(res.oldestLedger));
+    }
+    for (const e of res.events as ChainEvent[]) {
+      try {
+        await this.recordFactory(e);
+      } catch (err) {
+        // One odd event must not stall the follower.
+        console.error(`[activity] skipped event ${e.id}: ${(err as Error).message}`);
+      }
+    }
+    await this.store.setState(FACTORY_CURSOR, res.cursor);
     return caughtUp(res);
   }
 
@@ -237,46 +361,48 @@ export class FactoryFollower {
     const filters = [
       { type: "contract" as const, contractIds: Object.values(this.tokens), topics: [[topic, "*", "*", "**"]] },
     ];
+    const cursor = await this.store.getState(TRANSFER_CURSOR);
     let res;
-    if (this.store.transferCursor) {
-      res = await this.chain.server.getEvents({ cursor: this.store.transferCursor, filters, limit: PAGE });
+    if (cursor) {
+      res = await this.chain.server.getEvents({ cursor, filters, limit: PAGE });
     } else {
       const latest = await this.chain.server.getLatestLedger();
       res = await this.chain.server.getEvents({ startLedger: latest.sequence, filters, limit: PAGE });
     }
-    this.each(res.events, (e) => this.recordTransfer(e));
-    this.store.transferCursor = res.cursor;
-    return caughtUp(res);
-  }
-
-  private each(events: ChainEvent[], fn: (e: ChainEvent) => void) {
-    for (const e of events) {
+    // Decode the page first, then look up which parties are vaults in one go.
+    const transfers: { e: ChainEvent; token: TokenSymbol; from: string; to: string; amount: bigint }[] = [];
+    for (const e of res.events as ChainEvent[]) {
       try {
-        fn(e);
+        const t = this.decodeTransfer(e);
+        if (t) transfers.push({ e, ...t });
       } catch (err) {
-        // One odd event must not stall the follower.
         console.error(`[activity] skipped event ${e.id}: ${(err as Error).message}`);
       }
     }
+    if (transfers.length) {
+      const vaults = await this.store.vaultsAmong([...new Set(transfers.flatMap((t) => [t.from, t.to]))]);
+      const rows: [string, ActivityItem][] = [];
+      for (const { e, token, from, to, amount } of transfers) {
+        const base = { hash: e.txHash, ledger: e.ledger, time: new Date(e.ledgerClosedAt).toISOString(), token, amount: amount.toString() };
+        if (vaults.has(to)) rows.push([to, { ...base, id: activityId(e.txHash, "in", token), kind: "in", counterparty: from }]);
+        if (vaults.has(from)) rows.push([from, { ...base, id: activityId(e.txHash, "out", token), kind: "out", counterparty: to }]);
+      }
+      if (rows.length) await this.store.addMany(rows);
+    }
+    await this.store.setState(TRANSFER_CURSOR, res.cursor);
+    return caughtUp(res);
   }
 
-  private recordTransfer(e: ChainEvent) {
+  private decodeTransfer(e: ChainEvent) {
     const token = this.symbolOf(String(e.contractId));
-    if (!token || e.topic.length < 3) return;
+    if (!token || e.topic.length < 3) return null;
     const from = String(scValToNative(e.topic[1]));
     const to = String(scValToNative(e.topic[2]));
-    if (!this.store.isVault(from) && !this.store.isVault(to)) return;
     // The amount is an i128, or a map with an `amount` field for muxed destinations.
     const raw = scValToNative(e.value) as bigint | { amount: bigint };
     const amount = BigInt(typeof raw === "object" && raw !== null && "amount" in raw ? raw.amount : raw);
-    if (amount <= 0n) return;
-    const base = { hash: e.txHash, ledger: e.ledger, time: new Date(e.ledgerClosedAt).toISOString(), token, amount: amount.toString() };
-    if (this.store.isVault(to)) {
-      this.store.add(to, { ...base, id: activityId(e.txHash, "in", token), kind: "in", counterparty: from });
-    }
-    if (this.store.isVault(from)) {
-      this.store.add(from, { ...base, id: activityId(e.txHash, "out", token), kind: "out", counterparty: to });
-    }
+    if (amount <= 0n) return null;
+    return { token, from, to, amount };
   }
 
   private symbolOf(contract: string): TokenSymbol | null {
@@ -284,39 +410,26 @@ export class FactoryFollower {
     return hit ? hit[0] : null;
   }
 
-  private recordFactory(e: ChainEvent) {
+  private async recordFactory(e: ChainEvent) {
     const name = String(scValToNative(e.topic[0]));
     const base = { hash: e.txHash, ledger: e.ledger, time: new Date(e.ledgerClosedAt).toISOString() };
+    const created = { ...base, id: activityId(e.txHash, "created", null), kind: "created" as const, token: null, amount: null, counterparty: null };
     if (name === "account_created") {
       const account = String(scValToNative(e.topic[1]));
-      this.store.addVault(account);
-      this.store.add(account, {
-        ...base,
-        id: activityId(e.txHash, "created", null),
-        kind: "created",
-        token: null,
-        amount: null,
-        counterparty: null,
-      });
+      await this.store.addVault(account);
+      await this.store.add(account, created);
     } else if (name === "treasury_created") {
       const treasury = String(scValToNative(e.topic[1]));
       const data = scValToNative(e.value) as { signers: Uint8Array[] };
-      this.store.addVault(treasury);
-      for (const signer of data.signers ?? []) this.store.setMember(treasury, hex(signer), true);
-      this.store.add(treasury, {
-        ...base,
-        id: activityId(e.txHash, "created", null),
-        kind: "created",
-        token: null,
-        amount: null,
-        counterparty: null,
-      });
+      await this.store.addVault(treasury);
+      for (const signer of data.signers ?? []) await this.store.setMember(treasury, hex(signer), true);
+      await this.store.add(treasury, created);
     } else if (name === "treasury_member") {
       const treasury = String(scValToNative(e.topic[1]));
       const signer = hex(scValToNative(e.topic[2]) as Uint8Array);
       const data = scValToNative(e.value) as { added: boolean };
-      this.store.setMember(treasury, signer, data.added === true);
-      this.store.add(treasury, {
+      await this.store.setMember(treasury, signer, data.added === true);
+      await this.store.add(treasury, {
         ...base,
         id: activityId(e.txHash, "treasury", signer),
         kind: "treasury",
@@ -328,29 +441,18 @@ export class FactoryFollower {
       const from = String(scValToNative(e.topic[1]));
       const to = String(scValToNative(e.topic[2]));
       const data = scValToNative(e.value) as { tokens: string[]; amounts: bigint[] };
+      const rows: [string, ActivityItem][] = [];
       data.tokens.forEach((tokenId, i) => {
         const amount = BigInt(data.amounts[i]);
         if (amount <= 0n) return;
         const token = this.symbolOf(String(tokenId));
         // migrate() accepts any token contract; only real XLM/USDC moves are history.
         if (!token) return;
-        this.store.add(to, {
-          ...base,
-          id: activityId(e.txHash, "in", token),
-          kind: "in",
-          token,
-          amount: amount.toString(),
-          counterparty: from,
-        });
-        this.store.add(from, {
-          ...base,
-          id: activityId(e.txHash, "out", token),
-          kind: "out",
-          token,
-          amount: amount.toString(),
-          counterparty: to,
-        });
+        const leg = { ...base, token, amount: amount.toString() };
+        rows.push([to, { ...leg, id: activityId(e.txHash, "in", token), kind: "in", counterparty: from }]);
+        rows.push([from, { ...leg, id: activityId(e.txHash, "out", token), kind: "out", counterparty: to }]);
       });
+      if (rows.length) await this.store.addMany(rows);
     }
   }
 }

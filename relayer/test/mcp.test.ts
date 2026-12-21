@@ -9,6 +9,7 @@ import { decodeAgentKey, encodeAgentKey, generateAgentSeed } from "@kikko/sdk";
 import { mcpRoutes } from "../src/mcp.js";
 import { Sealer } from "../src/seal.js";
 import type { Relayer } from "../src/relayer.js";
+import { LocalShared } from "../src/store.js";
 
 const VAULT = "CCR436IPWAZBQZUQGCLTP43CHP7Y2WHLCHDJ6ZJOO4LHOT5EAYC7QKDE";
 const KEY = encodeAgentKey(VAULT, generateAgentSeed());
@@ -25,6 +26,7 @@ const fakeRelayer = {
   info: () => ({ tokens: { XLM: "CX", USDC: "CU" } }),
   account: async () => ({ address: VAULT, exists: true, balances: { XLM: "1000000000", USDC: "0", EURC: "0" } }),
   prices: async () => ({ prices: { XLM: "120900000000000000", USDC: "1000000000000000000" }, updated: {} }),
+  shared: new LocalShared(),
 } as unknown as Relayer;
 
 let server: Server;

@@ -44,11 +44,20 @@ import {
   type TreasuryDeployResponse,
   type TreasuryResponse,
 } from "@kikko/sdk";
-import { activityId, ActivityStore, FactoryFollower } from "./activity.js";
+import { activityId, ActivityStore, FactoryFollower, FileActivity, OLDEST_LEDGER } from "./activity.js";
 import { featuresOf, type Deployment } from "./config.js";
 import { PayerPool } from "./payers.js";
 import { PROPOSAL_LEDGERS, ProposalStore, publicProposal, type StoredProposal } from "./proposals.js";
 import { Chain, invokeContract, RejectedError, type Restorer } from "./stellar.js";
+import {
+  LocalShared,
+  MemoryPayments,
+  type ActivityRepo,
+  type PaymentRepo,
+  type ProposalRepo,
+  type Shared,
+  type Stores,
+} from "./store.js";
 
 export class BadRequest extends Error {}
 
@@ -60,6 +69,8 @@ const MAX_INTERVAL = 366 * 24 * 60 * 60;
 const MAX_ORDER_LIFETIME = 366 * 24 * 60 * 60;
 /** How often due repeating payments and fillable orders are looked for. */
 const KEEPER_EVERY_MS = 60_000;
+/** Longest one keeper round may hold the job before another copy may take it. */
+const KEEPER_LEASE_SECONDS = 240;
 /** The swap pool's fee, as set in its contract. */
 const SWAP_FEE_PER_MILLE = 3;
 /** How long feed prices are reused before reading them again. */
@@ -93,6 +104,21 @@ export interface RelayerOptions {
   friendbotUrl?: string | null;
   /** Where treasury proposals are kept; null keeps them in memory only. */
   proposalFile?: string | null;
+  /**
+   * Shared stores (a database) for running several copies at once. When
+   * given, the two files above are not used.
+   */
+  stores?: Stores;
+}
+
+/** File and memory stores for a single long-running relayer process. */
+export function localStores(factory: string, activityFile: string | null = null, proposalFile: string | null = null): Stores {
+  return {
+    activity: new FileActivity(new ActivityStore(activityFile, factory)),
+    proposals: new ProposalStore(proposalFile),
+    payments: new MemoryPayments(),
+    shared: new LocalShared(),
+  };
 }
 
 /**
@@ -104,16 +130,16 @@ export interface RelayerOptions {
 export class Relayer {
   readonly chain: Chain;
   readonly pool: PayerPool;
-  readonly activityStore: ActivityStore;
-  readonly proposals: ProposalStore;
+  readonly activityStore: ActivityRepo;
+  readonly proposals: ProposalRepo;
+  readonly payments: PaymentRepo;
+  readonly shared: Shared;
   readonly features: RelayerFeatures;
   private readonly follower: FactoryFollower;
   private timers: NodeJS.Timeout[] = [];
-  /** Vaults known to have repeating payments or orders: the keeper looks at these. */
-  readonly planVaults = new Set<string>();
   private priceCache: { at: number; value: PricesResponse } | null = null;
+  private oldestCache: { at: number; value: number } | null = null;
   private keeperBusy = false;
-  private lastFullScan = 0;
 
   constructor(
     readonly deployment: Deployment,
@@ -128,20 +154,43 @@ export class Relayer {
           ? "https://friendbot.stellar.org"
           : null;
     this.pool = new PayerPool(this.chain, key, opts.payers ?? 4, friendbot);
-    this.activityStore = new ActivityStore(opts.activityFile ?? null, deployment.factory);
-    this.proposals = new ProposalStore(opts.proposalFile ?? null);
+    const stores = opts.stores ?? localStores(deployment.factory, opts.activityFile ?? null, opts.proposalFile ?? null);
+    this.activityStore = stores.activity;
+    this.proposals = stores.proposals;
+    this.payments = stores.payments;
+    this.shared = stores.shared;
     this.features = featuresOf(deployment);
-    this.follower = new FactoryFollower(this.chain, this.activityStore, deployment.factory, deployment.tokens);
+    this.follower = new FactoryFollower(this.chain, this.activityStore, this.shared, deployment.factory, deployment.tokens);
   }
 
   /** Funds the payers and starts the background jobs. */
   async start() {
     await this.pool.maintain();
     this.timers.push(setInterval(() => void this.pool.maintain(), MAINTAIN_EVERY_MS));
-    void this.keepAlive();
-    this.timers.push(setInterval(() => void this.keepAlive(), EXTEND_EVERY_MS));
+    void this.keepAliveDue();
+    this.timers.push(setInterval(() => void this.keepAliveDue(), EXTEND_EVERY_MS));
     void this.follower.run();
     if (this.features.plans) this.timers.push(setInterval(() => void this.runKeeper(), KEEPER_EVERY_MS));
+  }
+
+  /** Runs keepAlive unless any relayer copy did in the last few hours. */
+  private async keepAliveDue() {
+    try {
+      if (!(await this.shared.every("keep-alive", EXTEND_EVERY_MS / 1000))) return;
+    } catch (e) {
+      console.error(`[relayer] keep-alive check: ${(e as Error).message}`);
+      return;
+    }
+    await this.keepAlive();
+  }
+
+  /** Writes that only add history: a failure is logged, never shown to the user. */
+  private async note(what: string, write: () => Promise<unknown>) {
+    try {
+      await write();
+    } catch (e) {
+      console.error(`[relayer] could not record ${what}: ${(e as Error).message}`);
+    }
   }
 
   /**
@@ -183,8 +232,8 @@ export class Relayer {
   stop() {
     this.timers.forEach(clearInterval);
     this.follower.stop();
-    this.activityStore.saveNow();
-    this.proposals.saveNow();
+    this.activityStore.flush();
+    this.proposals.flush();
   }
 
   private get mainKey() {
@@ -219,17 +268,34 @@ export class Relayer {
       factoryAlive = false;
     }
     const payers = this.pool.status();
-    return { ok: factoryAlive && payers.funded > 0, latestLedger: latest.sequence, factoryAlive, payers };
+    const storage = this.shared.kind === "local" ? "local" : (await this.shared.ping()) ? "shared" : "unreachable";
+    return {
+      ok: factoryAlive && payers.funded > 0 && storage !== "unreachable",
+      latestLedger: latest.sequence,
+      factoryAlive,
+      payers,
+      storage,
+    };
   }
 
-  activity(address: string, limit: number): ActivityResponse {
+  async activity(address: string, limit: number): Promise<ActivityResponse> {
     if (!StrKey.isValidContract(address) && !StrKey.isValidEd25519PublicKey(address)) {
       throw new BadRequest("Invalid address");
     }
-    return {
-      items: this.activityStore.list(address, Number.isFinite(limit) ? limit : 25),
-      oldestLedger: this.follower.oldestLedger,
-    };
+    const [items, oldestLedger] = await Promise.all([
+      this.activityStore.list(address, Number.isFinite(limit) ? limit : 25),
+      this.oldestLedger(),
+    ]);
+    return { items, oldestLedger };
+  }
+
+  /** The oldest ledger the chain follower can see, as the copy running it last saw. */
+  private async oldestLedger(): Promise<number> {
+    if (this.follower.oldestLedger) return this.follower.oldestLedger;
+    if (this.oldestCache && Date.now() - this.oldestCache.at < 60_000) return this.oldestCache.value;
+    const value = Number((await this.activityStore.getState(OLDEST_LEDGER).catch(() => null)) ?? 0) || 0;
+    this.oldestCache = { at: Date.now(), value };
+    return value;
   }
 
   private view<T>(func: xdr.HostFunction) {
@@ -311,7 +377,7 @@ export class Relayer {
     const [isKikko, balances] = await Promise.all([this.isKikkoAccount(address), this.balances(address)]);
     const res: AccountResponse = { address, isKikko, balances };
     if (isKikko) {
-      this.activityStore.addVault(address);
+      await this.note("vault", () => this.activityStore.addVault(address));
       const pk = await this.view<Uint8Array>(invokeContract(address, "public_key", []));
       res.keyHash = toHex(keyHash(new Uint8Array(pk)));
     }
@@ -323,7 +389,7 @@ export class Relayer {
     const hashHex = toHex(keyHash(pk));
     const existing = await this.lookup(hashHex);
     if (existing) {
-      this.activityStore.addVault(existing);
+      await this.note("vault", () => this.activityStore.addVault(existing));
       return { address: existing, created: false };
     }
 
@@ -338,16 +404,18 @@ export class Relayer {
         return { address: later, created: true, hash: sent.hash };
       }
       const address = String(sent.returnValue);
-      this.activityStore.addVault(address);
-      this.activityStore.add(address, {
-        id: activityId(sent.hash, "created", null),
-        hash: sent.hash,
-        ledger: sent.ledger,
-        time: new Date().toISOString(),
-        kind: "created",
-        token: null,
-        amount: null,
-        counterparty: null,
+      await this.note("new vault", async () => {
+        await this.activityStore.addVault(address);
+        await this.activityStore.add(address, {
+          id: activityId(sent.hash, "created", null),
+          hash: sent.hash,
+          ledger: sent.ledger,
+          time: new Date().toISOString(),
+          kind: "created",
+          token: null,
+          amount: null,
+          counterparty: null,
+        });
       });
       return { address, created: true, hash: sent.hash };
     } catch (e) {
@@ -642,38 +710,50 @@ export class Relayer {
 
     const op = this.chain.invokeOp(func, signed);
     const sent = await this.pool.run((payer) => this.chain.submit(op, payer));
-    this.recordSubmitted(action, sent.hash, sent.ledger || latestLedger, sent.returnValue);
+    await this.note("activity", () => this.recordSubmitted(action, sent.hash, sent.ledger || latestLedger, sent.returnValue));
     return sent.pending ? { hash: sent.hash, ledger: 0, pending: true } : { hash: sent.hash, ledger: sent.ledger };
   }
 
-  private recordSubmitted(action: Action, hash: string, ledger: number, returnValue?: unknown) {
+  private async recordSubmitted(action: Action, hash: string, ledger: number, returnValue?: unknown) {
+    await this.activityStore.addMany(this.submittedRows(action, hash, ledger, returnValue));
+    if (action.type === "addRecurring" || action.type === "placeOrder") await this.activityStore.setPlans(action.account, true);
+  }
+
+  /** The history rows a submitted action adds. */
+  private submittedRows(action: Action, hash: string, ledger: number, returnValue: unknown): [string, ActivityItem][] {
+    const rows: [string, ActivityItem][] = [];
     const base = { hash, ledger, time: new Date().toISOString(), token: null, amount: null, counterparty: null };
-    const note = (address: string, kind: ActivityItem["kind"], key: string | null = null) =>
-      this.activityStore.add(address, { ...base, id: activityId(hash, kind, key), kind });
+    const add = (address: string, item: ActivityItem) => {
+      rows.push([address, item]);
+    };
+    const note = (address: string, kind: ActivityItem["kind"], key: string | null = null) => {
+      add(address, { ...base, id: activityId(hash, kind, key), kind });
+      return rows;
+    };
     switch (action.type) {
       case "transfer": {
         const amount = BigInt(action.amount).toString();
         const transfer = { hash, ledger, time: base.time, token: action.token, amount };
-        this.activityStore.add(action.from, {
+        add(action.from, {
           ...transfer,
           id: activityId(hash, "out", action.token),
           kind: "out",
           counterparty: action.to,
         });
-        this.activityStore.add(action.to, {
+        add(action.to, {
           ...transfer,
           id: activityId(hash, "in", action.token),
           kind: "in",
           counterparty: action.from,
         });
-        return;
+        return rows;
       }
       case "swap": {
         // Shown at once; the transfer follower later sees the same two transfers.
         const pool = this.deployment.swap!;
         const tokenOut: SwapToken = action.tokenIn === "XLM" ? "USDC" : "XLM";
         const leg = (kind: "in" | "out", token: TokenSymbol, amount: string) =>
-          this.activityStore.add(action.account, {
+          add(action.account, {
             hash,
             ledger,
             time: base.time,
@@ -685,7 +765,7 @@ export class Relayer {
           });
         leg("out", action.tokenIn, BigInt(action.amountIn).toString());
         if (typeof returnValue === "bigint") leg("in", tokenOut, returnValue.toString());
-        return;
+        return rows;
       }
       case "addLiquidity":
       case "removeLiquidity": {
@@ -706,7 +786,7 @@ export class Relayer {
         for (const [token, raw] of amounts) {
           const amount = BigInt(raw as string | bigint);
           if (amount <= 0n) continue;
-          this.activityStore.add(action.account, {
+          add(action.account, {
             hash,
             ledger,
             time: base.time,
@@ -717,7 +797,7 @@ export class Relayer {
             counterparty: pool,
           });
         }
-        return;
+        return rows;
       }
       case "rotate":
         return note(action.account, "rotate");
@@ -732,7 +812,6 @@ export class Relayer {
         return note(action.account, "security", `schedule-${String(returnValue ?? "")}`);
       case "addRecurring":
       case "placeOrder":
-        this.planVaults.add(action.account);
         return note(action.account, "plan", `${action.type}-${String(returnValue ?? "")}`);
       case "cancelRecurring":
       case "cancelOrder":
@@ -753,7 +832,7 @@ export class Relayer {
         return note(action.treasury, "treasury", "threshold");
       default:
         // Signer changes are recorded from the factory's events.
-        return;
+        return rows;
     }
   }
 
@@ -827,27 +906,29 @@ export class Relayer {
     } else {
       address = String(sent.returnValue);
     }
-    this.activityStore.addVault(address);
-    for (const id of ids) this.activityStore.setMember(address, id, true);
-    if (!sent.pending) {
-      this.activityStore.add(address, {
-        id: activityId(sent.hash, "created", null),
-        hash: sent.hash,
-        ledger: sent.ledger,
-        time: new Date().toISOString(),
-        kind: "created",
-        token: null,
-        amount: null,
-        counterparty: null,
-      });
-    }
+    await this.note("new treasury", async () => {
+      await this.activityStore.addVault(address);
+      for (const id of ids) await this.activityStore.setMember(address, id, true);
+      if (!sent.pending) {
+        await this.activityStore.add(address, {
+          id: activityId(sent.hash, "created", null),
+          hash: sent.hash,
+          ledger: sent.ledger,
+          time: new Date().toISOString(),
+          kind: "created",
+          token: null,
+          amount: null,
+          counterparty: null,
+        });
+      }
+    });
     return { address, hash: sent.hash };
   }
 
   async treasury(address: string): Promise<TreasuryResponse> {
     this.require("treasury");
     if (!(await this.isTreasury(address))) throw new BadRequest("Not a Kikko treasury");
-    this.activityStore.addVault(address);
+    await this.note("treasury", () => this.activityStore.addVault(address));
     const [threshold, signers, balances] = await Promise.all([
       this.view<number>(invokeContract(address, "threshold", [])),
       this.view<Uint8Array[]>(invokeContract(address, "signers", [])),
@@ -861,10 +942,10 @@ export class Relayer {
     };
   }
 
-  treasuriesOf(keyHashHex: string): TreasuriesResponse {
+  async treasuriesOf(keyHashHex: string): Promise<TreasuriesResponse> {
     this.require("treasury");
     if (!HEX32.test(keyHashHex)) throw new BadRequest("Invalid key hash");
-    return { keyHash: keyHashHex, treasuries: this.activityStore.treasuriesOf(keyHashHex) };
+    return { keyHash: keyHashHex, treasuries: await this.activityStore.treasuriesOf(keyHashHex) };
   }
 
   /** Opens a proposal: the treasury action plus the entries its signers approve. */
@@ -872,12 +953,12 @@ export class Relayer {
     this.require("treasury");
     const { signer, entries, latestLedger } = await this.record(action);
     if (!(await this.isTreasury(signer))) throw new BadRequest("Proposals are for treasury actions");
-    this.proposals.prune(latestLedger);
-    if (!this.proposals.hasRoom(signer)) {
+    await this.proposals.prune(latestLedger);
+    if (!(await this.proposals.hasRoom(signer))) {
       throw new BadRequest("This treasury has too many open proposals; finish or let some expire first");
     }
     const threshold = await this.view<number>(invokeContract(signer, "threshold", []));
-    const p = this.proposals.create({
+    const p = await this.proposals.create({
       treasury: signer,
       action,
       authEntries: entries.map((e) => e.toXdr("base64")),
@@ -887,25 +968,24 @@ export class Relayer {
     return publicProposal(p);
   }
 
-  proposalList(treasury: string): Proposal[] {
+  async proposalList(treasury: string): Promise<Proposal[]> {
     this.require("treasury");
     if (!StrKey.isValidContract(treasury)) throw new BadRequest("Invalid treasury");
-    return this.proposals.list(treasury).map(publicProposal);
+    return (await this.proposals.list(treasury)).map(publicProposal);
   }
 
-  proposal(id: string): Proposal {
-    return publicProposal(this.getProposal(id));
+  async proposal(id: string): Promise<Proposal> {
+    return publicProposal(await this.getProposal(id));
   }
 
-  private getProposal(id: string): StoredProposal {
-    const p = typeof id === "string" ? this.proposals.get(id) : undefined;
+  private async getProposal(id: string): Promise<StoredProposal> {
+    const p = typeof id === "string" ? await this.proposals.get(id) : undefined;
     if (!p) throw new BadRequest("Proposal not found");
     return p;
   }
 
   /** Adds a signer's approval; runs the action once enough are in. */
   async approve(id: string, approval: TreasuryApproval): Promise<Proposal> {
-    const p = this.getProposal(id);
     if (typeof approval?.signer !== "string" || !Array.isArray(approval.signatures)) {
       throw new BadRequest("Invalid approval");
     }
@@ -916,12 +996,16 @@ export class Relayer {
       throw new BadRequest("Invalid signature");
     }
     const latest = await this.chain.server.getLatestLedger();
-    this.proposals.prune(latest.sequence);
+    await this.proposals.prune(latest.sequence);
+    const p = await this.getProposal(id);
     if (p.status !== "open" && p.status !== "failed") throw new BadRequest(`This proposal is ${p.status}`);
 
-    const pk = await this.view<Uint8Array | undefined>(
-      invokeContract(p.treasury, "signer_key", [xdr.ScVal.scvBytes(Buffer.from(signer, "hex"))]),
-    );
+    const [pk, threshold] = await Promise.all([
+      this.view<Uint8Array | undefined>(
+        invokeContract(p.treasury, "signer_key", [xdr.ScVal.scvBytes(Buffer.from(signer, "hex"))]),
+      ),
+      this.view<number>(invokeContract(p.treasury, "threshold", [])),
+    ]);
     if (!pk) throw new BadRequest("This key is not a signer of the treasury");
     const ok = verifyTreasuryApproval(
       p.authEntries,
@@ -932,34 +1016,42 @@ export class Relayer {
     );
     if (!ok) throw new BadRequest("The approval signature is not valid for this proposal");
 
-    // Checks again after the awaits above: another request may have got here first.
-    if (p.status !== "open" && p.status !== "failed") return publicProposal(p);
-    if (!p.approvals.some((a) => a.signer === signer)) {
-      p.approvals.push({ signer, signatures: approval.signatures, at: new Date().toISOString() });
-      this.proposals.touch(p);
+    // Added in one step on the store, so approvals arriving at once at
+    // different relayer copies are all kept.
+    const updated = await this.proposals.addApproval(
+      id,
+      { signer, signatures: approval.signatures, at: new Date().toISOString() },
+      threshold,
+    );
+    if (!updated) throw new BadRequest("Proposal not found");
+    if (updated.approvals.length >= threshold && (updated.status === "open" || updated.status === "failed")) {
+      return publicProposal(await this.runProposal(id));
     }
-    p.threshold = await this.view<number>(invokeContract(p.treasury, "threshold", []));
-    if (p.approvals.length >= p.threshold) await this.runProposal(p);
-    return publicProposal(p);
+    return publicProposal(updated);
   }
 
   /** Runs a proposal that has enough approvals, e.g. after a failed attempt. */
   async executeProposal(id: string): Promise<Proposal> {
-    const p = this.getProposal(id);
     const latest = await this.chain.server.getLatestLedger();
-    this.proposals.prune(latest.sequence);
+    await this.proposals.prune(latest.sequence);
+    const p = await this.getProposal(id);
     if (p.status !== "open" && p.status !== "failed") throw new BadRequest(`This proposal is ${p.status}`);
-    await this.runProposal(p);
-    if (p.status === "open") throw new BadRequest("Not enough approvals yet");
-    return publicProposal(p);
+    const after = await this.runProposal(id);
+    if (after.status === "open") throw new BadRequest("Not enough approvals yet");
+    return publicProposal(after);
   }
 
-  private async runProposal(p: StoredProposal) {
-    // Runs at most once at a time, and never again once it has run or expired.
-    if (p.status !== "open" && p.status !== "failed") return;
-    const previous = p.status;
-    p.status = "executing";
-    this.proposals.touch(p);
+  /**
+   * Runs a proposal at most once at a time, and never again once it has run
+   * or expired: the store hands it to one caller only. Returns it as it is
+   * afterwards.
+   */
+  private async runProposal(id: string): Promise<StoredProposal> {
+    const p = await this.proposals.claim(id);
+    // Someone else is running it, or it has already run.
+    if (!p) return this.getProposal(id);
+    // What it goes back to if it cannot run yet: a failed attempt keeps its error.
+    const before = p.error ? "failed" : "open";
     try {
       // Only approvals from current signers count; signers may have changed since.
       const [threshold, signers] = await Promise.all([
@@ -970,8 +1062,8 @@ export class Relayer {
       const approvals = p.approvals.filter((a) => current.has(a.signer));
       p.threshold = threshold;
       if (approvals.length < threshold) {
-        p.status = previous;
-        return;
+        p.status = before;
+        return p;
       }
       const signed = await applyTreasuryApprovals(
         p.authEntries,
@@ -991,8 +1083,9 @@ export class Relayer {
         console.error(`[proposals] ${p.id}: ${p.error}`);
       }
     } finally {
-      this.proposals.touch(p);
+      await this.proposals.save(p);
     }
+    return p;
   }
 
   // --------------------------------------------------------------- swap
@@ -1212,9 +1305,13 @@ export class Relayer {
     const ledger = sent.ledger || sim.latestLedger;
     const base = { hash: sent.hash, ledger, time: new Date().toISOString(), token: null, amount: null, counterparty: null };
     if (call.fn === "finish_recovery") {
-      this.activityStore.add(call.vault, { ...base, id: activityId(sent.hash, "recovered", null), kind: "recovered" });
+      await this.note("recovery", () =>
+        this.activityStore.add(call.vault, { ...base, id: activityId(sent.hash, "recovered", null), kind: "recovered" }),
+      );
     } else if (call.fn === "finish_guard_change") {
-      this.activityStore.add(call.vault, { ...base, id: activityId(sent.hash, "security", call.fn), kind: "security" });
+      await this.note("guard change", () =>
+        this.activityStore.add(call.vault, { ...base, id: activityId(sent.hash, "security", call.fn), kind: "security" }),
+      );
     }
     // A repeating payment or a filled order shows up through the transfer follower too.
     // A paid-out send shows up through the transfer follower like any other.
@@ -1238,7 +1335,7 @@ export class Relayer {
       // Vault code from before repeating payments existed.
       return { vault, now, supported: false, recurring: [], orders: [] };
     }
-    if (recurring.length > 0 || orders.length > 0) this.planVaults.add(vault);
+    await this.note("plans", () => this.activityStore.setPlans(vault, recurring.length > 0 || orders.length > 0));
     const symbolOf = (token: string) =>
       (Object.entries(this.deployment.tokens) as [TokenSymbol, string][]).find(([, id]) => id === token)?.[0] ?? null;
     const swapSymbol = (token: string): SwapToken | null => {
@@ -1295,13 +1392,19 @@ export class Relayer {
     this.keeperBusy = true;
     let ran = 0;
     let checked = 0;
+    let leased = false;
     try {
+      // One relayer copy at a time; the others leave this round to it.
+      leased = await this.shared.lease("keeper", KEEPER_LEASE_SECONDS);
+      if (!leased) return { checked, ran };
+      if (await this.shared.every("cleanup", 3_600)) {
+        await this.note("cleanup", () => this.shared.cleanup());
+      }
       // Now and then, look at every vault we know of for plans made elsewhere.
-      let vaults = [...this.planVaults];
-      if (Date.now() - this.lastFullScan > 30 * 60_000) {
-        this.lastFullScan = Date.now();
+      let vaults = await this.activityStore.planVaults();
+      if (await this.shared.every("keeper-full-scan", 30 * 60)) {
         // Capped so one round stays short; plan vaults always come first.
-        vaults = [...new Set([...vaults, ...this.activityStore.vaultList().slice(-300)])];
+        vaults = [...new Set([...vaults, ...(await this.activityStore.vaultList(300))])];
       }
       for (const vault of vaults) {
         let plans: PlansResponse;
@@ -1311,10 +1414,7 @@ export class Relayer {
           continue;
         }
         checked++;
-        if (plans.recurring.length === 0 && plans.orders.length === 0) {
-          this.planVaults.delete(vault);
-          continue;
-        }
+        if (plans.recurring.length === 0 && plans.orders.length === 0) continue;
         const calls: OpenCall[] = [
           ...plans.recurring.filter((p) => p.nextAt <= plans.now).map((p) => ({ fn: "pay_recurring" as const, vault, id: p.id })),
           ...plans.orders
@@ -1333,8 +1433,11 @@ export class Relayer {
           }
         }
       }
+    } catch (e) {
+      console.error(`[keeper] ${(e as Error).message}`);
     } finally {
       this.keeperBusy = false;
+      if (leased) await this.shared.release("keeper").catch(() => undefined);
     }
     return { checked, ran };
   }

@@ -123,26 +123,9 @@ function relayerApi(relayer: Relayer): KikkoApi {
   };
 }
 
-/** Requests per vault per minute through /mcp. */
-class VaultLimiter {
-  private hits = new Map<string, { n: number; reset: number }>();
-  constructor(private readonly max: number) {}
-  take(vault: string): boolean {
-    const now = Date.now();
-    if (this.hits.size > 10_000) this.hits.clear();
-    const h = this.hits.get(vault);
-    if (!h || h.reset <= now) {
-      this.hits.set(vault, { n: 1, reset: now + 60_000 });
-      return true;
-    }
-    return ++h.n <= this.max;
-  }
-}
-
 export function mcpRoutes(relayer: Relayer, o: McpOptions): Router {
   const sealer = new Sealer(o.secret);
   const api = relayerApi(relayer);
-  const limiter = new VaultLimiter(60);
   const router = express.Router();
   router.use(express.urlencoded({ extended: false, limit: "16kb" }));
 
@@ -400,7 +383,8 @@ export function mcpRoutes(relayer: Relayer, o: McpOptions): Router {
     } catch {
       return unauthorized(req, res, "Connect Kikko again");
     }
-    if (!limiter.take(key.vault)) return res.status(429).json({ error: "Too many requests for this vault, try again in a minute" });
+    // Shared by every relayer copy, so the limit holds however many run.
+    if (!(await relayer.shared.hit(`mcp:vault:${key.vault}`, 60, 60_000))) return res.status(429).json({ error: "Too many requests for this vault, try again in a minute" });
     try {
       const server = createServer({ api, key, appUrl: appUrl(req), contacts: grant.ct });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

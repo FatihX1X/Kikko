@@ -3,45 +3,26 @@ import { BadRequest, Relayer } from "./relayer.js";
 import { mcpRoutes, type McpOptions } from "./mcp.js";
 import { RejectedError, RetryableError } from "./stellar.js";
 
-/**
- * Fixed-window request counter. Expired windows are swept every minute, so
- * memory stays bounded by the number of clients seen in one window.
- */
-class Limiter {
-  private hits = new Map<string, { count: number; reset: number }>();
-  private nextSweep = 0;
-
-  constructor(
-    private readonly max: number,
-    private readonly windowMs: number,
-  ) {}
-
-  /** Counts one hit; false once `key` is over the limit for this window. */
-  take(key: string): boolean {
-    const now = Date.now();
-    if (now > this.nextSweep) {
-      for (const [k, v] of this.hits) if (v.reset <= now) this.hits.delete(k);
-      this.nextSweep = now + 60_000;
-    }
-    const h = this.hits.get(key);
-    if (!h || h.reset <= now) {
-      this.hits.set(key, { count: 1, reset: now + this.windowMs });
-      return true;
-    }
-    return ++h.count <= this.max;
-  }
-}
-
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
-function limit(perIp: Limiter, global?: Limiter) {
-  return (req: Request, res: Response, next: NextFunction) => {
-    if (!perIp.take(req.ip ?? "unknown")) {
-      return res.status(429).json({ error: "Too many requests, try again in a minute" });
-    }
-    if (global && !global.take("all")) {
-      return res.status(503).json({ error: "Kikko is busy right now, try again in a few minutes" });
+type Window = [max: number, windowMs: number];
+
+/**
+ * Request limits. Counted in the shared store, so they hold across every
+ * relayer copy; counting never blocks a request when the store is down.
+ */
+function limit(relayer: Relayer, name: string, perIp: Window, global?: Window) {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (!(await relayer.shared.hit(`${name}:ip:${req.ip ?? "unknown"}`, ...perIp))) {
+        return res.status(429).json({ error: "Too many requests, try again in a minute" });
+      }
+      if (global && !(await relayer.shared.hit(`${name}:all`, ...global))) {
+        return res.status(503).json({ error: "Kikko is busy right now, try again in a few minutes" });
+      }
+    } catch (e) {
+      console.error(`[relayer] request counter: ${(e as Error).message}`);
     }
     next();
   };
@@ -56,13 +37,13 @@ export function createApp(relayer: Relayer, opts: { mcp?: McpOptions } = {}) {
   app.set("trust proxy", Number.isInteger(hops) && hops > 0 ? hops : false);
 
   // Writes spend sponsor fees: tight per client plus a global ceiling.
-  const deployLimit = limit(new Limiter(5, MINUTE), new Limiter(300, HOUR));
-  const submitLimit = limit(new Limiter(20, MINUTE), new Limiter(2_000, HOUR));
-  const proposeLimit = limit(new Limiter(10, MINUTE), new Limiter(1_000, HOUR));
+  const deployLimit = limit(relayer, "deploy", [5, MINUTE], [300, HOUR]);
+  const submitLimit = limit(relayer, "submit", [20, MINUTE], [2_000, HOUR]);
+  const proposeLimit = limit(relayer, "propose", [10, MINUTE], [1_000, HOUR]);
   // Reads only cost RPC capacity.
-  const readLimit = limit(new Limiter(120, MINUTE));
+  const readLimit = limit(relayer, "read", [120, MINUTE]);
   // Anyone may ask for due payments to be made; it only does what vaults already allow.
-  const keeperLimit = limit(new Limiter(2, MINUTE), new Limiter(120, HOUR));
+  const keeperLimit = limit(relayer, "keeper", [2, MINUTE], [120, HOUR]);
   app.use(express.json({ limit: "64kb" }));
   app.use((req, res, next) => {
     res.setHeader("access-control-allow-origin", "*");
@@ -120,7 +101,7 @@ export function createApp(relayer: Relayer, opts: { mcp?: McpOptions } = {}) {
   app.get(
     "/api/proposals",
     readLimit,
-    handle((req) => ({ proposals: relayer.proposalList(String(req.query.treasury ?? "")) })),
+    handle(async (req) => ({ proposals: await relayer.proposalList(String(req.query.treasury ?? "")) })),
   );
   app.get("/api/proposals/:id", readLimit, handle((req) => relayer.proposal(String(req.params.id))));
   app.post("/api/proposals", proposeLimit, handle((req) => relayer.propose(req.body?.action)));

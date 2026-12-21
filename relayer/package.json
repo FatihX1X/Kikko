@@ -10,13 +10,15 @@
     "vercel-build": "esbuild ../packages/sdk/src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=../packages/sdk/dist/index.js && esbuild ../mcp/src/server.ts --bundle --platform=node --format=esm --packages=external --outfile=../mcp/dist/server.js && cd ../packages/sdk && npm pkg delete exports && npm pkg set main=dist/index.js && cd ../../mcp && node -e \"const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.exports={'./server':'./dist/server.js'};fs.writeFileSync('package.json',JSON.stringify(p,null,2))\""
   },
   "dependencies": {
+    "@kikko/mcp": "0.1.0",
     "@kikko/sdk": "0.1.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@stellar/stellar-sdk": "^17.5.0",
     "express": "^5.3.0",
-    "@kikko/mcp": "0.1.0",
-    "@modelcontextprotocol/sdk": "^1.32.3"
+    "postgres": "^3.4.11"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@types/express": "^5.0.6",
     "vitest": "^5.1.2"
   }

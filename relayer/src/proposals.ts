@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { Action, Proposal, ProposalStatus } from "@kikko/sdk";
+import type { Proposal } from "@kikko/sdk";
+import type { NewProposal, ProposalRepo, StoredApproval, StoredProposal } from "./store.js";
+
+export type { StoredApproval, StoredProposal } from "./store.js";
 
 /** About 7 days of ledgers: how long signers have to approve a proposal. */
 export const PROPOSAL_LEDGERS = 120_960;
@@ -9,42 +12,26 @@ export const PROPOSAL_LEDGERS = 120_960;
 export const MAX_OPEN_PER_TREASURY = 20;
 /** Proposals nobody has approved yet, per treasury; they are dropped after a while. */
 export const MAX_DRAFTS_PER_TREASURY = 20;
-const DRAFT_LIFETIME_MS = 30 * 60_000;
-const MAX_PROPOSALS = 5_000;
-
-export interface StoredApproval {
-  signer: string;
-  signatures: string[];
-  at: string;
-}
-
-export interface StoredProposal {
-  id: string;
-  treasury: string;
-  action: Action;
-  authEntries: string[];
-  validUntilLedger: number;
-  threshold: number;
-  approvals: StoredApproval[];
-  status: ProposalStatus;
-  hash?: string;
-  pending?: boolean;
-  error?: string;
-  createdAt: string;
-  updatedAt: string;
-}
+export const DRAFT_LIFETIME_MS = 30 * 60_000;
+export const MAX_PROPOSALS = 5_000;
+/** A run that has not finished after this long was cut short (the process stopped). */
+export const STALE_RUN_MS = 5 * 60_000;
+export const STALE_RUN_ERROR =
+  "The relayer stopped while running this; check the treasury's activity before retrying";
 
 /** What the API shows: approvals without their signatures. */
 export function publicProposal(p: StoredProposal): Proposal {
   return { ...p, approvals: p.approvals.map(({ signer, at }) => ({ signer, at })) };
 }
 
-/**
- * Treasury proposals waiting for approvals, kept in a JSON file. The store is
- * only a meeting point: the treasury contract checks every approval again
- * when the action runs.
- */
-export class ProposalStore {
+export function newProposalId() {
+  return randomBytes(12).toString("hex");
+}
+
+const copy = (p: StoredProposal): StoredProposal => structuredClone(p);
+
+/** Treasury proposals in memory, kept in a JSON file when given one. */
+export class ProposalStore implements ProposalRepo {
   private byId = new Map<string, StoredProposal>();
   private saveTimer: NodeJS.Timeout | null = null;
 
@@ -56,7 +43,7 @@ export class ProposalStore {
           // A run cut short by a restart may or may not have landed.
           if (p.status === "executing") {
             p.status = "failed";
-            p.error = "The relayer restarted while running this; check the treasury's activity before retrying";
+            p.error = STALE_RUN_ERROR;
           }
           this.byId.set(p.id, p);
         }
@@ -66,19 +53,19 @@ export class ProposalStore {
     }
   }
 
-  get(id: string): StoredProposal | undefined {
-    return this.byId.get(id);
+  async get(id: string) {
+    const p = this.byId.get(id);
+    return p ? copy(p) : undefined;
   }
 
-  /** Newest first. */
-  list(treasury: string): StoredProposal[] {
+  async list(treasury: string) {
     return [...this.byId.values()]
       .filter((p) => p.treasury === treasury && p.approvals.length > 0)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(copy);
   }
 
-  /** Room for one more proposal for `treasury`? */
-  hasRoom(treasury: string): boolean {
+  async hasRoom(treasury: string) {
     let open = 0;
     let drafts = 0;
     for (const p of this.byId.values()) {
@@ -89,11 +76,11 @@ export class ProposalStore {
     return open < MAX_OPEN_PER_TREASURY && drafts < MAX_DRAFTS_PER_TREASURY;
   }
 
-  create(fields: Omit<StoredProposal, "id" | "approvals" | "status" | "createdAt" | "updatedAt">): StoredProposal {
+  async create(fields: NewProposal) {
     const now = new Date().toISOString();
     const p: StoredProposal = {
       ...fields,
-      id: randomBytes(12).toString("hex"),
+      id: newProposalId(),
       approvals: [],
       status: "open",
       createdAt: now,
@@ -101,20 +88,39 @@ export class ProposalStore {
     };
     this.byId.set(p.id, p);
     this.trim();
-    this.touch(p);
-    return p;
+    this.scheduleSave();
+    return copy(p);
   }
 
-  touch(p: StoredProposal) {
+  async addApproval(id: string, approval: StoredApproval, threshold?: number) {
+    const p = this.byId.get(id);
+    if (!p) return undefined;
+    if ((p.status === "open" || p.status === "failed") && !p.approvals.some((a) => a.signer === approval.signer)) {
+      p.approvals.push(approval);
+      if (threshold !== undefined) p.threshold = threshold;
+      p.updatedAt = new Date().toISOString();
+      this.scheduleSave();
+    }
+    return copy(p);
+  }
+
+  async claim(id: string) {
+    const p = this.byId.get(id);
+    if (!p || (p.status !== "open" && p.status !== "failed")) return null;
+    p.status = "executing";
     p.updatedAt = new Date().toISOString();
+    this.scheduleSave();
+    return copy(p);
+  }
+
+  async save(p: StoredProposal) {
+    const stored = this.byId.get(p.id);
+    if (!stored) return;
+    this.byId.set(p.id, { ...copy(p), approvals: stored.approvals, updatedAt: new Date().toISOString() });
     this.scheduleSave();
   }
 
-  /**
-   * Marks proposals past their signature window as expired and drops drafts
-   * nobody approved.
-   */
-  prune(latestLedger: number) {
+  async prune(latestLedger: number) {
     const now = Date.now();
     let changed = false;
     for (const p of this.byId.values()) {
@@ -146,11 +152,11 @@ export class ProposalStore {
     if (!this.file || this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      this.saveNow();
+      this.flush();
     }, 300);
   }
 
-  saveNow() {
+  flush() {
     if (!this.file) return;
     try {
       mkdirSync(dirname(this.file), { recursive: true });

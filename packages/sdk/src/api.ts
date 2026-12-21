@@ -336,6 +336,12 @@ export interface HealthResponse {
   factoryAlive: boolean;
   /** Number of fee-paying accounts and how many can currently pay. */
   payers: { total: number; funded: number };
+  /**
+   * Where history, proposals and limits are kept: "shared" is a database all
+   * relayer copies use, "local" is this process only; "unreachable" when the
+   * database does not answer.
+   */
+  storage?: "shared" | "local" | "unreachable";
 }
 
 export interface AgentLimitInfo {

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Address, Keypair, nativeToScVal, rpc, scValToNative, SorobanDataBuilder, StrKey, xdr } from "@stellar/stellar-sdk";
 import {
   keyHash,
@@ -132,13 +132,13 @@ describe("treasury proposals", () => {
     expect(p.status).toBe("open");
     expect(p.validUntilLedger).toBeGreaterThan(state.latest);
     // Nobody has approved yet, so it is not listed.
-    expect(r.proposalList(TREASURY)).toHaveLength(0);
+    expect(await r.proposalList(TREASURY)).toHaveLength(0);
 
     const approve = (i: number) => signTreasuryApproval(p.authEntries, p.validUntilLedger, PASSPHRASE, keys[i]);
     let now = await r.approve(p.id, approve(0));
     expect(now.status).toBe("open");
     expect(now.approvals.map((a) => a.signer)).toEqual([toHex(keyHash(keys[0].publicKey))]);
-    expect(r.proposalList(TREASURY)).toHaveLength(1);
+    expect(await r.proposalList(TREASURY)).toHaveLength(1);
     // The API never hands out the signatures.
     expect(JSON.stringify(now)).not.toContain(approve(0).signatures[0].slice(0, 40));
 
@@ -201,7 +201,7 @@ describe("treasury proposals", () => {
     await expect(
       r.approve(p.id, signTreasuryApproval(p.authEntries, p.validUntilLedger, PASSPHRASE, keys[1])),
     ).rejects.toThrow(/expired/);
-    expect(r.proposal(p.id).status).toBe("expired");
+    expect((await r.proposal(p.id)).status).toBe("expired");
   });
 
   it("only accepts treasury actions and needs the feature", async () => {
@@ -218,32 +218,41 @@ describe("treasury proposals", () => {
 });
 
 describe("ProposalStore", () => {
-  it("persists, and a run cut short by a restart is marked failed", () => {
+  const fields = { treasury: TREASURY, action: transfer, authEntries: [], validUntilLedger: 500, threshold: 1 };
+  const approval = (signer: string) => ({ signer, signatures: [], at: "" });
+
+  it("persists, and a run cut short by a restart is marked failed", async () => {
     const file = join(tempDir(), "proposals.json");
     const a = new ProposalStore(file);
-    const p = a.create({ treasury: TREASURY, action: transfer, authEntries: [], validUntilLedger: 500, threshold: 1 });
-    p.approvals.push({ signer: "aa", signatures: [], at: "" });
-    p.status = "executing";
-    a.saveNow();
+    const p = await a.create(fields);
+    await a.addApproval(p.id, approval("aa"));
+    expect((await a.claim(p.id))?.status).toBe("executing");
+    // Only one caller gets to run it.
+    expect(await a.claim(p.id)).toBeNull();
+    a.flush();
     const b = new ProposalStore(file);
-    expect(b.get(p.id)?.status).toBe("failed");
-    expect(b.list(TREASURY)).toHaveLength(1);
+    expect((await b.get(p.id))?.status).toBe("failed");
+    expect(await b.list(TREASURY)).toHaveLength(1);
   });
 
-  it("drops stale drafts and limits open proposals", () => {
+  it("drops stale drafts and limits open proposals", async () => {
     const s = new ProposalStore(null);
-    const draft = s.create({ treasury: TREASURY, action: transfer, authEntries: [], validUntilLedger: 500, threshold: 1 });
-    draft.createdAt = new Date(Date.now() - 31 * 60_000).toISOString();
-    s.prune(100);
-    expect(s.get(draft.id)).toBeUndefined();
-    for (let i = 0; i < 20; i++) {
-      const p = s.create({ treasury: TREASURY, action: transfer, authEntries: [], validUntilLedger: 500, threshold: 1 });
-      p.approvals.push({ signer: "aa", signatures: [], at: "" });
+    const draft = await s.create(fields);
+    vi.setSystemTime(Date.now() + 31 * 60_000);
+    try {
+      await s.prune(100);
+    } finally {
+      vi.useRealTimers();
     }
-    expect(s.hasRoom(TREASURY)).toBe(false);
-    expect(s.hasRoom(VAULT)).toBe(true);
-    s.prune(500);
-    expect(s.hasRoom(TREASURY)).toBe(true);
+    expect(await s.get(draft.id)).toBeUndefined();
+    for (let i = 0; i < 20; i++) {
+      const p = await s.create(fields);
+      await s.addApproval(p.id, approval("aa"));
+    }
+    expect(await s.hasRoom(TREASURY)).toBe(false);
+    expect(await s.hasRoom(VAULT)).toBe(true);
+    await s.prune(500);
+    expect(await s.hasRoom(TREASURY)).toBe(true);
   });
 });
 
@@ -696,7 +705,7 @@ describe("proposal races", () => {
     const both = await Promise.all([r.approve(p.id, approve(1)), r.approve(p.id, approve(2))]);
     expect(both.every((x) => x.status === "executed" || x.status === "executing")).toBe(true);
     expect(state.submitted).toHaveLength(1);
-    expect(r.proposal(p.id).status).toBe("executed");
+    expect((await r.proposal(p.id)).status).toBe("executed");
     await expect(r.executeProposal(p.id)).rejects.toThrow(/executed/);
     expect(state.submitted).toHaveLength(1);
   });

@@ -2,15 +2,18 @@ import { fileURLToPath } from "node:url";
 import { createApp } from "./app.js";
 import { loadDeployment, loadRelayerKey } from "./config.js";
 import { Relayer } from "./relayer.js";
+import { storesFromEnv } from "./stores.js";
 
 const port = Number(process.env.PORT ?? 8787);
 const key = loadRelayerKey();
-const relayer = new Relayer(loadDeployment(), key, {
+const deployment = loadDeployment();
+const stores = storesFromEnv(deployment.factory, {
+  activity: process.env.ACTIVITY_FILE ?? fileURLToPath(new URL("../data/activity.json", import.meta.url)),
+  proposals: process.env.PROPOSAL_FILE ?? fileURLToPath(new URL("../data/proposals.json", import.meta.url)),
+});
+const relayer = new Relayer(deployment, key, {
   payers: Number(process.env.RELAYER_PAYERS ?? 4),
-  activityFile:
-    process.env.ACTIVITY_FILE ?? fileURLToPath(new URL("../data/activity.json", import.meta.url)),
-  proposalFile:
-    process.env.PROPOSAL_FILE ?? fileURLToPath(new URL("../data/proposals.json", import.meta.url)),
+  stores,
 });
 
 // Log and keep serving: a background job failing must not take the API down.
@@ -26,6 +29,6 @@ const server = createApp(relayer, {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     relayer.stop();
-    server.close(() => process.exit(0));
+    server.close(() => void (stores.close?.() ?? Promise.resolve()).finally(() => process.exit(0)));
   });
 }
