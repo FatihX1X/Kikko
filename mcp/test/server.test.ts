@@ -1,9 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { Keypair } from "@stellar/stellar-sdk";
-import { decodeAgentKey, encodeAgentKey, generateAgentSeed, type Action, type AgentsResponse } from "@kikko/sdk";
-import { createServer, everyText, leftToSpend, orderMinOut, resolveRecipient, type KikkoApi } from "../src/server.js";
+import { Address, Keypair, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
+import {
+  actionCall,
+  authorizedInvocation,
+  decodeAgentKey,
+  decodeX402,
+  encodeAgentKey,
+  encodeX402,
+  generateAgentSeed,
+  X402_HEADERS,
+  type Action,
+  type AgentsResponse,
+  type PaymentPayload,
+  type PaymentRequired,
+} from "@kikko/sdk";
+import { createServer, everyText, leftToSpend, orderMinOut, resolveRecipient, type KikkoApi, type ResourceFetch } from "../src/server.js";
 
 const VAULT = "CDACKFKYCDY22E534XP5ECW7ZR3QBX74RLZMKPZJKNMCZX5ZGGKDEL3T";
 const key = decodeAgentKey(encodeAgentKey(VAULT, generateAgentSeed()));
@@ -11,6 +24,11 @@ const MOM = Keypair.random().publicKey();
 const STRANGER = Keypair.random().publicKey();
 const X = (n: number) => BigInt(Math.round(n * 1e7)).toString();
 const POOL = "CCD5WRXTCU3EIZG42ST65LCA6BHAECQO7V7F5M77G6VLF2CVYWHWUEME";
+const TOKENS = {
+  XLM: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  USDC: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  EURC: "CCUUDM434BMZMYWYDITHFXHDMIVTGGD6T2I5UKNX5BSLXLW7HVR4MCGZ",
+};
 
 function fakeApi(over: Partial<AgentsResponse["agents"][number]> = {}) {
   const sent: Action[] = [];
@@ -39,7 +57,7 @@ function fakeApi(over: Partial<AgentsResponse["agents"][number]> = {}) {
         network: "testnet",
         networkPassphrase: "Test SDF Network ; September 2015",
         explorer: "https://explorer",
-        tokens: { XLM: "CX", USDC: "CU", EURC: "CE" },
+        tokens: TOKENS,
         swap: POOL,
         features: { swap: true, plans: true },
       }) as never,
@@ -60,12 +78,28 @@ function fakeApi(over: Partial<AgentsResponse["agents"][number]> = {}) {
       sent.push(action);
       return { hash: "abc", pending: false } as never;
     },
+    prepare: async (action) => ({
+      authEntries: [
+        new xdr.SorobanAuthorizationEntry({
+          credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+            new xdr.SorobanAddressCredentials({
+              address: new Address(VAULT).toScAddress(),
+              nonce: 9n,
+              signatureExpirationLedger: 0,
+              signature: xdr.ScVal.scvVoid(),
+            }),
+          ),
+          rootInvocation: authorizedInvocation(actionCall(action, { tokens: TOKENS })),
+        }).toXDR("base64"),
+      ],
+      latestLedger: 1000,
+    }),
   };
   return { api, sent };
 }
 
-async function connect(api: KikkoApi) {
-  const server = createServer({ api, key, appUrl: "https://app.example/", contacts: { Mom: MOM } });
+async function connect(api: KikkoApi, fetch?: ResourceFetch) {
+  const server = createServer({ api, key, appUrl: "https://app.example/", contacts: { Mom: MOM }, fetch });
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "1" });
   await Promise.all([server.connect(a), client.connect(b)]);
@@ -97,6 +131,8 @@ describe("Kikko MCP server", () => {
       "kikko_send",
       "kikko_swap",
       "kikko_swap_price",
+      "kikko_x402_pay",
+      "kikko_x402_quote",
     ]);
   });
 
@@ -200,5 +236,78 @@ describe("Kikko MCP server", () => {
     expect(leftToSpend(f, 10).get("USDC")).toBe(10n);
     expect(resolveRecipient(` ${MOM} `)).toBe(MOM);
     expect(() => resolveRecipient("nobody")).toThrow();
+  });
+describe("x402", () => {
+    const SHOP = Keypair.random().publicKey();
+    const required: PaymentRequired = {
+      x402Version: 2,
+      resource: { url: "https://shop.example/report", description: "A report" },
+      accepts: [
+        { scheme: "exact", network: "stellar:testnet", amount: X(0.01), asset: TOKENS.USDC, payTo: SHOP, maxTimeoutSeconds: 60, extra: { areFeesSponsored: true } },
+        { scheme: "exact", network: "stellar:testnet", amount: X(0.1), asset: TOKENS.XLM, payTo: SHOP, maxTimeoutSeconds: 60, extra: { areFeesSponsored: true } },
+      ],
+    };
+    /** A shop that wants x402 and serves the report once paid. */
+    const shop = () => {
+      const payments: PaymentPayload[] = [];
+      const fetch: ResourceFetch = async (_url, init) => {
+        const header = new Headers(init.headers).get(X402_HEADERS.payment);
+        if (!header) return new Response("{}", { status: 402, headers: { [X402_HEADERS.required]: encodeX402(required) } });
+        const payment = decodeX402<PaymentPayload>(header);
+        payments.push(payment);
+        const settle = { success: true, transaction: "ef".repeat(32), network: "stellar:testnet", payer: VAULT };
+        return new Response("the report", { status: 200, headers: { [X402_HEADERS.response]: encodeX402(settle) } });
+      };
+      return { fetch, payments };
+    };
+
+    it("tells the price and whether the key can pay it", async () => {
+      const r = await (await connect(fakeApi().api, shop().fetch)).call("kikko_x402_quote", { url: "https://shop.example/report" });
+      expect(r.isError).toBe(false);
+      expect(r.text).toContain("A report");
+      expect(r.text).toContain(`0.01 USDC to ${SHOP} (stellar:testnet): can pay`);
+      expect(r.text).toContain("0.1 XLM");
+      const limited = await (await connect(fakeApi({ recipients: [MOM] }).api, shop().fetch)).call("kikko_x402_quote", { url: "https://shop.example/report" });
+      expect(limited.text).toContain("cannot pay: the owner did not allow this recipient");
+    });
+
+    it("pays within the asked maximum and returns what the link gives", async () => {
+      const s = shop();
+      const r = await (await connect(fakeApi().api, s.fetch)).call("kikko_x402_pay", { url: "https://shop.example/report", maxAmount: "0.05", token: "USDC" });
+      expect(r.isError).toBe(false);
+      expect(r.text).toContain(`Paid 0.01 USDC to ${SHOP}`);
+      expect(r.text).toContain("https://explorer/tx/" + "ef".repeat(32));
+      expect(r.text).toContain("the report");
+      expect(s.payments).toHaveLength(1);
+      expect(s.payments[0].accepted.asset).toBe(TOKENS.USDC);
+      // The payment is one transfer the agent key signed for the vault.
+      const tx = TransactionBuilder.fromXDR(s.payments[0].payload.transaction, "Test SDF Network ; September 2015");
+      const op = (tx as unknown as { operations: { auth: xdr.SorobanAuthorizationEntry[] }[] }).operations[0];
+      expect(op.auth).toHaveLength(1);
+      expect(op.auth[0].credentials.type === "sorobanCredentialsAddress" && op.auth[0].credentials.address.signature.type).toBe("scvMap");
+    });
+
+    it("pays nothing above the maximum, over the limit or to a recipient the owner did not allow", async () => {
+      const s = shop();
+      const cheap = await (await connect(fakeApi().api, s.fetch)).call("kikko_x402_pay", { url: "https://shop.example/report", maxAmount: "0.005" });
+      expect(cheap.isError).toBe(true);
+      expect(cheap.text).toMatch(/Nothing was paid/);
+      const eurc = await (await connect(fakeApi().api, s.fetch)).call("kikko_x402_pay", { url: "https://shop.example/report", maxAmount: "1", token: "EURC" });
+      expect(eurc.isError).toBe(true);
+      const g = fakeApi({ recipients: [MOM] });
+      expect((await (await connect(g.api, s.fetch)).call("kikko_x402_pay", { url: "https://shop.example/report", maxAmount: "1" })).isError).toBe(true);
+      expect(s.payments).toHaveLength(0);
+    });
+
+    it("pays nothing for links that are free or not web links", async () => {
+      const free: ResourceFetch = async () => new Response("free stuff", { status: 200 });
+      const r = await (await connect(fakeApi().api, free)).call("kikko_x402_pay", { url: "https://shop.example/free", maxAmount: "1" });
+      expect(r.text).toMatch(/does not ask for payment/);
+      expect(r.text).toContain("free stuff");
+      const bad = await (await connect(fakeApi().api)).call("kikko_x402_pay", { url: "ftp://shop.example/x", maxAmount: "1" });
+      expect(bad.isError).toBe(true);
+      const plain = await (await connect(fakeApi().api)).call("kikko_x402_quote", { url: "http://shop.example/x" });
+      expect(plain.text).toMatch(/Only https/);
+    });
   });
 });

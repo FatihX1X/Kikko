@@ -18,6 +18,7 @@ import { createServer, type KikkoApi } from "@kikko/mcp/server";
 import { decodeAgentKey, prepareAgentSignatures, type Action, type PqKeypair } from "@kikko/sdk";
 import type { Relayer } from "./relayer.js";
 import { Sealer } from "./seal.js";
+import { publicFetch } from "./netguard.js";
 
 const LEDGER_SECONDS = 5;
 const REQUEST_TTL = 15 * 60;
@@ -115,6 +116,7 @@ function relayerApi(relayer: Relayer): KikkoApi {
     swapPool: (a) => relayer.swapPool(a),
     depositQuote: (x, u) => relayer.depositQuote(x, u),
     prices: () => relayer.prices(),
+    prepare: (a) => relayer.prepare(a),
     async executeAsAgent(action: Action, vault: string, agent: PqKeypair, passphrase: string) {
       const prep = await relayer.prepare(action);
       const signed = await prepareAgentSignatures(prep, vault, agent, passphrase);
@@ -386,7 +388,7 @@ export function mcpRoutes(relayer: Relayer, o: McpOptions): Router {
     // Shared by every relayer copy, so the limit holds however many run.
     if (!(await relayer.shared.hit(`mcp:vault:${key.vault}`, 60, 60_000))) return res.status(429).json({ error: "Too many requests for this vault, try again in a minute" });
     try {
-      const server = createServer({ api, key, appUrl: appUrl(req), contacts: grant.ct });
+      const server = createServer({ api, key, appUrl: appUrl(req), contacts: grant.ct, fetch: publicFetch });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on("close", () => {
         void transport.close();

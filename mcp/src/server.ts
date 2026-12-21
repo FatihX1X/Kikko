@@ -2,9 +2,20 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StrKey } from "@stellar/stellar-sdk";
 import { z } from "zod";
 import {
+  chooseX402,
+  createX402Payment,
+  encodeX402,
   fromStroops,
+  readPaymentRequired,
+  readSettlement,
   toStroops,
   TOKEN_SYMBOLS,
+  X402_HEADERS,
+  X402_VERSION,
+  x402Problem,
+  x402Token,
+  type PaymentRequired,
+  type PrepareResponse,
   type AccountResponse,
   type ActivityResponse,
   type AgentInfo,
@@ -34,7 +45,12 @@ export interface KikkoApi {
   depositQuote(amountXlm: string, amountUsdc: string): Promise<DepositQuoteResponse>;
   prices(): Promise<PricesResponse>;
   executeAsAgent(action: Action, vault: string, agent: PqKeypair, networkPassphrase: string): Promise<SubmitResponse>;
+  /** Simulates an action and returns the entries to sign (for x402 payments). */
+  prepare(action: Action): Promise<PrepareResponse>;
 }
+
+/** Fetches a web resource for the x402 tools; throws for addresses it will not reach. */
+export type ResourceFetch = (url: URL, init: RequestInit) => Promise<Response>;
 
 export interface ServerOptions {
   api: KikkoApi;
@@ -43,7 +59,50 @@ export interface ServerOptions {
   appUrl: string;
   /** Optional saved names for addresses, so Claude can "pay Mom". */
   contacts?: Record<string, string>;
+  /**
+   * How the x402 tools fetch paid resources. The default takes https links
+   * (and http on this computer); the hosted server passes one that also
+   * refuses private network addresses and redirects.
+   */
+  fetch?: ResourceFetch;
 }
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** The default fetch for the x402 tools: https, or http to this computer only, 20 seconds at most. */
+export const defaultResourceFetch: ResourceFetch = async (url, init) => {
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && LOCAL_HOSTS.has(url.hostname))) {
+    throw new Error("Only https:// links can be paid");
+  }
+  return fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+};
+
+/** Reads at most `max` bytes of a response body as text. */
+export async function readBody(res: Response, max = 64_000): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (size < max) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.length;
+  }
+  if (size >= max) void reader.cancel().catch(() => undefined);
+  const all = new Uint8Array(Math.min(size, max));
+  let at = 0;
+  for (const c of chunks) {
+    const part = c.subarray(0, all.length - at);
+    all.set(part, at);
+    at += part.length;
+    if (at >= all.length) break;
+  }
+  return new TextDecoder().decode(all);
+}
+
+/** Text of a paid resource for Claude, cut to a sensible length. */
+const shown = (body: string, max = 4_000) => (body.length > max ? `${body.slice(0, max)}\n… (${body.length - max} more characters not shown)` : body);
 
 const LEDGER_SECONDS = 5;
 const money = (stroops: string | bigint, token: string) => `${fromStroops(stroops.toString())} ${token}`;
@@ -173,7 +232,9 @@ export function createServer(o: ServerOptions): McpServer {
         "Kikko is a post-quantum Stellar wallet. These tools act through an agent key with spending limits set by the vault owner: " +
         "it can send, swap, add or take out pool liquidity, and set up or stop its own repeating payments and price orders. " +
         "Security settings, keys and recovery stay with the owner. Before anything that moves funds, check the limits and confirm " +
-        "the details with the user. Amounts are decimal strings like \"12.5\".",
+        "the details with the user. Amounts are decimal strings like \"12.5\". " +
+        "It can also pay for web resources that ask for payment with x402 (HTTP 402), within the same limits: " +
+        "check the price with kikko_x402_quote and confirm it with the user before kikko_x402_pay.",
     },
   );
 
@@ -634,6 +695,144 @@ export function createServer(o: ServerOptions): McpServer {
         return await run({ type: "cancelOrder", account: key.vault, id }, `price order #${id} cancelled.`);
       } catch (e) {
         return fail(`It was not cancelled: ${message(e)}`);
+      }
+    },
+  );
+
+  /** Parses a URL the x402 tools may fetch. */
+  const resourceUrl = (raw: string) => {
+    let u: URL;
+    try {
+      u = new URL(raw.trim());
+    } catch {
+      throw new Error(`"${raw}" is not a link`);
+    }
+    if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("Only web links can be paid");
+    return u;
+  };
+  const fetchResource = o.fetch ?? defaultResourceFetch;
+
+  /** The 402 answer of a resource, or null when it does not ask for payment. */
+  async function paymentRequired(u: URL): Promise<{ res: Response; required: PaymentRequired | null }> {
+    const res = await fetchResource(u, { method: "GET", headers: { accept: "application/json, text/*;q=0.9, */*;q=0.5" } });
+    if (res.status !== 402) return { res, required: null };
+    return { res, required: await readPaymentRequired(res) };
+  }
+
+  server.registerTool(
+    "kikko_x402_quote",
+    {
+      title: "Price of a paid web resource",
+      description:
+        "Checks what a web link asks to be paid with x402 (HTTP 402), without paying: each price, token and recipient, " +
+        "and whether this agent key can pay it. Use it before kikko_x402_pay and tell the user the price.",
+      inputSchema: { url: z.string().min(1).describe("The https link") },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ url }) => {
+      try {
+        const u = resourceUrl(url);
+        const { res, required } = await paymentRequired(u);
+        if (res.status !== 402) return text(`This link does not ask for payment (HTTP ${res.status}).`);
+        if (!required || required.x402Version !== X402_VERSION) {
+          return fail("This link asks for payment, but not in a form Kikko can pay (x402 version 2 on Stellar).");
+        }
+        const [i, ag] = await Promise.all([info(), api.agents(key.vault)]);
+        const me = findAgent(ag, key.id);
+        const left = leftToSpend(me, ag.latestLedger);
+        const lines = required.accepts.map((r) => {
+          const token = x402Token(r, i.tokens);
+          const price = token ? money(r.amount, token) : `${r.amount} of ${r.asset}`;
+          const problem =
+            x402Problem(r, i.networkPassphrase, i.tokens) ??
+            (me.expired
+              ? "this agent key has expired"
+              : me.recipients.length > 0 && !me.recipients.includes(r.payTo)
+                ? "the owner did not allow this recipient"
+                : !left.has(token!)
+                  ? `this key may not spend ${token}`
+                  : BigInt(r.amount) > left.get(token!)!
+                    ? `over the limit (${money(left.get(token!)!, token!)} left)`
+                    : null);
+          return `- ${price} to ${r.payTo} (${r.network}): ${problem ? `cannot pay: ${problem}` : "can pay"}`;
+        });
+        const about = required.resource?.description ? `${required.resource.description}\n` : "";
+        return text(`${about}This link asks for one of:\n${lines.join("\n")}`);
+      } catch (e) {
+        return fail(`Could not check the price: ${message(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "kikko_x402_pay",
+    {
+      title: "Pay for a web resource",
+      description:
+        "Opens a web link that asks for payment with x402 (HTTP 402), pays it from the vault with the agent key and returns what the link gives back. " +
+        "It pays at most `maxAmount` (in `token`, if given), only within this key's limits; the payment is a token transfer the vault approves with a post-quantum signature, and the network fee is sponsored. " +
+        "Confirm the price with the user first.",
+      inputSchema: {
+        url: z.string().min(1).describe("The https link"),
+        maxAmount: z.string().min(1).describe('Most to pay, as a decimal amount, e.g. "0.05"'),
+        token: tokenEnum.optional().describe("Pay only in this token"),
+      },
+      annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ url, maxAmount, token }) => {
+      try {
+        const u = resourceUrl(url);
+        const cap = parseAmount(maxAmount);
+        const { res, required } = await paymentRequired(u);
+        if (res.status !== 402) {
+          return text(`Nothing was paid: this link does not ask for payment (HTTP ${res.status}).\n\n${shown(await readBody(res))}`);
+        }
+        if (!required || required.x402Version !== X402_VERSION) {
+          return fail("Nothing was paid: this link asks for payment, but not in a form Kikko can pay (x402 version 2 on Stellar).");
+        }
+        const [i, ag, acc] = await Promise.all([info(), api.agents(key.vault), api.account(key.vault)]);
+        const me = findAgent(ag, key.id);
+        if (me.expired) return fail("This agent key has expired. Ask the owner for a new one.");
+        const left = leftToSpend(me, ag.latestLedger);
+        const choice = chooseX402(required, i.networkPassphrase, i.tokens, ({ token: t, requirement: r }) => {
+          const amount = BigInt(r.amount);
+          return (
+            (!token || t === token) &&
+            amount <= cap &&
+            amount <= (left.get(t) ?? 0n) &&
+            amount <= BigInt(acc.balances[t] ?? "0") &&
+            r.payTo !== key.vault &&
+            (me.recipients.length === 0 || me.recipients.includes(r.payTo))
+          );
+        });
+        if (!choice) {
+          return fail(
+            `Nothing was paid: no price this link asks for fits ${token ? `${token}, ` : ""}at most ${fromStroops(cap.toString())}, this key's limits and the vault's balance. Use kikko_x402_quote to see the prices.`,
+          );
+        }
+        const payment = await createX402Payment(required, choice, {
+          vault: key.vault,
+          signer: { agent: key.keypair },
+          networkPassphrase: i.networkPassphrase,
+          tokens: i.tokens,
+          prepare: (a) => api.prepare(a),
+        });
+        const paid = await fetchResource(u, {
+          method: "GET",
+          headers: { accept: "application/json, text/*;q=0.9, */*;q=0.5", [X402_HEADERS.payment]: encodeX402(payment) },
+        });
+        const settlement = readSettlement(paid);
+        const price = money(choice.requirement.amount, choice.token);
+        const tx = settlement?.transaction ? `\n${i.explorer}/tx/${settlement.transaction}` : "";
+        const body = shown(await readBody(paid));
+        if (paid.ok) return text(`Paid ${price} to ${choice.requirement.payTo}.${tx}\n\n${body}`);
+        if (settlement?.errorReason === "settlement_pending") {
+          return fail(`The payment of ${price} was sent but is not confirmed yet; check it before trying again.${tx}`);
+        }
+        const reason = settlement?.errorMessage ?? settlement?.errorReason ?? `HTTP ${paid.status}`;
+        return fail(`The link did not accept the payment, so nothing was paid: ${reason}`);
+      } catch (e) {
+        return fail(`Nothing was paid: ${message(e)}`);
       }
     },
   );
