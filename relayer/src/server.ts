@@ -14,6 +14,7 @@ const stores = storesFromEnv(deployment.factory, {
 const relayer = new Relayer(deployment, key, {
   payers: Number(process.env.RELAYER_PAYERS ?? 4),
   stores,
+  x402MaxFeeStroops: process.env.X402_MAX_FEE_STROOPS ? BigInt(process.env.X402_MAX_FEE_STROOPS) : undefined,
 });
 
 // Log and keep serving: a background job failing must not take the API down.

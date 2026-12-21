@@ -34,6 +34,8 @@ export interface Deployment {
   priceFeed?: { contract: string; XLM: string; USDC: string; EURC?: string };
   /** Optional contract features of this deployment; all off when missing. */
   features?: Partial<RelayerFeatures>;
+  /** The vault the relayer's x402 demo resource is paid to. */
+  x402?: { payTo?: string };
 }
 
 export function featuresOf(d: Deployment): RelayerFeatures {

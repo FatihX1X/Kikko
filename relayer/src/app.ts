@@ -2,6 +2,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { BadRequest, Relayer } from "./relayer.js";
 import { mcpRoutes, type McpOptions } from "./mcp.js";
 import { RejectedError, RetryableError } from "./stellar.js";
+import { X402_HEADERS } from "@kikko/sdk";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -44,12 +45,17 @@ export function createApp(relayer: Relayer, opts: { mcp?: McpOptions } = {}) {
   const readLimit = limit(relayer, "read", [120, MINUTE]);
   // Anyone may ask for due payments to be made; it only does what vaults already allow.
   const keeperLimit = limit(relayer, "keeper", [2, MINUTE], [120, HOUR]);
+  // x402 checks only simulate; settling spends fees like a submit.
+  const verifyLimit = limit(relayer, "x402-verify", [60, MINUTE], [6_000, HOUR]);
   app.use(express.json({ limit: "64kb" }));
   app.use((req, res, next) => {
     res.setHeader("access-control-allow-origin", "*");
-    res.setHeader("access-control-allow-headers", "content-type, authorization, mcp-protocol-version, mcp-session-id");
+    res.setHeader(
+      "access-control-allow-headers",
+      "content-type, authorization, mcp-protocol-version, mcp-session-id, payment-signature",
+    );
     res.setHeader("access-control-allow-methods", "GET, POST, DELETE, OPTIONS");
-    res.setHeader("access-control-expose-headers", "www-authenticate, mcp-session-id");
+    res.setHeader("access-control-expose-headers", "www-authenticate, mcp-session-id, payment-required, payment-response");
     if (req.method === "OPTIONS") return res.sendStatus(204);
     next();
   });
@@ -129,6 +135,25 @@ export function createApp(relayer: Relayer, opts: { mcp?: McpOptions } = {}) {
     "/api/submit",
     submitLimit,
     handle((req) => relayer.submit(req.body?.action, req.body?.authEntries)),
+  );
+  // x402: a facilitator for payments from Kikko vaults, and a paid demo resource.
+  app.get("/x402/supported", readLimit, handle(() => relayer.x402.supported()));
+  app.post("/x402/verify", verifyLimit, handle((req) => relayer.x402.verify(req.body)));
+  app.post("/x402/settle", submitLimit, handle((req) => relayer.x402.settle(req.body)));
+  app.get(
+    "/x402/demo",
+    (req, res, next) => (req.get(X402_HEADERS.payment) ? submitLimit : readLimit)(req, res, next),
+    async (req, res) => {
+      try {
+        const host = req.get("host") ?? "localhost";
+        const base = opts.mcp?.publicUrl?.replace(/\/+$/, "") ?? `${/^(localhost|127\.0\.0\.1)(:|$)/.test(host) ? "http" : "https"}://${host}`;
+        const reply = await relayer.x402Demo(req.get(X402_HEADERS.payment), `${base}/x402/demo`);
+        res.status(reply.status).set(reply.headers).json(reply.body);
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        res.status(e instanceof BadRequest ? 404 : 502).json({ error: message });
+      }
+    },
   );
   if (opts.mcp) app.use(mcpRoutes(relayer, opts.mcp));
   app.use((_req, res) => res.status(404).json({ error: "Not found" }));

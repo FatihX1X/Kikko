@@ -49,6 +49,7 @@ import { featuresOf, type Deployment } from "./config.js";
 import { PayerPool } from "./payers.js";
 import { PROPOSAL_LEDGERS, ProposalStore, publicProposal, type StoredProposal } from "./proposals.js";
 import { Chain, invokeContract, RejectedError, type Restorer } from "./stellar.js";
+import { Facilitator, servePaid, type PaidReply } from "./x402.js";
 import {
   LocalShared,
   MemoryPayments,
@@ -109,6 +110,8 @@ export interface RelayerOptions {
    * given, the two files above are not used.
    */
   stores?: Stores;
+  /** Most an x402 settlement may cost in fees, in stroops. */
+  x402MaxFeeStroops?: bigint;
 }
 
 /** File and memory stores for a single long-running relayer process. */
@@ -135,6 +138,8 @@ export class Relayer {
   readonly payments: PaymentRepo;
   readonly shared: Shared;
   readonly features: RelayerFeatures;
+  /** The x402 facilitator, for payments from Kikko vaults. */
+  readonly x402: Facilitator;
   private readonly follower: FactoryFollower;
   private timers: NodeJS.Timeout[] = [];
   private priceCache: { at: number; value: PricesResponse } | null = null;
@@ -161,6 +166,7 @@ export class Relayer {
     this.shared = stores.shared;
     this.features = featuresOf(deployment);
     this.follower = new FactoryFollower(this.chain, this.activityStore, this.shared, deployment.factory, deployment.tokens);
+    this.x402 = new Facilitator(this, { maxFeeStroops: opts.x402MaxFeeStroops });
   }
 
   /** Funds the payers and starts the background jobs. */
@@ -256,6 +262,7 @@ export class Relayer {
       ...(this.features.records ? { records: d.records } : {}),
       ...(this.features.swap ? { swap: d.swap } : {}),
       features: this.features,
+      x402: { network: this.x402.network, demo: !!this.x402PayTo },
     };
   }
 
@@ -712,6 +719,54 @@ export class Relayer {
     const sent = await this.pool.run((payer) => this.chain.submit(op, payer));
     await this.note("activity", () => this.recordSubmitted(action, sent.hash, sent.ledger || latestLedger, sent.returnValue));
     return sent.pending ? { hash: sent.hash, ledger: 0, pending: true } : { hash: sent.hash, ledger: sent.ledger };
+  }
+
+  /** Adds a transfer the relayer settled outside `submit` (an x402 payment) to both sides' history. */
+  async noteTransfer(token: TokenSymbol, from: string, to: string, amount: string, hash: string, ledger: number) {
+    await this.activityStore.addMany(this.submittedRows({ type: "transfer", token, from, to, amount }, hash, ledger, undefined));
+  }
+
+  /** Who the x402 demo resource is paid to, when it is on. */
+  get x402PayTo(): string | null {
+    const to = process.env.X402_PAY_TO ?? this.deployment.x402?.payTo;
+    return to && (StrKey.isValidContract(to) || StrKey.isValidEd25519PublicKey(to)) ? to : null;
+  }
+
+  /**
+   * The x402 demo: a market snapshot (Chainlink prices and the swap pool)
+   * for 0.01 USDC or 0.1 XLM, paid to the demo vault and settled by this
+   * relayer's own facilitator.
+   */
+  async x402Demo(paymentHeader: string | undefined, url: string): Promise<PaidReply> {
+    const payTo = this.x402PayTo;
+    if (!payTo) throw new BadRequest("The x402 demo is off on this relayer");
+    return servePaid(
+      this.x402,
+      {
+        paymentHeader,
+        resource: { url, description: "Kikko market snapshot: Chainlink prices and the swap pool", mimeType: "application/json" },
+        payTo,
+        prices: [
+          { token: "USDC", amount: "100000" },
+          { token: "XLM", amount: "1000000" },
+        ],
+        tokens: this.deployment.tokens,
+      },
+      async () => {
+        const [prices, pool] = await Promise.all([
+          this.prices().catch(() => null),
+          this.features.swap ? this.swapPool(undefined).catch(() => null) : Promise.resolve(null),
+        ]);
+        return {
+          snapshot: "kikko-market",
+          network: this.deployment.network,
+          at: new Date().toISOString(),
+          prices,
+          pool,
+          paidWith: "x402: a Kikko vault approved this payment with an ML-DSA-65 signature, checked on-chain",
+        };
+      },
+    );
   }
 
   private async recordSubmitted(action: Action, hash: string, ledger: number, returnValue?: unknown) {

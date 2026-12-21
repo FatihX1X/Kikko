@@ -18,6 +18,7 @@ const relayer = new Relayer(deployment, key, {
     activity: process.env.ACTIVITY_FILE ?? "/tmp/activity.json",
     proposals: process.env.PROPOSAL_FILE ?? "/tmp/proposals.json",
   }),
+  x402MaxFeeStroops: process.env.X402_MAX_FEE_STROOPS ? BigInt(process.env.X402_MAX_FEE_STROOPS) : undefined,
 });
 
 // Log and keep serving: a background job failing must not take the API down.

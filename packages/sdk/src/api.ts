@@ -37,6 +37,11 @@ export interface RelayerInfo {
   swap?: string;
   /** Which optional contract features this deployment has. */
   features: RelayerFeatures;
+  /**
+   * The relayer's x402 facilitator (at /x402) for payments from Kikko vaults,
+   * and whether its paid demo resource (/x402/demo) is on. Missing on older relayers.
+   */
+  x402?: { network: string; demo: boolean };
 }
 
 export interface RelayerFeatures {
