@@ -116,8 +116,6 @@ export interface Shared {
   every(name: string, seconds: number): Promise<boolean>;
   /** Counts one request for `key`; false once it is over `max` in the window. */
   hit(key: string, max: number, windowMs: number): Promise<boolean>;
-  /** Drops old counters and records. */
-  cleanup(): Promise<void>;
   /** True when the backing store answers. */
   ping(): Promise<boolean>;
 }
@@ -172,8 +170,6 @@ export class LocalShared implements Shared {
   async hit(key: string, max: number, windowMs: number) {
     return this.limiter.take(key, max, windowMs);
   }
-
-  async cleanup() {}
 
   async ping() {
     return true;

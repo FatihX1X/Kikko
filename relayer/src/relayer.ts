@@ -1452,9 +1452,6 @@ export class Relayer {
       // One relayer copy at a time; the others leave this round to it.
       leased = await this.shared.lease("keeper", KEEPER_LEASE_SECONDS);
       if (!leased) return { checked, ran };
-      if (await this.shared.every("cleanup", 3_600)) {
-        await this.note("cleanup", () => this.shared.cleanup());
-      }
       // Now and then, look at every vault we know of for plans made elsewhere.
       let vaults = await this.activityStore.planVaults();
       if (await this.shared.every("keeper-full-scan", 30 * 60)) {

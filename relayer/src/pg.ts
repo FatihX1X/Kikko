@@ -237,8 +237,12 @@ export class PgProposals implements ProposalRepo {
        where status in ('open', 'failed') and valid_until_ledger <= $1`,
       [latestLedger, now],
     );
+    // A draft nobody signed within 30 minutes is closed, and kept.
     await this.db.query(
-      "delete from kikko.proposals where status = 'open' and approvals = 0 and created_at < now() - interval '30 minutes'",
+      `update kikko.proposals
+       set status = 'expired', updated_at = now(), data = data || jsonb_build_object('status', 'expired', 'updatedAt', $1::text)
+       where status = 'open' and approvals = 0 and created_at < now() - interval '30 minutes'`,
+      [now],
     );
     await this.db.query(
       `update kikko.proposals
@@ -330,10 +334,6 @@ export class PgShared implements Shared {
       console.error(`[db] request counter unavailable: ${(e as Error).message}`);
       return this.fallback.take(key, max, windowMs);
     }
-  }
-
-  async cleanup() {
-    await this.db.query("select kikko.cleanup()");
   }
 
   async ping() {

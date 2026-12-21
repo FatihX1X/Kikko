@@ -44,7 +44,7 @@ function item(id: string, ledger: number): ActivityItem {
 }
 
 describe("activity on Postgres", () => {
-  it("dedupes, orders newest first and keeps the newest 100 per address", async () => {
+  it("dedupes, orders newest first, keeps every row and lists at most 100", async () => {
     const a = new PgActivity(db, FACTORY);
     await a.add("A", item("x", 5));
     await a.addMany([
@@ -60,6 +60,8 @@ describe("activity on Postgres", () => {
     expect(c).toHaveLength(100);
     expect(c[0].id).toBe("c119");
     expect(c[99].id).toBe("c20");
+    const [kept] = await db.query<{ n: number }>("select count(*)::int as n from kikko.activity where address = 'C'");
+    expect(kept.n).toBe(120);
   });
 
   it("knows vaults, plan vaults, treasury members and cursors", async () => {
@@ -125,7 +127,6 @@ describe("coordination on Postgres", () => {
     expect(await one.hit("submit:ip:1.2.3.4", 3, 60_000)).toBe(true);
     expect(await two.hit("submit:ip:1.2.3.4", 3, 60_000)).toBe(false);
     expect(await one.hit("submit:ip:5.6.7.8", 3, 60_000)).toBe(true);
-    await one.cleanup();
     expect(await one.ping()).toBe(true);
   });
 
@@ -187,12 +188,14 @@ describe("proposals on Postgres", () => {
     expect(await s.claim(p.id)).toBeNull();
   });
 
-  it("expires, drops stale drafts, limits open proposals and recovers cut-short runs", async () => {
+  it("expires, closes stale drafts, limits open proposals and recovers cut-short runs", async () => {
     const s = new PgProposals(db);
     const old = await s.create(fields);
     await db.query("update kikko.proposals set created_at = now() - interval '31 minutes' where id = $1", [old.id]);
     await s.prune(100);
-    expect(await s.get(old.id)).toBeUndefined();
+    // Closed, not deleted.
+    expect((await s.get(old.id))?.status).toBe("expired");
+    expect(await s.list(TREASURY)).toEqual([]);
 
     for (let i = 0; i < 20; i++) {
       const p = await s.create(fields);

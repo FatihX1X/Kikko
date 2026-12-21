@@ -103,34 +103,17 @@ create table if not exists kikko.x402_payments (
 create index if not exists x402_by_payer on kikko.x402_payments (payer, created_at desc);
 create index if not exists x402_by_age on kikko.x402_payments (created_at);
 
--- Adds activity rows ([{address, id, ledger, at, item}]) once each and keeps
--- the newest 100 per address.
+-- Adds activity rows ([{address, id, ledger, at, item}]) once each. Every
+-- row is kept: nothing in this database is deleted on a schedule.
 create or replace function kikko.add_activity(p_rows jsonb)
 returns void
-language plpgsql
+language sql
 set search_path = ''
 as $$
-declare
-  touched text[];
-begin
   insert into kikko.activity (address, id, ledger, at, item)
   select r->>'address', r->>'id', (r->>'ledger')::integer, (r->>'at')::timestamptz, r->'item'
   from jsonb_array_elements(p_rows) as r
   on conflict (address, id) do nothing;
-
-  select array_agg(distinct r->>'address') into touched from jsonb_array_elements(p_rows) as r;
-  delete from kikko.activity a
-  using (
-    select address, id
-    from (
-      select address, id, row_number() over (partition by address order by ledger desc, at desc) as n
-      from kikko.activity
-      where address = any(touched)
-    ) ranked
-    where n > 100
-  ) old
-  where a.address = old.address and a.id = old.id;
-end
 $$;
 
 -- Takes or renews the lease `p_name` for `p_seconds`. True when `p_holder`
@@ -166,19 +149,8 @@ as $$
   returning hits <= p_max;
 $$;
 
--- Keeps the database small: drops finished counters and leases, old
--- finished proposals and old x402 records.
-create or replace function kikko.cleanup()
-returns void
-language sql
-set search_path = ''
-as $$
-  delete from kikko.rate_limits where reset_at < now() - interval '1 minute';
-  delete from kikko.leases where expires_at < now() - interval '1 day';
-  delete from kikko.proposals
-    where status in ('executed', 'expired') and updated_at < now() - interval '90 days';
-  delete from kikko.x402_payments where created_at < now() - interval '180 days';
-$$;
+-- Records are kept: an earlier version deleted old ones every hour.
+drop function if exists kikko.cleanup();
 
 -- Access: only the relayer role, only this schema.
 revoke all on schema kikko from public;
