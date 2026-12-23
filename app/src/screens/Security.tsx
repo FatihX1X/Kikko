@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { StrKey } from "@stellar/stellar-sdk";
-import { fromStroops, toStroops, type Action, type SecurityResponse, type TokenSymbol, TOKEN_SYMBOLS } from "@kikko/sdk";
+import { fromStroops, toStroops, type Action, type ReleaseResponse, type SecurityResponse, type TokenSymbol, TOKEN_SYMBOLS } from "@kikko/sdk";
 import { useApp } from "../state";
 import { AddressChip, Alert, BackLink, BusyPanel, Button, ExplorerLink, Field, Icon, Page, Spinner } from "../components/ui";
+import { offeredVaultCode } from "../lib/chainRead";
 import { relayer } from "../lib/config";
 import { displayAmount, errorMessage, normalizeAmount, shortAddress } from "../lib/format";
-import { DELAY_CHOICES, durationText, timeLeft } from "../lib/security";
+import { DELAY_CHOICES, durationText, guardiansChangeWait, outranksKey, recoveryWait, timeLeft } from "../lib/security";
 import { passkeysAvailable } from "../lib/passkey";
 import { useMounted } from "../lib/useMounted";
 import { useOwnerAction } from "../lib/useOwnerAction";
@@ -49,7 +50,7 @@ export function Security() {
   useEffect(() => setLoadedAt(Date.now()), [sec]);
   const now = sec ? sec.now + Math.floor((Date.now() - loadedAt) / 1000) : 0;
 
-  async function sign(action: Action, done: string) {
+  async function sign(action: Action | (() => Promise<Action>), done: string) {
     setNotice(null);
     const res = await owner.run(action);
     if (res && mounted.current) {
@@ -83,7 +84,7 @@ export function Security() {
     );
   }
 
-  const blocked = offline;
+  const blocked = offline || !!sec?.locked;
 
   return (
     <Page>
@@ -204,9 +205,16 @@ export function Security() {
             onSave={(guardians, threshold, delay) =>
               void sign(
                 { type: "setGuardians", account: address, guardians, threshold, delay },
-                guardians.length === 0 ? "Your trusted people were removed." : "Your trusted people are saved.",
+                guardiansChangeWait(sec) > 0
+                  ? `The change of trusted people applies in ${durationText(guardiansChangeWait(sec))}, unless you cancel it.`
+                  : guardians.length === 0
+                    ? "Your trusted people were removed."
+                    : "Your trusted people are saved.",
               )
             }
+            now={now}
+            onCancelChange={() => void sign({ type: "cancelGuardiansChange", account: address }, "The change was cancelled.")}
+            onFinishChange={() => void runOpen({ fn: "finish_guardians_change", vault: address }, "Your trusted people are up to date.")}
           />
         )}
 
@@ -215,23 +223,84 @@ export function Security() {
             <div className="panel-head">
               <h3>Vault update available</h3>
               <p className="muted">
-                Kikko offers newer code for vaults. Updating keeps your address, funds and settings. Only code Kikko
-                publishes can be installed, and only with your signature.
+                Kikko offers newer code for vaults. Updating keeps your address, funds and settings. Your signature
+                names this exact version, and your vault takes nothing else.
+                {!sec.changesWait &&
+                  " This one protects you if your key is stolen: with older code, whoever has the key can remove your trusted people at once."}
               </p>
             </div>
+            {sec.offeredCode && (
+              <div className="kv">
+                <span>New version</span>
+                <code title={sec.offeredCode}>{shortHash(sec.offeredCode)}</code>
+              </div>
+            )}
             <div>
-              <Button disabled={blocked} onClick={() => void sign({ type: "upgradeVault", account: address }, "Your vault runs the newest code.")}>
+              <Button disabled={blocked} onClick={() => void sign(async () => ({ type: "upgradeVault", account: address, wasmHash: await offeredVaultCode(info!) }), "Your vault runs the newest code.")}>
                 <Icon name="refresh" size={16} /> Update my vault
               </Button>
             </div>
           </section>
         )}
+
+        {sec && <ReleaseSection />}
       </div>
     </Page>
   );
 }
 
 /* ------------------------------------------------------------------ */
+
+const shortHash = (hex: string) => `${hex.slice(0, 8)}…${hex.slice(-8)}`;
+
+/** Who can offer new vault code, and what is waiting. Read from the factory; nothing shows if it cannot say. */
+function ReleaseSection() {
+  const { info } = useApp();
+  const mounted = useMounted();
+  const [r, setR] = useState<ReleaseResponse | null>(null);
+  useEffect(() => {
+    relayer
+      .release()
+      .then((x) => mounted.current && setR(x))
+      .catch(() => undefined);
+  }, [mounted]);
+  if (!r || !info) return null;
+  return (
+    <section className="panel stack">
+      <div className="panel-head">
+        <h3>Who can change vault code</h3>
+        <p className="muted">
+          Nobody can change your vault without your signature. New code for vaults needs {r.threshold} of {r.signers}{" "}
+          post-quantum keys to agree, is announced on Stellar and then waits {durationText(r.delay)}. The service that
+          pays your fees has no say in it.
+        </p>
+      </div>
+      <div>
+        <div className="kv">
+          <span>Decided by</span>
+          <ExplorerLink href={`${info.explorer}/contract/${r.admin}`}>
+            {r.threshold} of {r.signers} keys
+          </ExplorerLink>
+        </div>
+        <div className="kv">
+          <span>Current version</span>
+          <code title={r.accountWasmHash}>{shortHash(r.accountWasmHash)}</code>
+        </div>
+        <div className="kv">
+          <span>Announced</span>
+          {r.pending ? (
+            <span>
+              {r.pending.kind === "code" ? `Version ${shortHash(r.pending.wasmHash)}` : `New deciders ${shortAddress(r.pending.admin)}`}, from{" "}
+              {new Date(r.pending.readyAt * 1000).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}
+            </span>
+          ) : (
+            <span>Nothing</span>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
 
 function RecoveryWarning({
   sec,
@@ -254,13 +323,17 @@ function RecoveryWarning({
             ? `It can be finished in ${wait}.`
             : "It can be finished now."
           : "Not enough of them yet."}{" "}
-        If you did not ask for this, stop it now.
+        {sec.locked
+          ? "Until it ends the vault is locked and this key cannot sign anything. If you did not ask for this, call your trusted people: they can take back their approvals."
+          : "If you did not ask for this, stop it now."}
       </Alert>
-      <div>
-        <Button variant="danger" disabled={disabled} onClick={onCancel}>
-          Stop the recovery
-        </Button>
-      </div>
+      {!sec.locked && (
+        <div>
+          <Button variant="danger" disabled={disabled} onClick={onCancel}>
+            Stop the recovery
+          </Button>
+        </div>
+      )}
     </section>
   );
 }
@@ -414,8 +487,8 @@ function GuardSection({
         <h3>Waiting period for large sends</h3>
         <p className="muted">
           Choose how much can leave your vault in 24 hours. Anything more waits before it goes out, and you can
-          cancel it until then. If someone gets into your vault, they can take at most one day's limit before you
-          notice.
+          cancel it until then. If someone gets your key, they can take at most this much a day. To shut them out you
+          also need two or more trusted people, below.
         </p>
       </div>
 
@@ -526,13 +599,19 @@ function GuardSection({
 function GuardiansSection({
   sec,
   self,
+  now,
   disabled,
   onSave,
+  onCancelChange,
+  onFinishChange,
 }: {
   sec: SecurityResponse;
   self: string;
+  now: number;
   disabled: boolean;
   onSave: (guardians: string[], threshold: number, delay: number) => void;
+  onCancelChange: () => void;
+  onFinishChange: () => void;
 }) {
   const current = sec.guardians;
   const [text, setText] = useState(current?.guardians.join("\n") ?? "");
@@ -554,17 +633,40 @@ function GuardiansSection({
           ? "At most 5 trusted people"
           : null;
   const need = Math.min(Math.max(1, threshold), Math.max(1, list.length));
+  const change = sec.guardiansChange;
+  const changeWait = change ? timeLeft(change.readyAt, now) : null;
+  const waits = guardiansChangeWait(sec);
 
   return (
     <section className="panel stack">
       <div className="panel-head">
         <h3>Trusted people</h3>
         <p className="muted">
-          If you lose your 24 words, people you trust can together hand your vault to a new key. They need their own
-          Kikko vault, so their approvals are post-quantum signatures too. A recovery waits before it finishes, and
-          you can stop it until then.
+          If you lose your 24 words, or someone steals them, people you trust can together hand your vault to a new
+          key. They need their own Kikko vault, so their approvals are post-quantum signatures too.
         </p>
       </div>
+
+      {change && (
+        <Alert kind="warn" title={change.guardians.length === 0 ? "Removing your trusted people is waiting" : "New trusted people are waiting"}>
+          {change.guardians.length > 0 &&
+            `${change.threshold} of ${change.guardians.map((g) => shortAddress(g)).join(", ")}. `}
+          {changeWait ? `It applies in ${changeWait}.` : "Its wait is over; it can be applied now."} If you did not ask
+          for this, someone has your key: cancel it and ask your trusted people to recover your vault.
+        </Alert>
+      )}
+      {change && (
+        <div className="row">
+          <Button variant="danger" disabled={disabled} onClick={onCancelChange}>
+            Cancel the change
+          </Button>
+          {!changeWait && (
+            <Button disabled={disabled} onClick={onFinishChange}>
+              Apply now
+            </Button>
+          )}
+        </div>
+      )}
 
       {current && !editing && (
         <>
@@ -584,9 +686,10 @@ function GuardiansSection({
             </div>
             <div className="kv">
               <span>A recovery waits</span>
-              <span>{durationText(Math.max(current.delay, sec.guard?.delay ?? 0))}</span>
+              <span>{durationText(recoveryWait(sec))}</span>
             </div>
           </div>
+          {sec.changesWait && !outranksKey(sec, current.threshold) && <OnePersonNote />}
           <div className="row">
             <Button variant="ghost" onClick={() => setEditing(true)}>
               Change
@@ -629,6 +732,19 @@ function GuardiansSection({
               </select>
             </Field>
           </div>
+          {list.length > 0 &&
+            sec.changesWait &&
+            (!outranksKey(sec, need) ? (
+              <OnePersonNote />
+            ) : (
+              <Alert kind="info">
+                Once {need} of them agree, your vault locks and your key cannot stop them. That is what shuts out a
+                thief, so name people who would not act together without you.
+              </Alert>
+            ))}
+          {waits > 0 && (
+            <Alert kind="info">This change waits {durationText(waits)} before it applies, so a thief cannot swap your trusted people unnoticed.</Alert>
+          )}
           <div className="row">
             <Button type="submit" disabled={disabled || !!error || list.length === 0}>
               <Icon name="users" size={16} /> Save
@@ -642,5 +758,14 @@ function GuardiansSection({
         </form>
       )}
     </section>
+  );
+}
+
+function OnePersonNote() {
+  return (
+    <Alert kind="warn" title="One person helps with a lost key, not a stolen one">
+      Your key can always stop a recovery only one person approved, and so can a thief who has it. Ask for two or more
+      approvals to be safe against theft too.
+    </Alert>
   );
 }

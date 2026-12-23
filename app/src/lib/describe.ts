@@ -130,12 +130,16 @@ export function describeAction(action: Action): string {
       return action.guardians.length === 0 ? "Remove your trusted people" : "Set your trusted people";
     case "approveRecovery":
       return `Approve the recovery of ${shortAddress(action.vault, 6, 6)}`;
+    case "withdrawApproval":
+      return `Take back your approval for ${shortAddress(action.vault, 6, 6)}`;
+    case "cancelGuardiansChange":
+      return "Cancel the change of trusted people";
     case "cancelRecovery":
       return "Stop a recovery of your vault";
     case "setBackup":
       return action.data ? "Back up your phrase, sealed with your passkey" : "Remove the passkey backup";
     case "upgradeVault":
-      return "Update your vault's code";
+      return `Update your vault's code to version ${action.wasmHash.slice(0, 8)}`;
     case "swap":
       try {
         return `Swap ${displayAmount(action.amountIn)} ${action.tokenIn} for ${action.tokenIn === "XLM" ? "USDC" : "XLM"}`;

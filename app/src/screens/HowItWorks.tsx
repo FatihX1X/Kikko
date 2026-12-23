@@ -168,6 +168,10 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
             Paste one link into Claude and press Allow. Then ask it to pay, swap or set up a weekly payment. It
             uses an agent key with your limits, and the vault refuses anything past them.
           </Feature>
+          <Feature icon="globe" title="Pay for a web page">
+            Some pages ask for a few cents instead of a card or an account (x402). Your vault pays the exact price and the
+            page opens.
+          </Feature>
           <Feature icon="key" title="Agent keys">
             Give a program or a helper a separate key with a spending limit, an end date and, if you want, a
             list of who it may pay.
@@ -222,12 +226,17 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
             Kikko finds your vault from it. If you backed up with a passkey, your passkey alone is enough.
           </Qa>
           <Qa q="What if I lose my 24 words?">
-            If you named trusted people in <b>Security</b>, choose <b>Lost your phrase?</b>. They approve a new key
-            from their own vaults; after a waiting time you are back in, with the same address and funds.
+            If you named trusted people in <b>Security</b>, choose <b>Phrase lost or stolen?</b> on the first page. They
+            approve a new key from their own vaults; after a waiting time you are back in, with the same address and
+            funds.
           </Qa>
           <Qa q="What if someone steals my device or my key?">
-            Turn on the <b>waiting period</b> in Security. Then a thief can take at most one day's limit; anything
-            more waits, and you can cancel it.
+            Prepare in <b>Security</b> while all is well: turn on the <b>waiting period</b> and name two or more{" "}
+            <b>trusted people</b>. A thief can then take at most your daily limit each day, until your trusted people
+            agree on a new key. From that moment the vault is locked and the old key can do nothing, not even stop them.
+            Act quickly: a thief can also ask to remove your trusted people, which takes effect after the waiting time.
+            Without trusted people nobody can shut the thief out, because the vault cannot tell two holders of the same
+            key apart.
           </Qa>
           <Qa q="What if I forget my password?">
             The password only locks the copy of your key on this device. Use your 24 words to restore, then
@@ -235,7 +244,9 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
           </Qa>
           <Qa q="What if someone gets my 24 words?">
             They could control your vault. Never type them into any website you do not trust and never share
-            them. If you think they leaked, change your key from Settings right away.
+            them. If you think they leaked, choose{" "}
+            <b>Rotate key</b> in Settings right away. If the waiting period is on the key cannot be rotated at once:
+            choose <b>Phrase lost or stolen?</b> on the first page and ask your trusted people instead.
           </Qa>
           <Qa q="Why don't I need XLM for fees?">
             The Kikko service pays them. It can do this safely because it only adds the fee; your signature
@@ -254,6 +265,11 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
           <Qa q="Who pays my repeating payments when I'm offline?">
             Anyone may trigger a payment once it is due, but only to the person and amount you signed. The Kikko
             service does it for you; your daily limit still applies.
+          </Qa>
+          <Qa q="Can Kikko change my vault's rules?">
+            Not without you. New code for vaults needs two of three post-quantum keys to agree, is announced on Stellar and
+            waits a day. Your vault then changes only if you sign for that exact version. The service that pays your fees
+            has no say in it.
           </Qa>
           <Qa q="Is this real money?">
             Not yet. Kikko runs on the Stellar test network, where coins have no value. Do not send real funds.
@@ -284,6 +300,7 @@ const TOC = [
   ["contexts", "Domain separation"],
   ["agents", "Agent keys"],
   ["claude", "Claude (MCP)"],
+  ["x402", "x402 payments"],
   ["swap", "Prices and the swap pool"],
   ["plans", "Repeating payments and orders"],
   ["treasury", "N-of-M treasury"],
@@ -292,10 +309,13 @@ const TOC = [
   ["security", "Waiting period and recovery"],
   ["passkey", "Passkeys"],
   ["direct", "Without the Kikko service"],
+  ["updates", "Who can change the code"],
+  ["quantum", "What is post-quantum, and what is not"],
   ["sizes", "Sizes and costs"],
 ] as const;
 
 function Detailed() {
+  const { go } = useApp();
   const jump = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
   return (
     <div className="stack hiw-body">
@@ -481,13 +501,15 @@ function Detailed() {
               <li>Sign anything for your vault</li>
               <li>Change the amount, the token or the recipient</li>
               <li>Replay an old approval: nonce and expiry stop it</li>
+              <li>Change the vault code: it is not one of the keys that can</li>
             </ul>
           </div>
         </div>
         <p className="muted">
           Your signature covers the whole contract call, so the relayer is a fee payer and a courier, not a
           custodian. Its keys are only used for an allowlist of Kikko wallet actions, and it spreads load over
-          several funded payer accounts. It also keeps the shared contracts alive on chain and follows factory
+          several funded payer accounts. Whoever stole those keys would get the XLM set aside for fees, and nothing else:
+          no contract gives them a right. It also keeps the shared contracts alive on chain and follows factory
           events to show activity.
         </p>
       </Section>
@@ -560,10 +582,12 @@ function Detailed() {
           <li>
             Allow adds a fresh agent key to your vault on chain with the limits, period and end date you picked. The
             key is sealed with AES-256-GCM inside the token Claude keeps, so the server stores nothing; it opens the
-            token for each request and signs with that key. Tokens end when the key does.
+            token for each request and signs with that key. Tokens end when the key does. The sealing secret is random and
+            separate from the key that pays fees.
           </li>
           <li>
-            16 tools: balances, prices, history, send, payment links, swap, pool, repeating payments and price orders.
+            18 tools: balances, prices, history, send, payment links, swap, pool, repeating payments, price orders and
+            x402 payments.
             Before signing, the server checks the request against the key's policy and explains a refusal in plain
             words. That is a courtesy: the vault contract runs the same checks and is what actually enforces them.
           </li>
@@ -575,7 +599,39 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="swap" n="09" title="Prices and the swap pool">
+      <Section id="x402" n="09" title="Paying for web pages with x402">
+        <Flow
+          items={[
+            { label: "GET the page", sub: "402 + price" },
+            { label: "Vault signs", sub: "transfer(vault, page, price)" },
+            { label: "GET again", sub: "with the signed payment" },
+            { label: "Facilitator settles", sub: "vault checks ML-DSA-65" },
+            { label: "Page opens", sub: "200 + transaction" },
+          ]}
+        />
+        <ul className="hiw-list">
+          <li>
+            <b>x402 version 2</b>, scheme <code>exact</code> on Stellar. The signature covers one transfer to one address
+            for one amount and lapses after about a minute, so neither the page nor the facilitator can take more.
+          </li>
+          <li>
+            The relayer runs a facilitator at <code>/x402</code> (<code>verify</code>, <code>settle</code>,{" "}
+            <code>supported</code>) that takes payments from Kikko vaults only, so every payment it settles was approved
+            with a post-quantum signature. One signed payment opens a page once.
+          </li>
+          <li>
+            Any server can charge with it: answer 402 with a price and hand the payment to the facilitator. Claude pays
+            the same way with its agent key, inside its limits.
+          </li>
+        </ul>
+        <div className="row">
+          <Button variant="ghost" onClick={() => go("x402")}>
+            <Icon name="globe" size={16} /> Try it
+          </Button>
+        </div>
+      </Section>
+
+      <Section id="swap" n="10" title="Prices and the swap pool">
         <ul className="hiw-list">
           <li>
             <code>pq-swap</code> is an XLM/USDC pool that trades at the <b>Chainlink</b> price on Stellar, not at the
@@ -593,7 +649,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="plans" n="10" title="Repeating payments and price orders">
+      <Section id="plans" n="11" title="Repeating payments and price orders">
         <ul className="hiw-list">
           <li>
             <b>Repeating payments</b> live in the vault: token, recipient, amount, interval and how many times. The
@@ -611,7 +667,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="treasury" n="11" title="N-of-M treasury">
+      <Section id="treasury" n="12" title="N-of-M treasury">
         <ul className="hiw-list">
           <li>A separate account contract controlled by M ML-DSA-65 keys (up to 10), of which any N must approve.</li>
           <li>
@@ -627,7 +683,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="records" n="12" title="Signed records and public verification">
+      <Section id="records" n="13" title="Signed records and public verification">
         <Flow
           items={[
             { label: "Your file", sub: "stays on your device" },
@@ -650,7 +706,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="migrate" n="13" title="Migration and key rotation">
+      <Section id="migrate" n="14" title="Migration and key rotation">
         <ul className="hiw-list">
           <li>
             <b>Migration:</b> the factory's <code>migrate</code> moves several token balances from a classic{" "}
@@ -665,7 +721,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="security" n="14" title="Waiting period and recovery">
+      <Section id="security" n="15" title="Waiting period and recovery">
         <ul className="hiw-list">
           <li>
             <b>Daily limit:</b> the vault checks every signature it accepts, the owner's and its agents', against a
@@ -682,18 +738,29 @@ function Detailed() {
           </li>
           <li>
             <b>Recovery:</b> up to 5 guardians, which are other Kikko vaults, approve the hash of a new key with their
-            own ML-DSA signatures. Once enough agree, it waits the recovery delay (never less than the waiting
-            period); the owner can stop it. Finishing replaces the key, cancels everything waiting and removes all
+            own ML-DSA signatures. Once enough agree, it waits the recovery delay. Finishing replaces the key, cancels
+            everything waiting and removes all
             agents.
           </li>
           <li>
-            <b>Updates:</b> a vault can move to newer account code, but only to the code its factory offers, and only
-            with the owner's signature.
+            <b>Against a stolen key:</b> where two or more guardians must agree, their agreement outranks the owner key.
+            Until the recovery ends, the vault refuses every owner and agent signature, and scheduled sends and plans do
+            not pay out; only the guardians can call it off with <code>withdraw_approval</code>. Changing guardians
+            waits the longer of the recovery delay and the waiting period. With a single guardian the vault stays
+            usable, the owner can cancel, and the wait is never less than the waiting period.
+          </li>
+          <li>
+            <b>What that trusts:</b> enough guardians acting together can take the vault. Name people who would not do
+            that.
+          </li>
+          <li>
+            <b>Updates:</b> <code>upgrade(wasm_hash)</code> needs the owner's signature over the hash of the exact code,
+            and that must be the code the factory offers. See section 18 for who decides what it offers.
           </li>
         </ul>
       </Section>
 
-      <Section id="passkey" n="15" title="Passkeys">
+      <Section id="passkey" n="16" title="Passkeys">
         <ul className="hiw-list">
           <li>
             A passkey never signs for the vault: the vault only accepts ML-DSA. Kikko uses the passkey's PRF
@@ -710,7 +777,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="direct" n="16" title="Without the Kikko service">
+      <Section id="direct" n="17" title="Without the Kikko service">
         <ul className="hiw-list">
           <li>
             Any Stellar account can submit a vault transaction; the relayer is just a convenient one. The{" "}
@@ -724,7 +791,55 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="sizes" n="17" title="Sizes and costs">
+      <Section id="updates" n="18" title="Who can change the code">
+        <ul className="hiw-list">
+          <li>
+            The factory's admin is a <code>pq-treasury</code> multisig that the factory created itself: 2 of 3 ML-DSA-65
+            keys, none of them on a server. The factory refuses any other kind of admin, including one whose threshold
+            drops below two.
+          </li>
+          <li>
+            <code>propose_change</code> announces new vault code, or a new admin, on chain. It takes effect with{" "}
+            <code>finish_change</code> after a fixed 24 hours; until then the admin can cancel it. Nobody can shorten the
+            wait.
+          </li>
+          <li>
+            New vaults get the new code from then on. A vault that exists changes only when its owner signs{" "}
+            <code>upgrade</code> with that code's hash. The wallet carries the hashes it was built with and refuses to make
+            a vault or sign an update for anything else.
+          </li>
+          <li>The treasury, records and swap contracts have no update function at all.</li>
+        </ul>
+      </Section>
+
+      <Section id="quantum" n="19" title="What is post-quantum, and what is not">
+        <div className="hiw-two">
+          <div className="hiw-trust hiw-trust-can">
+            <strong>
+              <Icon name="check" size={16} /> Post-quantum in Kikko
+            </strong>
+            <ul>
+              <li>Vaults, agent keys and treasuries: ML-DSA-65 only</li>
+              <li>Recovery approvals and signed records</li>
+              <li>x402 payments, and the vault the example page is paid to</li>
+              <li>The admin of the vault code</li>
+              <li>Everything Kikko encrypts: AES-256-GCM</li>
+            </ul>
+          </div>
+          <div className="hiw-trust hiw-trust-cannot">
+            <strong>
+              <Icon name="x" size={16} /> Not post-quantum yet
+            </strong>
+            <ul>
+              <li>Stellar itself: a transaction's fee is paid by an Ed25519 account. Ours hold only fee money and have no rights.</li>
+              <li>Stellar's validators, the coins' issuers and the Chainlink feed, which Kikko relies on</li>
+              <li>A normal Stellar wallet you deposit from</li>
+            </ul>
+          </div>
+        </div>
+      </Section>
+
+      <Section id="sizes" n="20" title="Sizes and costs">
         <div className="hiw-table" role="table">
           <div className="hiw-tr hiw-th" role="row">
             <span role="columnheader" />

@@ -17,7 +17,8 @@ import {
 import { relayer } from "../lib/config";
 import { LegacyFunds } from "../components/LegacyFunds";
 import { poolMove } from "../lib/swap";
-import { displayAmount, relativeTime, shortAddress } from "../lib/format";
+import { displayAmount, errorMessage, relativeTime, shortAddress } from "../lib/format";
+import { useMounted } from "../lib/useMounted";
 import { useAccount } from "../lib/useAccount";
 import { useQr } from "./Receive";
 
@@ -319,9 +320,59 @@ function Allocation({ values }: { values: [TokenSymbol, number][] }) {
   );
 }
 
+/** Whether this device still points at a vault from before Kikko was redeployed; null until known. */
+function useEarlierVault(address: string, publicKey: Uint8Array): boolean | null {
+  const [earlier, setEarlier] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    relayer
+      .legacyVaults(publicKey)
+      .then((r) => !cancelled && setEarlier(r.vaults.some((v) => v.address === address)))
+      .catch(() => !cancelled && setEarlier(false));
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [address]);
+  return earlier;
+}
+
+/** Kikko was redeployed: opens this key's vault in the new deployment. */
+function EarlierVault() {
+  const { moveToCurrentVault, offline, networkMismatch } = useApp();
+  const mounted = useMounted();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function run() {
+    setBusy(true);
+    setError(null);
+    try {
+      await moveToCurrentVault();
+    } catch (e) {
+      if (mounted.current) setError(errorMessage(e));
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+  return (
+    <Alert kind="info" title="Kikko has a safer vault for you">
+      Vaults were rebuilt so that no single key at Kikko can change their code. Your own key stays the same, and your
+      funds are safe where they are. Open your new vault, then bring them over with one signature per coin. Your address
+      changes: share the new one, and connect Claude and name your trusted people again.
+      {error && <div className="legacy-error">{error}</div>}
+      <div className="row">
+        <Button busy={busy} disabled={offline || networkMismatch} onClick={() => void run()}>
+          <Icon name="shield" size={16} /> Open my new vault
+        </Button>
+      </div>
+    </Alert>
+  );
+}
+
 export function Dashboard() {
   const { session, info, go, offline } = useApp();
   const address = session!.address;
+  const isEarlierVault = useEarlierVault(address, session!.keypair.publicKey);
   const publicKey = session!.keypair.publicKey;
   const { data, activity, error, loading, readOnly, refresh } = useAccount(address, { activity: true });
   const localHash = useMemo(() => toHex(keyHash(publicKey)), [publicKey]);
@@ -401,7 +452,8 @@ export function Dashboard() {
             </div>
           </section>
 
-          {vaultGone && (
+          {vaultGone && isEarlierVault && <EarlierVault />}
+          {vaultGone && isEarlierVault === false && (
             <Alert kind="warn" title="Vault not found">
               This vault no longer exists on testnet (testnet resets wipe it). Create a new one with Restore,
               using the same phrase.{" "}
@@ -447,6 +499,9 @@ export function Dashboard() {
             )}
             {info?.features?.treasury === true && <Action icon="users" label="Treasury" to="treasury" disabled={offline || vaultGone} />}
             {info?.features?.records === true && !!info.records && <Action icon="doc" label="Records" to="records" disabled={offline || vaultGone} />}
+            {info?.x402?.demo && <Action icon="globe" label="x402 pay" to="x402" disabled={offline || vaultGone} />}
+            <Action icon="spark" label="Claude" to="claude" />
+            <Action icon="check" label="Verify" to="verify" />
             <Action icon="shield" label="Security" to="security" />
             <Action icon="settings" label="Settings" to="settings" />
           </nav>

@@ -25,6 +25,10 @@ export const PINNED = {
   networkPassphrase: deployment.networkPassphrase,
   rpcUrl: deployment.rpcUrl,
   factory: deployment.factory,
+  /** Hashes of the vault code this app knows: the current one, and an announced next one. */
+  vaultCode: [deployment.accountWasmHash, (deployment as { nextAccountWasmHash?: string }).nextAccountWasmHash].filter(
+    (h): h is string => !!h,
+  ),
   tokens: deployment.tokens as Record<TokenSymbol, string>,
   usdcIssuer: deployment.usdcIssuer,
   /** Issuers of the classic assets behind the tokens (none for XLM). */

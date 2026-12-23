@@ -67,6 +67,31 @@ export function allowanceLeft(security: SecurityResponse | null, token: TokenSym
   return left > 0n ? left : 0n;
 }
 
+/** Fewest trusted people whose agreement outranks the owner's key, as set in the vault contract. */
+const OUTRANKING_THRESHOLD = 2;
+
+/** Whether `threshold` people agreeing outranks the vault's key. Not with vault code from before that rule. */
+export function outranksKey(security: SecurityResponse, threshold: number): boolean {
+  return security.changesWait && threshold >= OUTRANKING_THRESHOLD;
+}
+
+/**
+ * How long a recovery waits once enough people agreed, in seconds. With one
+ * person it is never shorter than the vault's waiting period; with more the
+ * vault is locked meanwhile and only their own delay counts.
+ */
+export function recoveryWait(security: SecurityResponse): number {
+  const g = security.guardians;
+  if (!g) return 0;
+  return outranksKey(security, g.threshold) ? g.delay : Math.max(g.delay, security.guard?.delay ?? 0);
+}
+
+/** How long a change of trusted people waits, in seconds; 0 when it applies at once. */
+export function guardiansChangeWait(security: SecurityResponse): number {
+  if (!security.changesWait) return 0;
+  return Math.max(security.guardians?.delay ?? 0, security.guard?.delay ?? 0);
+}
+
 /** How many guardians back `keyHash`, out of how many are needed. */
 export function approvalsFor(security: SecurityResponse, keyHash: string): { have: number; need: number } {
   const g = security.guardians;

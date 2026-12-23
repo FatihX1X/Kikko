@@ -4,9 +4,11 @@ import {
   allowanceLeft,
   approvalsFor,
   durationText,
+  guardiansChangeWait,
   parseRecoverHash,
   recoverHashFor,
   recoverLinkFor,
+  recoveryWait,
   timeLeft,
 } from "./security";
 
@@ -21,10 +23,14 @@ function security(over: Partial<SecurityResponse> = {}): SecurityResponse {
     guardChange: null,
     scheduled: [],
     guardians: null,
+    guardiansChange: null,
     votes: [],
     recovery: null,
+    locked: false,
+    changesWait: true,
     hasBackup: false,
     upToDate: true,
+    offeredCode: null,
     ...over,
   };
 }
@@ -91,6 +97,25 @@ describe("recovery approvals", () => {
   });
 });
 
+describe("recovery and guardian waits", () => {
+  const guard = { limits: [], delay: 86_400, periodStart: 0 };
+  const people = (threshold: number) => ({ guardians: ["CA", "CB"], threshold, delay: 3_600 });
+  it("one person waits at least the waiting period; two or more only their own delay", () => {
+    expect(recoveryWait(security({ guard, guardians: people(1) }))).toBe(86_400);
+    expect(recoveryWait(security({ guard, guardians: people(2) }))).toBe(3_600);
+    // Vault code from before that rule.
+    expect(recoveryWait(security({ guard, guardians: people(2), changesWait: false }))).toBe(86_400);
+    expect(recoveryWait(security())).toBe(0);
+  });
+  it("changing trusted people waits the longer delay, and not at all the first time without a guard", () => {
+    expect(guardiansChangeWait(security())).toBe(0);
+    expect(guardiansChangeWait(security({ guardians: people(2) }))).toBe(3_600);
+    expect(guardiansChangeWait(security({ guard, guardians: people(2) }))).toBe(86_400);
+    expect(guardiansChangeWait(security({ guard }))).toBe(86_400);
+    expect(guardiansChangeWait(security({ guard, changesWait: false }))).toBe(0);
+  });
+});
+
 describe("security actions in one line", () => {
   it("say what the signature does", async () => {
     const { describeAction } = await import("./describe");
@@ -99,6 +124,8 @@ describe("security actions in one line", () => {
       /^Schedule sending 5 XLM to /,
     );
     expect(describeAction({ type: "approveRecovery", account: VAULT, vault: VAULT, keyHash: HASH })).toMatch(/^Approve the recovery of /);
-    expect(describeAction({ type: "upgradeVault", account: VAULT })).toBe("Update your vault's code");
+    expect(describeAction({ type: "withdrawApproval", account: VAULT, vault: VAULT })).toMatch(/^Take back your approval for /);
+    expect(describeAction({ type: "cancelGuardiansChange", account: VAULT })).toBe("Cancel the change of trusted people");
+    expect(describeAction({ type: "upgradeVault", account: VAULT, wasmHash: "ab".repeat(32) })).toBe("Update your vault's code to version abababab");
   });
 });

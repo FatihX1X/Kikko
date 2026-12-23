@@ -707,6 +707,13 @@ textarea {
   flex: none;
   margin-top: 3px;
 }
+.alert .btn .icon {
+  margin-top: 0;
+  color: inherit;
+}
+.alert .btn {
+  margin-top: 10px;
+}
 .alert strong {
   display: block;
   color: var(--ink);
@@ -4072,3 +4079,254 @@ input[type="file"] {
     transform: none !important;
   }
 }
+
+/* --- x402: paying for a web page ------------------------------------------ */
+.webpay-head h1 {
+  font-size: clamp(1.7rem, 3.6vw, 2.4rem);
+  text-wrap: balance;
+}
+.webpay-head .lead {
+  max-width: 68ch;
+}
+.webpay-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr);
+  gap: 20px;
+  align-items: stretch;
+}
+.webpay-browser {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color 0.3s;
+}
+.webpay-browser.open {
+  border-color: var(--pine-soft);
+}
+.webpay-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--well);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.webpay-bar > span:nth-of-type(1) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.webpay-status {
+  flex: none;
+  color: var(--ochre);
+}
+.webpay-status.ok {
+  color: var(--pine);
+}
+.webpay-view {
+  position: relative;
+  flex: 1;
+  min-height: 300px;
+  display: grid;
+}
+.webpay-locked {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 32px;
+}
+.webpay-ghost {
+  position: absolute;
+  inset: 34px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  filter: blur(5px);
+}
+.webpay-ghost span {
+  height: 14px;
+  border-radius: 3px;
+  background: var(--line-2);
+}
+.webpay-lock {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 20px 26px;
+  text-align: center;
+  background: var(--surface);
+  border-radius: var(--radius);
+}
+.webpay-lock-icon {
+  width: 52px;
+  height: 58px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: var(--pine);
+  clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
+}
+.webpay-report {
+  padding: 32px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  animation: rise 0.5s var(--ease-out) backwards;
+}
+.webpay-quotes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.webpay-quotes > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 18px 14px;
+}
+.webpay-quotes > div + div {
+  border-left: 1px solid var(--line);
+}
+.webpay-quotes strong {
+  font-family: var(--serif);
+  font-size: 1.3rem;
+  font-variant-numeric: tabular-nums;
+}
+.webpay-raw {
+  margin: 0;
+  padding: 24px;
+  overflow: auto;
+  max-height: 420px;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.webpay-side {
+  justify-content: center;
+}
+.webpay-price {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+.webpay-amount {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-family: var(--serif);
+  font-size: 1.9rem;
+  line-height: 1.1;
+}
+.webpay-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+.webpay-steps li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 10px;
+  align-items: center;
+  align-content: start;
+  padding-top: 14px;
+  border-top: 2px solid var(--line-2);
+  transition: border-color 0.4s;
+}
+.webpay-steps li.done {
+  border-top-color: var(--pine);
+}
+.webpay-step-n {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--line-2);
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.webpay-steps li.done .webpay-step-n {
+  background: var(--pine);
+  border-color: var(--pine);
+  color: #fff;
+}
+.webpay-steps pre {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.webpay-other {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 560px;
+}
+.webpay-other .input-with-btn input {
+  padding-right: 130px;
+}
+.webpay-claude {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px 32px;
+}
+.webpay-claude > div:first-child {
+  max-width: 62ch;
+  overflow-wrap: anywhere;
+}
+.webpay-claude .row {
+  flex: none;
+}
+@media (max-width: 860px) {
+  .webpay-grid,
+  .webpay-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .webpay-claude {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .webpay-view {
+    min-height: 240px;
+  }
+  .webpay-report {
+    padding: 24px 20px;
+  }
+}
+
+/* A notice on the home page takes the QR card's place; nothing gets squeezed for it. */
+.dash-side > * {
+  flex-shrink: 0;
+}
+.dash-side:has(> .alert) .receive-card {
+  display: none;
+}
+
+/* Home: twelve actions, four to a row where the column is wide enough. */
+@media (min-width: 900px) {
+  .dash-side .tiles {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+.tile:nth-child(n + 10) { animation-delay: 270ms; }

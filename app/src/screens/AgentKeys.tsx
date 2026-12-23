@@ -12,6 +12,7 @@ import { useApp } from "../state";
 import { Alert, BackLink, Button, CopyButton, ExplorerLink, Field, Icon, Spinner } from "../components/ui";
 import { displayAmount, errorMessage, shortAddress } from "../lib/format";
 import { formatId } from "../lib/describe";
+import { offeredVaultCode } from "../lib/chainRead";
 import { relayer } from "../lib/config";
 import { useMounted } from "../lib/useMounted";
 import { useOwnerAction } from "../lib/useOwnerAction";
@@ -409,7 +410,7 @@ function NewAgentKey({
 
 /** Offers the vault code update when the factory has newer code, which agent keys need to swap and plan. */
 export function VaultUpdateNote() {
-  const { session } = useApp();
+  const { session, info } = useApp();
   const mounted = useMounted();
   const update = useOwnerAction();
   const [needed, setNeeded] = useState(false);
@@ -432,7 +433,7 @@ export function VaultUpdateNote() {
             variant="ghost"
             busy={update.busy}
             onClick={async () => {
-              const res = await update.run({ type: "upgradeVault", account: address });
+              const res = await update.run(async () => ({ type: "upgradeVault", account: address, wasmHash: await offeredVaultCode(info!) }));
               if (res && mounted.current) setDone(true);
             }}
           >

@@ -13,7 +13,8 @@ export interface OwnerActionResult {
 
 /**
  * Runs one owner-signed action (prepare, verify, sign, submit) with busy,
- * error, pending and "reply lost" handling. One action at a time.
+ * error, pending and "reply lost" handling. One action at a time. An action
+ * that needs something from the network first can be passed as a function.
  */
 export function useOwnerAction() {
   const { session, info, networkMismatch, offline } = useApp();
@@ -25,7 +26,7 @@ export function useOwnerAction() {
   const [unsure, setUnsure] = useState(false);
 
   const run = useCallback(
-    async (action: Action): Promise<OwnerActionResult | null> => {
+    async (wanted: Action | (() => Promise<Action>)): Promise<OwnerActionResult | null> => {
       if (inflight.current || !session || !info) return null;
       if (networkMismatch) {
         setError("This Kikko service points to a different network. Sending is turned off.");
@@ -41,6 +42,7 @@ export function useOwnerAction() {
       setUnsure(false);
       setResult(null);
       try {
+        const action = typeof wanted === "function" ? await wanted() : wanted;
         const res = await signOwnerAction({
           relayer,
           action,

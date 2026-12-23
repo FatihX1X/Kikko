@@ -28,14 +28,14 @@ import {
 } from "../components/ui";
 import { relayer } from "../lib/config";
 import { errorMessage, nextPaint } from "../lib/format";
-import { approvalsFor, durationText, recoverLinkFor, timeLeft } from "../lib/security";
+import { approvalsFor, durationText, recoverLinkFor, recoveryWait, timeLeft } from "../lib/security";
 import { clearRecovery, loadRecovery, saveRecovery, type StoredRecovery } from "../lib/storage";
 import { useMounted } from "../lib/useMounted";
 
 type Phase = "vault" | "backup" | "password" | "saving" | "status";
 
 /**
- * Lost recovery phrase: make a new phrase on this device and ask the vault's
+ * Lost phrase, or a key someone else has: make a new phrase on this device and ask the vault's
  * trusted people to hand the vault to it. Nothing secret leaves the device:
  * they only approve the new key's hash.
  */
@@ -121,8 +121,8 @@ export function Recover() {
             <div className="panel-head">
               <h2>Recover with trusted people</h2>
               <p className="muted">
-                Lost your 24 words? If you named trusted people, they can together hand your vault to a new phrase made
-                on this device. You keep your address and funds.
+                Lost your 24 words, or does someone else have them? If you named trusted people, they can together hand
+                your vault to a new phrase made on this device. You keep your address and funds.
               </p>
             </div>
             <form
@@ -292,8 +292,9 @@ function RecoveryStatus({ recovery, onGiveUp }: { recovery: StoredRecovery; onGi
 
         {pending && wait && (
           <Alert kind="info" title="Approved">
-            Enough trusted people approved. For safety, the recovery waits {wait} more before it can be finished. Come
-            back then; this page keeps your place.
+            Enough trusted people approved. The recovery waits {wait} more before it can be finished. Come back then;
+            this page keeps your place.
+            {sec?.locked && " Until then the vault is locked: nobody can send from it, not even with the old key."}
           </Alert>
         )}
 
@@ -321,7 +322,7 @@ function RecoveryStatus({ recovery, onGiveUp }: { recovery: StoredRecovery; onGi
         {sec?.guardians && (
           <p className="muted small">
             {sec.guardians.threshold} of {sec.guardians.guardians.length} trusted people must approve; then it waits{" "}
-            {durationText(Math.max(sec.guardians.delay, sec.guard?.delay ?? 0))}.
+            {durationText(recoveryWait(sec))}.
           </p>
         )}
 
@@ -332,8 +333,8 @@ function RecoveryStatus({ recovery, onGiveUp }: { recovery: StoredRecovery; onGi
         ) : (
           <div className="stack confirm-box">
             <Alert kind="warn" title="Give up?">
-              The new phrase is deleted from this device. Approvals already given stay on the vault until its owner
-              clears them.
+              The new phrase is deleted from this device. Approvals already given stay on the vault, so ask
+              your trusted people to take theirs back.
             </Alert>
             <div className="row">
               <Button variant="ghost" onClick={() => setConfirmGiveUp(false)}>

@@ -5,7 +5,7 @@ import { AddressChip, Alert, BackLink, BusyPanel, Button, ExplorerLink, Icon, Pa
 import { relayer } from "../lib/config";
 import { formatId } from "../lib/describe";
 import { errorMessage } from "../lib/format";
-import { approvalsFor } from "../lib/security";
+import { approvalsFor, outranksKey } from "../lib/security";
 import { useMounted } from "../lib/useMounted";
 import { useOwnerAction } from "../lib/useOwnerAction";
 
@@ -40,7 +40,7 @@ export function ApproveRecovery() {
     return (
       <Page>
         <div className="panel stack">
-          <BusyPanel title="Signing your approval…" detail="Signing with your post-quantum key." />
+          <BusyPanel title="Signing…" detail="Signing with your post-quantum key." />
         </div>
       </Page>
     );
@@ -94,7 +94,9 @@ export function ApproveRecovery() {
           <>
             <Alert kind="warn" title="Only approve if you are sure">
               Call or meet the owner and check it is really them. Whoever holds the new key gets the vault and its funds.
-              The owner can still stop it during the waiting time.
+              {outranksKey(sec, sec.guardians!.threshold)
+                ? " Once enough of you approve, the vault locks and its old key cannot stop it. Only you can, by taking back your approval."
+                : " The owner can still stop it during the waiting time."}
             </Alert>
             {owner.error && <Alert kind="error">{owner.error}</Alert>}
             <Button
@@ -108,11 +110,22 @@ export function ApproveRecovery() {
           </>
         )}
 
+        {approved && owner.error && <Alert kind="error">{owner.error}</Alert>}
         {approved && (
           <Alert kind="success" title="You approved">
             Your approval is recorded on the vault.{" "}
             {owner.result && info && <ExplorerLink href={`${info.explorer}/tx/${owner.result.hash}`}>View transaction</ExplorerLink>}
           </Alert>
+        )}
+        {approved && sec?.changesWait && (
+          <div className="stack">
+            <p className="muted small">Was it not really the owner? Take your approval back before the waiting time is over.</p>
+            <div>
+              <Button variant="danger" onClick={() => void owner.run({ type: "withdrawApproval", account: me, vault: recoverRoute.vault })}>
+                Take back my approval
+              </Button>
+            </div>
+          </div>
         )}
         {owner.unsure && <Alert kind="warn">Your signature was sent, but the reply was lost. Reload this page in a moment.</Alert>}
       </div>

@@ -25,7 +25,7 @@ import {
   type RelayerInfo,
 } from "@kikko/sdk";
 import { infoDisagrees, offlineInfo, pinInfo, relayer } from "./lib/config";
-import { readOnChainKeyHash, verifyVaultOnChain } from "./lib/chainRead";
+import { isCurrentVault, offeredVaultCode, readOnChainKeyHash, verifyVaultOnChain } from "./lib/chainRead";
 import { signOwnerAction } from "./lib/signing";
 import { parseVerifyHash, VERIFY_HASH } from "./lib/verify";
 import { parsePayHash, type PayRequest, type PayRoute } from "./lib/payment";
@@ -59,6 +59,8 @@ export type Screen =
   | "how"
   /** Public page: use the vault from Claude through an agent key. Opened by `#/claude`. */
   | "claude"
+  /** Public page: pay for a web page with x402. Opened by `#/x402`. */
+  | "x402"
   /** Claude asks to connect: the Allow screen, opened by `#/connect?req=…` from the sign-in. */
   | "connect"
   /** Public page: check who signed a file. Opened by `#/verify` or `#/verify/<hash>`. */
@@ -120,8 +122,28 @@ function pendingConnect(): string | null {
   }
 }
 
+const PENDING_RETURN = "kikko.return";
+
+/** The page to come back to once a vault is made or restored in this tab. */
+export function rememberReturn(screen: "x402") {
+  try {
+    sessionStorage.setItem(PENDING_RETURN, screen);
+  } catch {
+    // Private mode: home links there too.
+  }
+}
+function takeReturn(): Screen | null {
+  try {
+    const screen = sessionStorage.getItem(PENDING_RETURN);
+    sessionStorage.removeItem(PENDING_RETURN);
+    return screen === "x402" ? screen : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Public pages with their own address. */
-const PAGE_HASHES: Partial<Record<Screen, string>> = { how: "#/how", claude: "#/claude" };
+const PAGE_HASHES: Partial<Record<Screen, string>> = { how: "#/how", claude: "#/claude", x402: "#/x402" };
 
 /** The page a link opens, from the address bar. */
 function linkedScreen(): Screen | null {
@@ -276,6 +298,11 @@ interface AppState {
    * sealed phrase on the vault so the passkey can restore it elsewhere.
    */
   quickCreateVault: (onStage?: (s: VaultStage) => void) => Promise<{ address: string; backedUp: boolean }>;
+  /**
+   * After Kikko was redeployed: opens the vault this key has in the current
+   * deployment and uses it on this device from now on.
+   */
+  moveToCurrentVault: () => Promise<string>;
   /** Opens the recovery phrase with the passkey set up on this device. */
   revealWithPasskey: () => Promise<string>;
   /** Passkey-only vault: adds a password, after which it works like any vault. */
@@ -405,15 +432,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // A Claude sign-in that waited for a vault to be made or unlocked comes back.
-  useEffect(() => {
-    if (!session || screen !== "home") return;
-    const req = pendingConnect();
-    if (!req || connectRequest()) return;
-    window.history.pushState(window.history.state, "", `#/connect?req=${encodeURIComponent(req)}`);
-    setScreen("connect");
-  }, [session, screen]);
-
   // Leaving a linked page in the app (back link, lock, ...) drops its link from the address bar.
   useEffect(() => {
     const linked = linkedScreen();
@@ -421,6 +439,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
     }
   }, [screen]);
+
+  // A Claude sign-in that waited for a vault to be made or unlocked comes back.
+  useEffect(() => {
+    if (!session || screen !== "home") return;
+    const req = pendingConnect();
+    if (!req || connectRequest()) {
+      const back = takeReturn();
+      if (back) go(back);
+      return;
+    }
+    window.history.pushState(window.history.state, "", `#/connect?req=${encodeURIComponent(req)}`);
+    setScreen("connect");
+  }, [session, screen]);
 
   const payFromVault = useCallback((req: PayRequest) => {
     setSendPrefill(req);
@@ -555,9 +586,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const keystore = await encryptSecret(mnemonic, password);
 
         let address = opts?.knownAddress;
+        // A passkey made before Kikko was redeployed still names the earlier vault.
+        if (address && !(await isCurrentVault(info, address))) address = undefined;
         if (!address) {
           if (networkMismatch) throw new Error(NETWORK_MISMATCH_TEXT);
           onStage?.("deploy");
+          await offeredVaultCode(info);
           const res = await relayer.deploy(keypair.publicKey);
           address = res.address;
         }
@@ -596,6 +630,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let address: string;
       try {
         onStage?.("deploy");
+        await offeredVaultCode(info);
         address = (await relayer.deploy(publicKey.publicKey)).address;
         await verifyVaultOnChain(info, address, publicKey.publicKey);
       } finally {
@@ -628,6 +663,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [info, networkMismatch, createVault],
   );
+
+  const moveToCurrentVault = useCallback(async () => {
+    if (!info || !vault || !session) throw new Error("Unlock your vault first");
+    if (networkMismatch) throw new Error(NETWORK_MISMATCH_TEXT);
+    if (vault.pendingKeystore) throw new Error("Finish the key change first: lock your vault and unlock it again.");
+    // Replacing the session wipes its key, so the new one gets its own copy.
+    const keypair = { publicKey: session.keypair.publicKey.slice(), secretKey: session.keypair.secretKey.slice() };
+    try {
+      await offeredVaultCode(info);
+      const { address } = await relayer.deploy(keypair.publicKey);
+      await verifyVaultOnChain(info, address, keypair.publicKey);
+      const next: StoredVault = { ...vault, address };
+      saveVault(next);
+      setVault(next);
+      setSession({ address, keypair });
+      return address;
+    } catch (e) {
+      keypair.secretKey.fill(0);
+      throw e;
+    }
+  }, [info, vault, session, networkMismatch, setSession]);
 
   const revealWithPasskey = useCallback(async () => {
     if (!vault?.passkey) throw new Error("No passkey is set up on this device");
@@ -798,6 +854,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       forget,
       createVault,
       quickCreateVault,
+      moveToCurrentVault,
       revealWithPasskey,
       addPassword,
       rotateKey,
@@ -826,6 +883,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       forget,
       createVault,
       quickCreateVault,
+      moveToCurrentVault,
       revealWithPasskey,
       addPassword,
       rotateKey,

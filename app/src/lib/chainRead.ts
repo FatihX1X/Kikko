@@ -9,6 +9,7 @@ import {
   type xdr,
 } from "@stellar/stellar-sdk";
 import { keyHash, toHex } from "@kikko/sdk";
+import { PINNED } from "./config";
 import { sleep } from "./format";
 import { TOKEN_SYMBOLS, type AccountResponse, type RelayerInfo, type TokenSymbol } from "@kikko/sdk";
 
@@ -71,6 +72,25 @@ export async function readContract(
   const retval = sim.result?.retval;
   if (!retval) throw new Error(`Could not read ${fn}`);
   return scValToNative(retval);
+}
+
+/**
+ * The hash of the vault code the factory offers, read from the network.
+ * Throws unless this app was built knowing that code, so neither a new vault
+ * nor an update is ever signed for code Kikko did not ship with the app.
+ */
+export async function offeredVaultCode(info: RelayerInfo): Promise<string> {
+  const code = await readContract(info, info.factory, "account_wasm");
+  const hash = code instanceof Uint8Array ? toHex(code) : "";
+  if (!PINNED.vaultCode.includes(hash)) {
+    throw new Error("Kikko's vault code on Stellar is not the version this page knows. Reload the page and try again. Nothing was signed.");
+  }
+  return hash;
+}
+
+/** Whether `address` is a vault of the factory this app uses. */
+export async function isCurrentVault(info: RelayerInfo, address: string): Promise<boolean> {
+  return (await readContract(info, info.factory, "is_account", nativeToScVal(address, { type: "address" }))) === true;
 }
 
 /**

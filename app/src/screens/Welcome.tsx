@@ -125,8 +125,8 @@ export function Welcome() {
               <Choice
                 index={n++}
                 icon="users"
-                title="Lost your phrase?"
-                text="Get your vault back with help from your trusted people."
+                title="Phrase lost or stolen?"
+                text="Move your vault to a new phrase with help from your trusted people."
                 onClick={() => go("recover")}
               />
             )}
@@ -136,6 +136,13 @@ export function Welcome() {
               title="Move a Stellar account"
               text="Bring a regular wallet's funds here in one step."
               onClick={() => go("migrate")}
+            />
+            <Choice
+              index={n++}
+              icon="globe"
+              title="Pay for a web page with x402"
+              text="Try it on a real page, with free test coins."
+              onClick={() => go("x402")}
             />
             <Choice
               index={n++}
@@ -264,7 +271,7 @@ function useSpotlight<T extends HTMLElement>() {
 const STATS: { to: number; suffix?: string; label: string }[] = [
   { to: 3309, label: "byte post-quantum signature on every action" },
   { to: 0, suffix: " XLM", label: "network fees for you, ever" },
-  { to: 16, label: "things Claude can do for you" },
+  { to: 18, label: "things Claude can do for you" },
   { to: 5, label: "Soroban contracts holding the rules" },
 ];
 
@@ -313,9 +320,9 @@ const FEATURES: { icon: IconName; title: string; text: string; tag?: string }[] 
   { icon: "swap", title: "Swap at the market price", text: "XLM and USDC at Chainlink's price, minus 0.3%. Balances, EURC included, are valued at it too." },
   { icon: "clock", title: "Repeating payments", text: "Rent, allowance, a subscription: sign once and it pays on schedule, within your daily limit.", tag: "New" },
   { icon: "refresh", title: "Price orders", text: "Sell XLM when it reaches your price. The funds stay in your vault until it does.", tag: "New" },
-  { icon: "book", title: "Address book", text: "Save people by name and pick them when you send. Kept only in your browser.", tag: "New" },
+  { icon: "globe", title: "Pay for a web page", text: "With x402 a page can ask for a few cents. Your vault signs that exact price and the page opens.", tag: "x402" },
   { icon: "lock", title: "Waiting period", text: "Choose how much can leave in a day. Anything bigger waits, and you can cancel it." },
-  { icon: "users", title: "Trusted people and teams", text: "Friends can hand your vault to a new key if you lose it. Teams share an N-of-M treasury." },
+  { icon: "users", title: "Trusted people and teams", text: "Friends can hand your vault to a new key if yours is lost or stolen. Teams share an N-of-M treasury." },
   { icon: "wallet", title: "Works even if we don't", text: "Kikko pays your fees. If it ever goes down, withdraw by paying the fee yourself.", tag: "New" },
 ];
 
@@ -389,6 +396,20 @@ function Inside() {
             <ClaudeChat />
           </Reveal>
         </div>
+      </section>
+
+      <section className="landing-section" aria-labelledby="x402-title">
+        <Reveal className="landing-cta">
+          <div>
+            <strong id="x402-title">x402: the web page asks, your vault pays, it opens.</strong>
+            <span className="muted"> See a real page answer “402 Payment Required” and pay it with a post-quantum signature.</span>
+          </div>
+          <div className="row">
+            <Button onClick={() => go("x402")}>
+              <Icon name="globe" size={16} /> Try x402
+            </Button>
+          </div>
+        </Reveal>
       </section>
 
       <section className="landing-section" aria-labelledby="safe-title">

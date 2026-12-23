@@ -5,6 +5,7 @@ import { useApp } from "../state";
 import { Alert, BackLink, BusyPanel, Button, ExplorerLink, Field, Icon, Page, Spinner } from "../components/ui";
 import { CoinLogo } from "../components/CoinLogo";
 import { RecipientField } from "../components/RecipientField";
+import { offeredVaultCode } from "../lib/chainRead";
 import { relayer } from "../lib/config";
 import { everyText } from "../lib/describe";
 import { displayAmount, errorMessage, normalizeAmount, shortAddress } from "../lib/format";
@@ -58,7 +59,7 @@ export function Plans() {
   useEffect(() => setLoadedAt(Date.now()), [plans]);
   const now = plans ? plans.now + Math.floor((Date.now() - loadedAt) / 1000) : 0;
 
-  async function sign(action: Action, done: string) {
+  async function sign(action: Action | (() => Promise<Action>), done: string) {
     setNotice(null);
     const res = await owner.run(action);
     if (res && mounted.current) {
@@ -134,7 +135,7 @@ export function Plans() {
               </p>
             </div>
             <div>
-              <Button disabled={blocked} onClick={() => void sign({ type: "upgradeVault", account: address }, "Your vault runs the newest code.")}>
+              <Button disabled={blocked} onClick={() => void sign(async () => ({ type: "upgradeVault", account: address, wasmHash: await offeredVaultCode(info!) }), "Your vault runs the newest code.")}>
                 <Icon name="refresh" size={16} /> Update my vault
               </Button>
             </div>
