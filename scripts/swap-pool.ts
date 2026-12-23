@@ -34,6 +34,8 @@ export interface PriceFeed {
   /** Hex ids of the USD price of each token on it. */
   XLM: string;
   USDC: string;
+  /** Not traded by the pool; the wallet shows its value. */
+  EURC?: string;
 }
 
 /** The Chainlink price feed on testnet: one contract, one id per price. */
@@ -41,6 +43,7 @@ export const TESTNET_PRICE_FEED: PriceFeed = {
   contract: "CBUF6IADAWPWIDWRTHJNINKXHG2UTIQ6TU2F2HRAXWAI7OT3KJPKK6O4",
   XLM: "017be2f55a000332000000000000000000000000000000000000000000000000",
   USDC: "01a80ff216000332000000000000000000000000000000000000000000000000",
+  EURC: "01962615c3000332000000000000000000000000000000000000000000000000",
 };
 
 /** Extra friendbot accounts merged into the seed provider for XLM. */

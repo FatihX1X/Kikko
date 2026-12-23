@@ -571,8 +571,58 @@ async function securityFeatures(info: RelayerInfo, vault: string, owner: PqKeypa
     info.networkPassphrase,
   );
   console.log(`tx ${last.hash}`);
+  await stolenKey(info, vault, newKey, recipient, { address: guardian, key: guardianKey });
+
   const kinds = (await client.activity(vault)).items.map((a) => a.kind);
   if (!kinds.includes("recovered") || !kinds.includes("security")) throw new Error("security activity missing");
+}
+
+/** Someone else has the owner key: two guardians still get the vault out of their hands. */
+async function stolenKey(info: RelayerInfo, vault: string, stolen: PqKeypair, thief: string, first: { address: string; key: PqKeypair }) {
+  const thiefSigns = (action: Action) => client.execute(action, vault, stolen, info.networkPassphrase);
+
+  step("changing the trusted people waits, then applies");
+  const secondKey = keypairFromMnemonic(generateMnemonic());
+  const { address: second } = await client.deploy(secondKey.publicKey);
+  const guardians = [first, { address: second, key: secondKey }];
+  await thiefSigns({ type: "setGuardians", account: vault, guardians: guardians.map((g) => g.address), threshold: 2, delay: 60 });
+  let sec = await client.security(vault);
+  if (sec.guardians?.threshold !== 1 || !sec.guardiansChange) throw new Error("the change should wait");
+  await expectFailure(() => client.runOpen({ fn: "finish_guardians_change", vault }));
+  await waitUntil(vault, sec.guardiansChange.readyAt);
+  await client.runOpen({ fn: "finish_guardians_change", vault });
+  sec = await client.security(vault);
+  if (sec.guardians?.threshold !== 2 || sec.guardiansChange) throw new Error("the change should apply");
+
+  step("a thief with the key asks to drop the trusted people; both approve a new key and the vault locks");
+  await thiefSigns({ type: "setGuardians", account: vault, guardians: [], threshold: 0, delay: 0 });
+  const safeKey = keypairFromMnemonic(generateMnemonic());
+  const hash = toHex(keyHash(safeKey.publicKey));
+  const guardianSigns = (g: (typeof guardians)[number], action: Action) => client.execute(action, g.address, g.key, info.networkPassphrase);
+  const approve = (g: (typeof guardians)[number]) => guardianSigns(g, { type: "approveRecovery", account: g.address, vault, keyHash: hash });
+  await approve(guardians[0]);
+  await expectFailure(() => thiefSigns({ type: "cancelRecovery", account: vault }));
+  await approve(guardians[1]);
+  sec = await client.security(vault);
+  if (!sec.locked || sec.recovery?.keyHash !== hash) throw new Error("the vault should be locked");
+  await expectFailure(() => thiefSigns({ type: "transfer", token: "XLM", from: vault, to: thief, amount: toStroops("1") }));
+  await expectFailure(() => thiefSigns({ type: "cancelRecovery", account: vault }));
+  await expectFailure(() => client.runOpen({ fn: "finish_guardians_change", vault }));
+
+  step("a trusted person takes the approval back and the vault unlocks; approved again, it finishes");
+  await guardianSigns(guardians[1], { type: "withdrawApproval", account: second, vault });
+  sec = await client.security(vault);
+  if (sec.locked || sec.recovery) throw new Error("the vault should be unlocked");
+  await approve(guardians[1]);
+  sec = await client.security(vault);
+  await waitUntil(vault, sec.recovery!.readyAt);
+  const done = await client.runOpen({ fn: "finish_recovery", vault, newPublicKey: toBase64(safeKey.publicKey) });
+  sec = await client.security(vault);
+  if (sec.locked || sec.guardiansChange || sec.guardians?.guardians.length !== 2) throw new Error("the thief's change should be gone");
+  if ((await client.lookup(safeKey.publicKey)).address !== vault) throw new Error("the new key does not find the vault");
+  await expectFailure(() => thiefSigns({ type: "transfer", token: "XLM", from: vault, to: thief, amount: toStroops("1") }));
+  await client.execute({ type: "transfer", token: "XLM", from: vault, to: thief, amount: toStroops("1") }, vault, safeKey, info.networkPassphrase);
+  console.log(`recovered from a stolen key in tx ${done.hash}`);
 }
 
 async function expectFailure(fn: () => Promise<unknown>) {

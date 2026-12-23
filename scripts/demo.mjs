@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { randomBytes } from "node:crypto";
 import { Keypair } from "@stellar/stellar-sdk";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -18,6 +19,11 @@ if (!/^RELAYER_SECRET=\S+/m.test(existing)) {
   const rest = existing.split(/\r?\n/).filter((l) => l && !l.startsWith("RELAYER_SECRET="));
   writeFileSync(envFile, [`RELAYER_SECRET=${kp.secret()}`, ...rest].join("\n") + "\n");
   console.log(`[demo] created a testnet fee payer ${kp.publicKey()} (key saved to relayer/.env, which git ignores)`);
+}
+
+if (!/^CLAUDE_TOKEN_SECRET=\S+/m.test(readFileSync(envFile, "utf8"))) {
+  const rest = readFileSync(envFile, "utf8").split(/\r?\n/).filter((l) => l && !l.startsWith("CLAUDE_TOKEN_SECRET="));
+  writeFileSync(envFile, [...rest, `CLAUDE_TOKEN_SECRET=${randomBytes(32).toString("base64url")}`].join("\n") + "\n");
 }
 
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";

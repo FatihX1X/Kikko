@@ -166,7 +166,7 @@ async function main() {
   };
 
   step("Claude uses the vault over the link");
-  check((await claude.listTools()).tools.length === 16, "16 tools");
+  check((await claude.listTools()).tools.length === 18, "18 tools");
   check((await call("kikko_balances")).text.includes("50 XLM"), "it sees 50 XLM");
   check((await call("kikko_send", { to: "Payee", token: "XLM", amount: "3" })).ok, "it paid the contact 3 XLM by name");
   check(BigInt((await client.account(payee)).balances.XLM) === BigInt(toStroops("3")), "the payee got 3 XLM");

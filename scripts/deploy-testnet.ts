@@ -1,12 +1,17 @@
 // Deploys Kikko to testnet:
 //   1. creates and funds the fee-paying relayer account if relayer/.env has none,
 //   2. uploads the vault, treasury, factory and records wasm,
-//   3. creates the factory and the signed-records registry and extends their life,
+//   3. creates the factory, with its admin multisig, and the signed-records
+//      registry, and extends their life,
 //   4. makes sure the USDC and EURC asset contracts exist,
 //   5. creates the XLM/USDC swap pool and fills it with liquidity (or, with
 //      --keep-swap, keeps the current one),
 //   6. writes the public ids to deployments/testnet.json.
-// Build the contracts first: `cd contracts && stellar contract build`.
+// The factory's admin is 2 of 3 ML-DSA-65 keys, made in .keys/ if they are not
+// there (see scripts/admin.ts). This relayer account only pays: it gets no
+// rights over anything it deploys. RELEASE_DELAY_HOURS (default 24) is how
+// long a change of the vault code waits; it is fixed for the factory's life.
+// Build the contracts first: `npm run build:contracts`.
 // Re-run it after a testnet reset.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -15,6 +20,7 @@ import { Address, Asset, hash, Keypair, nativeToScVal, Operation, xdr } from "@s
 import { Chain, invokeContract } from "../relayer/src/stellar.js";
 import { DEPLOYMENT_FILE, type Deployment } from "../relayer/src/config.js";
 import { KEEP_ALIVE_LEDGERS } from "../relayer/src/relayer.js";
+import { ADMIN_THRESHOLD, createAdminKeys, KEY_DIR } from "./admin.js";
 import { setupSwapPool, TESTNET_PRICE_FEED } from "./swap-pool.js";
 
 const RPC_URL = "https://soroban-testnet.stellar.org";
@@ -108,13 +114,18 @@ async function main() {
     return String(created.returnValue);
   };
 
-  console.log("creating factory");
+  const adminKeys = createAdminKeys();
+  const delaySeconds = Math.round(Number(process.env.RELEASE_DELAY_HOURS ?? 24) * 3600);
+  if (!Number.isSafeInteger(delaySeconds) || delaySeconds <= 0) throw new Error("RELEASE_DELAY_HOURS must be a positive number");
+  console.log(`creating factory (admin: ${ADMIN_THRESHOLD} of ${adminKeys.length} ML-DSA-65 keys in ${KEY_DIR})`);
   const factory = await create(factoryWasmHash, [
     nativeToScVal(accountWasmHash, { type: "bytes" }),
     nativeToScVal(treasuryWasmHash, { type: "bytes" }),
-    // The deployer may change the code new vaults get; vaults only move to it when their owner signs.
-    nativeToScVal(kp.publicKey(), { type: "address" }),
+    xdr.ScVal.scvVec(adminKeys.map((k) => xdr.ScVal.scvBytes(Buffer.from(k.keypair.publicKey)))),
+    xdr.ScVal.scvU32(ADMIN_THRESHOLD),
+    nativeToScVal(BigInt(delaySeconds), { type: "u64" }),
   ]);
+  const admin = await chain.view<string>(kp.publicKey(), invokeContract(factory, "admin", []));
   console.log("creating signed-records registry");
   const records = await create(recordsWasmHash, [nativeToScVal(factory, { type: "address" })]);
 
@@ -122,7 +133,7 @@ async function main() {
   // the relayer's fee cap allows, so it is paid here; the relayer's keep-alive
   // then only tops them up.
   console.log("extending the life of the new contracts and code");
-  await keepAlive(kp, [factory, records], [accountWasmHash, treasuryWasmHash]);
+  await keepAlive(kp, [factory, admin, records], [accountWasmHash, treasuryWasmHash]);
 
   const tokens = {
     XLM: await ensureAssetContract(kp, Asset.native()),
@@ -143,6 +154,7 @@ async function main() {
     explorer: "https://stellar.expert/explorer/testnet",
     relayer: kp.publicKey(),
     factory,
+    admin,
     // Vaults of earlier factories keep their funds; the wallet offers to move them over.
     legacyFactories: [...new Set([...(previous?.legacyFactories ?? []), ...(previous?.factory ? [previous.factory] : [])])].filter(
       (f) => f !== factory,
@@ -156,6 +168,8 @@ async function main() {
     swap,
     priceFeed: current?.priceFeed ?? TESTNET_PRICE_FEED,
     features: { agents: true, treasury: true, records: true, swap: true, plans: true },
+    // Until `npm run house:vault` makes its vault in this factory.
+    ...(previous?.x402 ? { x402: previous.x402 } : {}),
   };
   mkdirSync(dirname(DEPLOYMENT_FILE), { recursive: true });
   writeFileSync(DEPLOYMENT_FILE, JSON.stringify(deployment, null, 2) + "\n");
