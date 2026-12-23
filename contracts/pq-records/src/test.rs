@@ -3,7 +3,7 @@ extern crate std;
 use ml_dsa::{ExpandedSigningKey, MlDsa65};
 use soroban_sdk::{
     testutils::{Address as _, BytesN as _, Events as _, Ledger as _},
-    Address, Bytes, BytesN, Env, Vec,
+    vec, Address, Bytes, BytesN, Env, Vec,
 };
 
 use crate::{PqRecords, PqRecordsArgs, PqRecordsClient, RecordsError, MAX_SIGNERS_PER_DOCUMENT, PUBLIC_KEY_LEN};
@@ -34,6 +34,11 @@ struct Setup<'a> {
     records: PqRecordsClient<'a>,
 }
 
+/// Three admin keys for the factory; these tests never use them.
+fn admin_keys(env: &Env) -> Vec<BytesN<1952>> {
+    vec![env, public_key(env, 101), public_key(env, 102), public_key(env, 103)]
+}
+
 fn setup<'a>() -> Setup<'a> {
     let env = Env::default();
     env.mock_all_auths();
@@ -41,7 +46,7 @@ fn setup<'a>() -> Setup<'a> {
     env.ledger().set_timestamp(1_800_000_000);
     let account_wasm = env.deployer().upload_contract_wasm(account::WASM);
     let treasury_wasm = env.deployer().upload_contract_wasm(treasury::WASM);
-    let factory_id = env.register(factory::WASM, (account_wasm, treasury_wasm, Address::generate(&env)));
+    let factory_id = env.register(factory::WASM, (account_wasm, treasury_wasm, admin_keys(&env), 2u32, 86_400u64));
     let records_id = env.register(PqRecords, PqRecordsArgs::__constructor(&factory_id));
     Setup {
         factory: factory::Client::new(&env, &factory_id),
@@ -134,12 +139,12 @@ fn the_signer_list_is_bounded() {
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "Error(Auth, InvalidAction)")]
 fn signing_requires_the_signer() {
     let env = Env::default();
     let account_wasm = env.deployer().upload_contract_wasm(account::WASM);
     let treasury_wasm = env.deployer().upload_contract_wasm(treasury::WASM);
-    let factory_id = env.register(factory::WASM, (account_wasm, treasury_wasm));
+    let factory_id = env.register(factory::WASM, (account_wasm, treasury_wasm, admin_keys(&env), 2u32, 86_400u64));
     let records_id = env.register(PqRecords, PqRecordsArgs::__constructor(&factory_id));
     let vault = factory::Client::new(&env, &factory_id).deploy(&public_key(&env, 1));
     PqRecordsClient::new(&env, &records_id).sign(&vault, &BytesN::random(&env));

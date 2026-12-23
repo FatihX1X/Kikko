@@ -92,6 +92,8 @@ pub enum DataKey {
     /// The agent that set up a repeating payment, or an order.
     RecurringAgent(u64),
     OrderAgent(u64),
+    /// New guardians waiting to take effect.
+    GuardiansChange,
 }
 
 #[contracterror]
@@ -134,6 +136,12 @@ pub enum AccountError {
     InvalidOrder = 130,
     TooManyOrders = 131,
     UnknownOrder = 132,
+    // Recovery.
+    RecoveryUnderWay = 133,
+    NoGuardiansChange = 134,
+    OnlyGuardiansCancel = 135,
+    // Updates.
+    CodeNotOffered = 136,
 }
 
 /// How much of one token an agent may send per period.
@@ -638,6 +646,8 @@ impl CustomAccountInterface for PqAccount {
         signature: Val,
         auth_contexts: Vec<Context>,
     ) -> Result<(), AccountError> {
+        // Once enough guardians agreed on a new key, the old one signs nothing.
+        security::check_not_locked(&env)?;
         if let Ok(owner) = BytesN::<SIGNATURE_LEN>::try_from_val(&env, &signature) {
             Self::check_owner(&env, signature_payload, owner)?;
             if env.storage().instance().has(&DataKey::AuthAgent) {

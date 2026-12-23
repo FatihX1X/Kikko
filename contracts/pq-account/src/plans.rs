@@ -29,7 +29,8 @@ use soroban_sdk::{
 };
 
 use crate::{
-    auth_agent, charge_agent, extend_instance, security::charge_outflow, AccountError, DataKey, PqAccount,
+    auth_agent, charge_agent, extend_instance,
+    security::{charge_outflow, check_not_locked}, AccountError, DataKey, PqAccount,
     PqAccountArgs, PqAccountClient,
 };
 
@@ -255,6 +256,7 @@ impl PqAccount {
     /// Makes a repeating payment that is due. Anyone may call this. Pays one
     /// payment per call; one that was missed can be caught up by calling again.
     pub fn pay_recurring(env: Env, id: u64) -> Result<(), AccountError> {
+        check_not_locked(&env)?;
         let mut list = recurring_list(&env);
         let index = list
             .iter()
@@ -378,6 +380,7 @@ impl PqAccount {
     /// call this. Fails, moving nothing, while the price is worse. An order
     /// past its time is closed instead and 0 is returned.
     pub fn fill_order(env: Env, id: u64) -> Result<i128, AccountError> {
+        check_not_locked(&env)?;
         let mut list = order_list(&env);
         let index = list
             .iter()

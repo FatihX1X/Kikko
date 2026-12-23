@@ -11,7 +11,7 @@ use soroban_sdk::{
 
 use crate::{
     key_hash, AccountError, AgentLimit, AgentSignature, PqAccount, PqAccountArgs, PqAccountClient,
-    AGENT_CONTEXT, CONTEXT, GUARD_PERIOD, PUBLIC_KEY_LEN, SIGNATURE_LEN,
+    AGENT_CONTEXT, CONTEXT, GUARD_PERIOD, MAX_DELAY, PUBLIC_KEY_LEN, SIGNATURE_LEN,
 };
 
 const DAY: u64 = 24 * 60 * 60;
@@ -536,10 +536,10 @@ fn guardians_hand_the_vault_to_a_new_key() {
     );
     s.client.approve_recovery(&r.guardians[2], &hash);
     let pending = s.client.recovery().unwrap();
-    // The guard's day is longer than the guardians' hour, so it wins.
-    assert_eq!(pending.ready_at, START + DAY);
+    // Two guardians agreed: their own hour counts, not the guard's day.
+    assert_eq!(pending.ready_at, START + 3_600);
 
-    later(s, DAY - 1);
+    later(s, 3_600 - 1);
     assert_eq!(
         s.client.try_finish_recovery(&r.new_key),
         Err(Ok(AccountError::NotReady))
@@ -582,19 +582,243 @@ fn without_a_guard_recovery_waits_the_guardians_delay() {
     assert_eq!(s.client.public_key(), r.new_key);
 }
 
+/// Names `n` as the only guardian: a lost key is covered, a stolen one is not.
+fn one_guardian(s: &S) -> Address {
+    let g = Address::generate(&s.env);
+    assert!(s
+        .client
+        .set_guardians(&vec![&s.env, g.clone()], &1, &3_600));
+    g
+}
+
 #[test]
-fn the_owner_can_stop_a_recovery() {
+fn the_owner_can_stop_a_recovery_one_guardian_started() {
+    let s = &setup();
+    let g = one_guardian(s);
+    guard(s);
+    let new_key = public_key(&s.env, &keypair(7));
+    let hash = key_hash(&s.env, &new_key);
+    s.client.approve_recovery(&g, &hash);
+    // Never quicker than the guard's day, so the owner has time to notice.
+    assert_eq!(s.client.recovery().unwrap().ready_at, START + DAY);
+    // The vault stays usable meanwhile.
+    let to = Address::generate(&s.env);
+    assert_eq!(
+        owner_check(s, vec![&s.env, transfer(&s.env, &s.xlm, &s.account, &to, 10)]),
+        Ok(())
+    );
+    s.client.cancel_recovery();
+    assert_eq!(s.client.recovery(), None);
+    later(s, DAY);
+    assert_eq!(
+        s.client.try_finish_recovery(&new_key),
+        Err(Ok(AccountError::NoRecovery))
+    );
+}
+
+#[test]
+fn a_stolen_key_cannot_undo_what_two_guardians_agreed_on() {
+    let r = recovery_setup();
+    let s = &r.s;
+    guard(s);
+    let hash = key_hash(&s.env, &r.new_key);
+    let thief = Address::generate(&s.env);
+
+    // The thief schedules everything and asks to drop the guardians and the guard.
+    let id = s.client.schedule_transfer(&s.xlm, &thief, &9_000);
+    assert!(!s.client.set_guardians(&Vec::new(&s.env), &0, &0));
+    assert!(!s.client.set_guard(&Vec::new(&s.env), &0));
+    let plan = s.client.add_recurring(&s.xlm, &thief, &50, &60, &0, &0);
+    // Raising the guard's delay must not stretch the recovery.
+    assert!(!s.client.set_guard(
+        &vec![
+            &s.env,
+            AgentLimit {
+                token: s.xlm.clone(),
+                amount: 200
+            }
+        ],
+        &MAX_DELAY
+    ));
+
+    // The guardians agree within the day; from now on the vault is locked.
+    later(s, DAY - 100);
+    s.client.approve_recovery(&r.guardians[0], &hash);
+    assert_eq!(owner_check(s, Vec::new(&s.env)), Ok(()));
+    // Nor can the thief keep wiping the first approval before the second comes.
+    assert_eq!(
+        s.client.try_cancel_recovery(),
+        Err(Ok(AccountError::OnlyGuardiansCancel))
+    );
+    assert_eq!(s.client.recovery_votes().len(), 1);
+    s.client.approve_recovery(&r.guardians[1], &hash);
+    let locked = AccountError::RecoveryUnderWay;
+    assert_eq!(owner_check(s, Vec::new(&s.env)), Err(Ok(locked)));
+    assert_eq!(
+        owner_check(s, vec![&s.env, transfer(&s.env, &s.xlm, &s.account, &thief, 1)]),
+        Err(Ok(locked))
+    );
+    assert_eq!(s.client.try_cancel_recovery(), Err(Ok(locked)));
+    assert_eq!(
+        s.client.try_set_guardians(&Vec::new(&s.env), &0, &0),
+        Err(Ok(locked))
+    );
+
+    // Everything the thief had waiting comes due, and none of it runs.
+    later(s, 3_600);
+    assert_eq!(s.client.try_execute_transfer(&id), Err(Ok(locked)));
+    assert_eq!(s.client.try_pay_recurring(&plan), Err(Ok(locked)));
+    assert_eq!(s.client.try_finish_guard_change(), Err(Ok(locked)));
+    assert_eq!(s.client.try_finish_guardians_change(), Err(Ok(locked)));
+
+    s.client.finish_recovery(&r.new_key);
+    assert_eq!(s.client.public_key(), r.new_key);
+    assert_eq!(s.client.guardians_change(), None);
+    assert_eq!(s.client.guard_change(), None);
+    assert_eq!(s.client.scheduled().len(), 0);
+    assert_eq!(s.client.guardians().unwrap().guardians.len(), 3);
+    assert_eq!(TokenClient::new(&s.env, &s.xlm).balance(&thief), 0);
+    // The old key opens nothing any more.
+    assert!(owner_check(s, Vec::new(&s.env)).is_err());
+}
+
+#[test]
+fn a_recovery_locks_agents_too() {
+    let r = recovery_setup();
+    let s = &r.s;
+    let agent = keypair(9);
+    let id = s.client.add_agent(
+        &public_key(&s.env, &agent),
+        &vec![
+            &s.env,
+            AgentLimit {
+                token: s.xlm.clone(),
+                amount: 100
+            }
+        ],
+        &Vec::new(&s.env),
+        &1_000,
+        &50_000,
+    );
+    let to = Address::generate(&s.env);
+    let check = || {
+        let payload = BytesN::random(&s.env);
+        let signature: Val = AgentSignature {
+            agent: id.clone(),
+            signature: raw_signature(&s.env, &agent, &payload, AGENT_CONTEXT),
+        }
+        .into_val(&s.env);
+        s.env.try_invoke_contract_check_auth::<AccountError>(
+            &s.account,
+            &payload,
+            signature,
+            &vec![&s.env, transfer(&s.env, &s.xlm, &s.account, &to, 1)],
+        )
+    };
+    assert_eq!(check(), Ok(()));
+    let hash = key_hash(&s.env, &r.new_key);
+    s.client.approve_recovery(&r.guardians[0], &hash);
+    s.client.approve_recovery(&r.guardians[1], &hash);
+    assert_eq!(check(), Err(Ok(AccountError::RecoveryUnderWay)));
+}
+
+#[test]
+fn guardians_can_call_a_recovery_off() {
     let r = recovery_setup();
     let s = &r.s;
     let hash = key_hash(&s.env, &r.new_key);
     s.client.approve_recovery(&r.guardians[0], &hash);
     s.client.approve_recovery(&r.guardians[1], &hash);
-    s.client.cancel_recovery();
+    assert!(owner_check(s, Vec::new(&s.env)).is_err());
+    // Only someone who approved can take it back, and only with their own signature.
+    assert_eq!(
+        s.client.try_withdraw_approval(&r.guardians[2]),
+        Err(Ok(AccountError::NotAGuardian))
+    );
+    s.env.set_auths(&[]);
+    assert!(s.client.try_withdraw_approval(&r.guardians[1]).is_err());
+    s.env.mock_all_auths();
+    s.client.withdraw_approval(&r.guardians[1]);
     assert_eq!(s.client.recovery(), None);
-    later(s, DAY);
+    assert_eq!(owner_check(s, Vec::new(&s.env)), Ok(()));
+    // Approved again, the wait starts over.
+    later(s, 1_000);
+    s.client.approve_recovery(&r.guardians[1], &hash);
+    assert_eq!(s.client.recovery().unwrap().ready_at, START + 1_000 + 3_600);
+}
+
+#[test]
+fn a_changed_mind_restarts_the_wait() {
+    let r = recovery_setup();
+    let s = &r.s;
+    let hash = key_hash(&s.env, &r.new_key);
+    let other = key_hash(&s.env, &public_key(&s.env, &keypair(8)));
+    s.client.approve_recovery(&r.guardians[0], &hash);
+    s.client.approve_recovery(&r.guardians[1], &hash);
+    // One of them backs another key: the first recovery is off, not paused.
+    s.client.approve_recovery(&r.guardians[1], &other);
+    assert_eq!(s.client.recovery(), None);
+    later(s, 3_600);
+    s.client.approve_recovery(&r.guardians[1], &hash);
+    assert_eq!(s.client.recovery().unwrap().ready_at, START + 7_200);
     assert_eq!(
         s.client.try_finish_recovery(&r.new_key),
-        Err(Ok(AccountError::NoRecovery))
+        Err(Ok(AccountError::NotReady))
+    );
+}
+
+#[test]
+fn changing_guardians_waits() {
+    let r = recovery_setup();
+    let s = &r.s;
+    let other = vec![&s.env, Address::generate(&s.env)];
+    // Without a guard: the guardians' own delay. With one: the longer of the two.
+    assert!(!s.client.set_guardians(&other, &1, &60));
+    assert_eq!(s.client.guardians_change().unwrap().ready_at, START + 3_600);
+    guard(s);
+    assert!(!s.client.set_guardians(&other, &1, &60));
+    assert_eq!(s.client.guardians_change().unwrap().ready_at, START + DAY);
+    assert_eq!(s.client.guardians().unwrap().guardians.len(), 3);
+    later(s, DAY - 1);
+    assert_eq!(
+        s.client.try_finish_guardians_change(),
+        Err(Ok(AccountError::NotReady))
+    );
+    s.client.cancel_guardians_change();
+    later(s, 1);
+    assert_eq!(
+        s.client.try_finish_guardians_change(),
+        Err(Ok(AccountError::NoGuardiansChange))
+    );
+    assert_eq!(
+        s.client.try_cancel_guardians_change(),
+        Err(Ok(AccountError::NoGuardiansChange))
+    );
+
+    // Left alone it applies, without a signature, and drops old approvals.
+    s.client.set_guardians(&other, &1, &60);
+    s.client
+        .approve_recovery(&r.guardians[0], &key_hash(&s.env, &r.new_key));
+    later(s, DAY);
+    s.env.set_auths(&[]);
+    s.client.finish_guardians_change();
+    assert_eq!(s.client.guardians().unwrap().guardians, other);
+    assert_eq!(s.client.recovery_votes().len(), 0);
+    assert_eq!(s.client.guardians_change(), None);
+}
+
+#[test]
+fn a_thief_cannot_name_their_own_guardians_at_once_while_a_guard_is_on() {
+    let s = &setup();
+    guard(s);
+    let own = vec![&s.env, Address::generate(&s.env), Address::generate(&s.env)];
+    assert!(!s.client.set_guardians(&own, &2, &60));
+    assert_eq!(s.client.guardians(), None);
+    assert_eq!(s.client.guardians_change().unwrap().ready_at, START + DAY);
+    assert_eq!(
+        s.client
+            .try_approve_recovery(&own.get_unchecked(0), &key_hash(&s.env, &public_key(&s.env, &keypair(7)))),
+        Err(Ok(AccountError::NotAGuardian))
     );
 }
 
@@ -611,7 +835,7 @@ fn a_recovery_needs_enough_guardians_until_the_end() {
     later(s, 3_600);
     assert_eq!(
         s.client.try_finish_recovery(&r.new_key),
-        Err(Ok(AccountError::NotEnoughApprovals))
+        Err(Ok(AccountError::NoRecovery))
     );
 }
 
@@ -688,8 +912,10 @@ fn guardian_settings_are_checked() {
     s.client
         .set_guardians(&vec![&s.env, a.clone(), b], &1, &3_600);
     assert_eq!(s.client.guardians().unwrap().threshold, 1);
-    // An empty list turns recovery off.
+    // An empty list turns recovery off, after the wait.
     s.client.set_guardians(&Vec::new(&s.env), &0, &0);
+    later(&s, 3_600);
+    s.client.finish_guardians_change();
     assert_eq!(s.client.guardians(), None);
     assert_eq!(
         s.client.try_approve_recovery(&a, &BytesN::random(&s.env)),
@@ -737,7 +963,7 @@ fn security_changes_need_the_owner() {
         .try_set_backup(&Bytes::from_slice(&s.env, b"x"))
         .is_err());
     assert!(s.client.try_cancel_recovery().is_err());
-    assert!(s.client.try_upgrade().is_err());
+    assert!(s.client.try_upgrade(&BytesN::random(&s.env)).is_err());
 }
 
 mod account_code {
@@ -749,8 +975,17 @@ fn the_vault_updates_only_to_code_its_factory_offers() {
     let s = setup();
     guard(&s);
     let wasm = s.env.deployer().upload_contract_wasm(account_code::WASM);
-    MockFactoryClient::new(&s.env, &s.factory).set_wasm(&wasm);
-    s.client.upgrade();
+    let factory = MockFactoryClient::new(&s.env, &s.factory);
+
+    // The owner signed for one version; the factory offers another.
+    factory.set_wasm(&BytesN::random(&s.env));
+    assert_eq!(
+        s.client.try_upgrade(&wasm),
+        Err(Ok(AccountError::CodeNotOffered))
+    );
+
+    factory.set_wasm(&wasm);
+    s.client.upgrade(&wasm);
     // Same storage, new code.
     let updated = account_code::Client::new(&s.env, &s.account);
     assert_eq!(updated.public_key(), public_key(&s.env, &s.owner));

@@ -6,13 +6,19 @@
 //! signer changes, and offers `migrate`, which moves several token balances
 //! from a classic `G...` account into a Kikko account or treasury under a
 //! single signature.
+//!
+//! The code new vaults get can change, and so can who decides about it. Both
+//! are up to the admin, and the admin is always a Kikko treasury where at
+//! least two ML-DSA-65 keys must approve: the factory creates the first one
+//! itself and accepts nothing else after it. A change is announced on-chain
+//! and takes effect only after a fixed delay.
 #![no_std]
 
 soroban_sdk::contractmeta!(key = "Description", val = "Kikko factory: deploys Kikko vaults and treasuries");
 
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Bytes,
-    BytesN, ContractExecutable, Env, Vec,
+    contract, contractclient, contracterror, contractevent, contractimpl, contracttype, token,
+    Address, Bytes, BytesN, ContractExecutable, Env, Vec,
 };
 
 pub const PUBLIC_KEY_LEN: usize = 1952;
@@ -20,6 +26,9 @@ pub const PUBLIC_KEY_LEN: usize = 1952;
 const DAY_IN_LEDGERS: u32 = 17_280;
 const TTL_THRESHOLD: u32 = 7 * DAY_IN_LEDGERS;
 const TTL_EXTEND_TO: u32 = 30 * DAY_IN_LEDGERS;
+
+/// Fewest keys that must approve for the admin to change anything.
+pub const MIN_ADMIN_THRESHOLD: u32 = 2;
 
 #[derive(Clone)]
 #[contracttype]
@@ -34,8 +43,31 @@ pub enum DataKey {
     TreasuryWasm,
     /// Marks an address as a treasury deployed by this factory.
     Treasury(Address),
-    /// Who may change the account code new vaults get (and existing vaults can update to).
+    /// The treasury that may change the account code new vaults get (and
+    /// existing vaults can update to), and name another admin.
     Admin,
+    /// How long an announced change waits, in seconds.
+    Delay,
+    /// The change that is waiting, if any.
+    Change,
+}
+
+/// What the admin can change.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub enum Change {
+    /// The code new vaults get.
+    AccountWasm(BytesN<32>),
+    /// The admin: another treasury of this factory.
+    Admin(Address),
+}
+
+/// An announced change and when it may take effect.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct PendingChange {
+    pub change: Change,
+    pub ready_at: u64,
 }
 
 #[contracterror]
@@ -51,6 +83,28 @@ pub enum FactoryError {
     NothingToMigrate = 6,
     TreasuryExists = 7,
     NotATreasury = 8,
+    /// The admin must be a treasury where at least two keys approve.
+    AdminNeedsTwoKeys = 9,
+    /// Another change is waiting; it has to finish or be cancelled first.
+    ChangeUnderWay = 10,
+    NoChange = 11,
+    TooEarly = 12,
+}
+
+#[contractevent(topics = ["change_proposed"])]
+pub struct ChangeProposed {
+    pub change: Change,
+    pub ready_at: u64,
+}
+
+#[contractevent(topics = ["change_cancelled"])]
+pub struct ChangeCancelled {
+    pub change: Change,
+}
+
+#[contractevent(topics = ["change_made"])]
+pub struct ChangeMade {
+    pub change: Change,
 }
 
 #[contractevent(topics = ["account_created"])]
@@ -90,8 +144,30 @@ pub struct TreasuryMember {
     pub added: bool,
 }
 
+/// The part of a treasury the factory reads.
+#[contractclient(name = "TreasuryThresholdClient")]
+pub trait TreasuryThreshold {
+    fn threshold(env: Env) -> u32;
+}
+
 #[contract]
 pub struct PqFactory;
+
+/// Asks the admin to approve the current call. The admin's own signers could
+/// lower its threshold later, so this checks it every time.
+fn require_admin(env: &Env) -> Result<(), FactoryError> {
+    let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+    require_two_keys(env, &admin)?;
+    admin.require_auth();
+    Ok(())
+}
+
+fn require_two_keys(env: &Env, treasury: &Address) -> Result<(), FactoryError> {
+    if TreasuryThresholdClient::new(env, treasury).threshold() < MIN_ADMIN_THRESHOLD {
+        return Err(FactoryError::AdminNeedsTwoKeys);
+    }
+    Ok(())
+}
 
 /// Salt for a treasury: domain-separated so it can never equal a vault's.
 fn treasury_salt(env: &Env, salt: &BytesN<32>) -> BytesN<32> {
@@ -135,11 +211,28 @@ fn set_persistent<V: soroban_sdk::IntoVal<Env, soroban_sdk::Val>>(
 
 #[contractimpl]
 impl PqFactory {
-    pub fn __constructor(env: Env, account_wasm: BytesN<32>, treasury_wasm: BytesN<32>, admin: Address) {
-        env.storage().instance().set(&DataKey::Admin, &admin);
+    /// Creates the factory together with its admin, a treasury where
+    /// `admin_threshold` of the ML-DSA-65 keys in `admin_signers` must
+    /// approve. Whoever deploys the factory gets no rights over it. `delay`
+    /// is how many seconds a change waits and can never be changed.
+    pub fn __constructor(
+        env: Env,
+        account_wasm: BytesN<32>,
+        treasury_wasm: BytesN<32>,
+        admin_signers: Vec<BytesN<PUBLIC_KEY_LEN>>,
+        admin_threshold: u32,
+        delay: u64,
+    ) -> Result<(), FactoryError> {
+        if admin_threshold < MIN_ADMIN_THRESHOLD {
+            return Err(FactoryError::AdminNeedsTwoKeys);
+        }
         env.storage().instance().set(&DataKey::AccountWasm, &account_wasm);
         env.storage().instance().set(&DataKey::TreasuryWasm, &treasury_wasm);
-        extend_instance(&env);
+        env.storage().instance().set(&DataKey::Delay, &delay);
+        let salt = env.crypto().sha256(&Bytes::from_slice(&env, b"kikko:admin")).to_bytes();
+        let admin = Self::deploy_treasury(env.clone(), admin_signers, admin_threshold, salt)?;
+        env.storage().instance().set(&DataKey::Admin, &admin);
+        Ok(())
     }
 
     /// Deploys the account owned by `public_key`, or returns it if it already
@@ -181,12 +274,79 @@ impl PqFactory {
         env.storage().instance().get(&DataKey::AccountWasm).unwrap()
     }
 
-    /// Changes the account code new vaults get. Must be authorized by the admin.
-    pub fn set_account_wasm(env: Env, wasm: BytesN<32>) {
-        let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
-        admin.require_auth();
-        env.storage().instance().set(&DataKey::AccountWasm, &wasm);
+    /// The treasury whose signers decide about changes.
+    pub fn admin(env: Env) -> Address {
+        env.storage().instance().get(&DataKey::Admin).unwrap()
+    }
+
+    /// How long an announced change waits, in seconds.
+    pub fn delay(env: Env) -> u64 {
+        env.storage().instance().get(&DataKey::Delay).unwrap()
+    }
+
+    /// The change that is waiting, if any.
+    pub fn pending_change(env: Env) -> Option<PendingChange> {
+        env.storage().instance().get(&DataKey::Change)
+    }
+
+    /// Announces a change. It takes effect with `finish_change`, no sooner
+    /// than the delay from now. Returns that time. Must be authorized by the
+    /// admin; a new admin must be a treasury of this factory with at least
+    /// two approvals.
+    pub fn propose_change(env: Env, change: Change) -> Result<u64, FactoryError> {
+        require_admin(&env)?;
+        if env.storage().instance().has(&DataKey::Change) {
+            return Err(FactoryError::ChangeUnderWay);
+        }
+        if let Change::Admin(admin) = &change {
+            if !Self::is_treasury(env.clone(), admin.clone()) {
+                return Err(FactoryError::NotATreasury);
+            }
+            require_two_keys(&env, admin)?;
+        }
+        let ready_at = env.ledger().timestamp() + Self::delay(env.clone());
+        env.storage().instance().set(
+            &DataKey::Change,
+            &PendingChange {
+                change: change.clone(),
+                ready_at,
+            },
+        );
         extend_instance(&env);
+        ChangeProposed { change, ready_at }.publish(&env);
+        Ok(ready_at)
+    }
+
+    /// Withdraws the waiting change. Must be authorized by the admin.
+    pub fn cancel_change(env: Env) -> Result<(), FactoryError> {
+        require_admin(&env)?;
+        let pending = Self::pending_change(env.clone()).ok_or(FactoryError::NoChange)?;
+        env.storage().instance().remove(&DataKey::Change);
+        extend_instance(&env);
+        ChangeCancelled {
+            change: pending.change,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Makes the waiting change once its delay is over. Anyone may call this.
+    pub fn finish_change(env: Env) -> Result<(), FactoryError> {
+        let pending = Self::pending_change(env.clone()).ok_or(FactoryError::NoChange)?;
+        if env.ledger().timestamp() < pending.ready_at {
+            return Err(FactoryError::TooEarly);
+        }
+        match &pending.change {
+            Change::AccountWasm(wasm) => env.storage().instance().set(&DataKey::AccountWasm, wasm),
+            Change::Admin(admin) => env.storage().instance().set(&DataKey::Admin, admin),
+        }
+        env.storage().instance().remove(&DataKey::Change);
+        extend_instance(&env);
+        ChangeMade {
+            change: pending.change,
+        }
+        .publish(&env);
+        Ok(())
     }
 
     /// The address `deploy` creates for `public_key` the first time.

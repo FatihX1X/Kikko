@@ -13,12 +13,26 @@
 //!
 //! **Recovery.** The owner names up to five guardians, which are other Kikko
 //! vaults, and how many of them must agree. When enough of them approve the
-//! same new key, the recovery waits its delay (or the guard's, if longer),
-//! during which the owner can still cancel it; then anyone can finish it.
+//! same new key, the recovery waits its delay; then anyone can finish it.
 //! Finishing replaces the owner key, cancels everything that was waiting
 //! (scheduled sends, repeating payments, limit orders) and removes all
 //! agents. Guardians sign with their own vaults, so recovery is post-quantum
 //! too.
+//!
+//! **A stolen owner key.** The vault cannot tell a thief from the owner when
+//! both hold the key, so the key alone must not be able to undo recovery:
+//!
+//! - Changing or removing guardians waits, like loosening the guard does, so
+//!   the guardians have that long to act.
+//! - Where two or more guardians must agree, their agreement outranks the
+//!   key. From that moment until the recovery ends the vault is locked:
+//!   neither the owner key nor an agent can sign anything, and scheduled
+//!   sends and plans do not pay out. Only the guardians can call it off, by
+//!   taking back an approval. The owner key cannot clear single approvals
+//!   either, or a thief could wipe the first before the second arrives.
+//! - One guardian alone never outranks the key: with a threshold of 1 the
+//!   vault stays usable and the owner can cancel. That covers a lost key, not
+//!   a stolen one.
 
 use soroban_sdk::{
     auth::Context, contractclient, contractevent, contractimpl, contracttype, symbol_short,
@@ -99,6 +113,16 @@ pub struct Guardians {
     pub delay: u64,
 }
 
+/// New guardians waiting to take effect; an empty list means recovery turns off.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct GuardiansChange {
+    pub guardians: Vec<Address>,
+    pub threshold: u32,
+    pub delay: u64,
+    pub ready_at: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[contracttype]
 pub struct Recovery {
@@ -142,6 +166,22 @@ pub struct TransferExecuted {
 pub struct GuardiansSet {
     pub guardians: Vec<Address>,
     pub threshold: u32,
+}
+
+#[contractevent(topics = ["guardians_change_waiting"])]
+pub struct GuardiansChangeWaiting {
+    pub guardians: Vec<Address>,
+    pub threshold: u32,
+    pub ready_at: u64,
+}
+
+#[contractevent(topics = ["guardians_change_cancelled"])]
+pub struct GuardiansChangeCancelled {}
+
+#[contractevent(topics = ["approval_withdrawn"])]
+pub struct ApprovalWithdrawn {
+    #[topic]
+    pub guardian: Address,
 }
 
 #[contractevent(topics = ["recovery_approved"])]
@@ -367,6 +407,62 @@ fn count_votes(
         .count() as u32
 }
 
+/// Fewest guardians whose agreement outranks the owner key.
+pub const OUTRANKING_THRESHOLD: u32 = 2;
+
+/// Fails while a recovery that outranks the owner key is under way: two or
+/// more guardians were needed, and enough still agree.
+pub(crate) fn check_not_locked(env: &Env) -> Result<(), AccountError> {
+    let Some(pending) = get::<Recovery>(env, &DataKey::Recovery) else {
+        return Ok(());
+    };
+    let Some(guardians) = get::<Guardians>(env, &DataKey::Guardians) else {
+        return Ok(());
+    };
+    if guardians.threshold >= OUTRANKING_THRESHOLD
+        && count_votes(&guardians, &votes(env), &pending.key_hash) >= guardians.threshold
+    {
+        return Err(AccountError::RecoveryUnderWay);
+    }
+    Ok(())
+}
+
+/// Puts new guardians in place and clears any approvals so far.
+fn apply_guardians(env: &Env, guardians: Vec<Address>, threshold: u32, delay: u64) {
+    let storage = env.storage().instance();
+    if guardians.is_empty() {
+        storage.remove(&DataKey::Guardians);
+    } else {
+        storage.set(
+            &DataKey::Guardians,
+            &Guardians {
+                guardians: guardians.clone(),
+                threshold,
+                delay,
+            },
+        );
+    }
+    storage.remove(&DataKey::GuardiansChange);
+    clear_recovery(env);
+    GuardiansSet {
+        guardians,
+        threshold,
+    }
+    .publish(env);
+}
+
+/// Stores the votes, and drops a waiting recovery they no longer carry, so
+/// that agreeing on it again starts a new wait.
+fn set_votes(env: &Env, guardians: &Guardians, votes: &Map<Address, BytesN<32>>) {
+    let storage = env.storage().instance();
+    storage.set(&DataKey::Votes, votes);
+    if let Some(pending) = get::<Recovery>(env, &DataKey::Recovery) {
+        if count_votes(guardians, votes, &pending.key_hash) < guardians.threshold {
+            storage.remove(&DataKey::Recovery);
+        }
+    }
+}
+
 fn clear_recovery(env: &Env) {
     let storage = env.storage().instance();
     storage.remove(&DataKey::Votes);
@@ -428,6 +524,7 @@ impl PqAccount {
 
     /// Applies a looser guard once its delay is over. Anyone may call this.
     pub fn finish_guard_change(env: Env) -> Result<(), AccountError> {
+        check_not_locked(&env)?;
         let change: GuardChange =
             get(&env, &DataKey::GuardChange).ok_or(AccountError::NoGuardChange)?;
         if now(&env) < change.ready_at {
@@ -527,6 +624,7 @@ impl PqAccount {
 
     /// Pays out a scheduled transfer once its delay is over. Anyone may call this.
     pub fn execute_transfer(env: Env, id: u64) -> Result<(), AccountError> {
+        check_not_locked(&env)?;
         let mut list = scheduled_list(&env);
         let index = list
             .iter()
@@ -574,18 +672,23 @@ impl PqAccount {
 
     /// Names the guardians (other Kikko vaults), how many must agree and
     /// how long a recovery waits. An empty list turns recovery off. Must be
-    /// authorized by the owner. Clears any approvals so far.
+    /// authorized by the owner.
+    ///
+    /// The first guardians of a vault without a guard apply at once. Any
+    /// other change waits the longer of the current recovery delay and the
+    /// guard's, so whoever took the key can neither drop the guardians nor
+    /// name their own before anyone notices. Returns whether it applied at
+    /// once; clears any approvals when it applies.
     pub fn set_guardians(
         env: Env,
         guardians: Vec<Address>,
         threshold: u32,
         delay: u64,
-    ) -> Result<(), AccountError> {
+    ) -> Result<bool, AccountError> {
         let this = env.current_contract_address();
         this.require_auth();
-        if guardians.is_empty() {
-            env.storage().instance().remove(&DataKey::Guardians);
-        } else {
+        check_not_locked(&env)?;
+        if !guardians.is_empty() {
             if guardians.len() > MAX_GUARDIANS
                 || threshold == 0
                 || threshold > guardians.len()
@@ -598,27 +701,69 @@ impl PqAccount {
                     return Err(AccountError::InvalidGuardians);
                 }
             }
-            env.storage().instance().set(
-                &DataKey::Guardians,
-                &Guardians {
-                    guardians: guardians.clone(),
-                    threshold,
-                    delay,
-                },
-            );
         }
-        clear_recovery(&env);
         extend_instance(&env);
-        GuardiansSet {
+        let current: Option<Guardians> = get(&env, &DataKey::Guardians);
+        let wait = current
+            .map(|g| g.delay)
+            .max(guard_of(&env).map(|g| g.delay));
+        let Some(wait) = wait else {
+            apply_guardians(&env, guardians, threshold, delay);
+            return Ok(true);
+        };
+        let ready_at = now(&env) + wait;
+        env.storage().instance().set(
+            &DataKey::GuardiansChange,
+            &GuardiansChange {
+                guardians: guardians.clone(),
+                threshold,
+                delay,
+                ready_at,
+            },
+        );
+        GuardiansChangeWaiting {
             guardians,
             threshold,
+            ready_at,
         }
         .publish(&env);
+        Ok(false)
+    }
+
+    /// Puts waiting guardians in place once their delay is over. Not while a
+    /// recovery that outranks the owner key is under way. Anyone may call this.
+    pub fn finish_guardians_change(env: Env) -> Result<(), AccountError> {
+        check_not_locked(&env)?;
+        let change: GuardiansChange =
+            get(&env, &DataKey::GuardiansChange).ok_or(AccountError::NoGuardiansChange)?;
+        if now(&env) < change.ready_at {
+            return Err(AccountError::NotReady);
+        }
+        apply_guardians(&env, change.guardians, change.threshold, change.delay);
+        extend_instance(&env);
         Ok(())
     }
 
+    /// Drops a waiting change of guardians. Must be authorized by the owner.
+    pub fn cancel_guardians_change(env: Env) -> Result<(), AccountError> {
+        env.current_contract_address().require_auth();
+        if !env.storage().instance().has(&DataKey::GuardiansChange) {
+            return Err(AccountError::NoGuardiansChange);
+        }
+        env.storage().instance().remove(&DataKey::GuardiansChange);
+        extend_instance(&env);
+        GuardiansChangeCancelled {}.publish(&env);
+        Ok(())
+    }
+
+    /// New guardians waiting to take effect, if any.
+    pub fn guardians_change(env: Env) -> Option<GuardiansChange> {
+        get(&env, &DataKey::GuardiansChange)
+    }
+
     /// A guardian approves handing the vault to the key with this hash. Once
-    /// enough guardians approve the same key, the recovery starts its wait.
+    /// enough guardians approve the same key, the recovery starts its wait,
+    /// and if two or more were needed, the vault locks until it ends.
     pub fn approve_recovery(
         env: Env,
         guardian: Address,
@@ -635,7 +780,7 @@ impl PqAccount {
         }
         let mut votes = votes(&env);
         votes.set(guardian.clone(), key_hash.clone());
-        env.storage().instance().set(&DataKey::Votes, &votes);
+        set_votes(&env, &guardians, &votes);
         RecoveryApproved {
             guardian,
             key_hash: key_hash.clone(),
@@ -645,11 +790,16 @@ impl PqAccount {
         if count_votes(&guardians, &votes, &key_hash) >= guardians.threshold {
             let pending: Option<Recovery> = get(&env, &DataKey::Recovery);
             if pending.map(|r| r.key_hash != key_hash).unwrap_or(true) {
-                // Never quicker than the guard: a thief who names themselves
-                // guardian still has to wait as long as for a large send.
-                let wait = guard_of(&env)
-                    .map(|g| g.delay.max(guardians.delay))
-                    .unwrap_or(guardians.delay);
+                // One guardian: never quicker than the guard, so the owner has
+                // time to cancel. More: the vault is locked meanwhile, and a
+                // thief must not be able to stretch the wait by raising the
+                // guard's delay, so only the guardians' own delay counts.
+                let wait = match guard_of(&env) {
+                    Some(g) if guardians.threshold < OUTRANKING_THRESHOLD => {
+                        g.delay.max(guardians.delay)
+                    }
+                    _ => guardians.delay,
+                };
                 let ready_at = now(&env) + wait;
                 env.storage().instance().set(
                     &DataKey::Recovery,
@@ -662,6 +812,23 @@ impl PqAccount {
             }
         }
         extend_instance(&env);
+        Ok(())
+    }
+
+    /// A guardian takes back their approval. If too few are left for the
+    /// recovery that was waiting, it is off and the vault unlocks.
+    pub fn withdraw_approval(env: Env, guardian: Address) -> Result<(), AccountError> {
+        guardian.require_auth();
+        let guardians: Guardians =
+            get(&env, &DataKey::Guardians).ok_or(AccountError::NotAGuardian)?;
+        let mut votes = votes(&env);
+        if !votes.contains_key(guardian.clone()) {
+            return Err(AccountError::NotAGuardian);
+        }
+        votes.remove(guardian.clone());
+        set_votes(&env, &guardians, &votes);
+        extend_instance(&env);
+        ApprovalWithdrawn { guardian }.publish(&env);
         Ok(())
     }
 
@@ -693,6 +860,7 @@ impl PqAccount {
         storage.set(&DataKey::Owner, &new_public_key);
         storage.remove(&DataKey::Scheduled);
         storage.remove(&DataKey::GuardChange);
+        storage.remove(&DataKey::GuardiansChange);
         storage.remove(&DataKey::Backup);
         clear_recovery(&env);
         crate::plans::clear_plans(&env);
@@ -718,9 +886,17 @@ impl PqAccount {
         Ok(())
     }
 
-    /// Stops a recovery and clears all approvals. Must be authorized by the owner.
+    /// Stops a recovery one guardian alone could start, and clears the
+    /// approvals. Must be authorized by the owner. Where two or more guardians
+    /// must agree, only they can take back what they approved.
     pub fn cancel_recovery(env: Env) -> Result<(), AccountError> {
         env.current_contract_address().require_auth();
+        check_not_locked(&env)?;
+        if get::<Guardians>(&env, &DataKey::Guardians)
+            .is_some_and(|g| g.threshold >= OUTRANKING_THRESHOLD)
+        {
+            return Err(AccountError::OnlyGuardiansCancel);
+        }
         clear_recovery(&env);
         extend_instance(&env);
         RecoveryCancelled {}.publish(&env);
@@ -766,13 +942,19 @@ impl PqAccount {
         get(&env, &DataKey::Backup)
     }
 
-    /// Moves the vault to the account code its factory deploys now. Only
-    /// code the factory offers can be installed. Must be authorized by the owner.
-    pub fn upgrade(env: Env) {
+    /// Moves the vault to the account code with hash `wasm_hash`. The owner's
+    /// signature covers that hash, so it approves one exact version, and the
+    /// factory must be offering it: neither the owner's key nor the factory's
+    /// admin can change a vault's code alone. Must be authorized by the owner.
+    pub fn upgrade(env: Env, wasm_hash: BytesN<32>) -> Result<(), AccountError> {
         env.current_contract_address().require_auth();
-        let wasm = FactoryCodeClient::new(&env, &Self::factory(env.clone())).account_wasm();
+        let offered = FactoryCodeClient::new(&env, &Self::factory(env.clone())).account_wasm();
+        if wasm_hash != offered {
+            return Err(AccountError::CodeNotOffered);
+        }
         extend_instance(&env);
         env.deployer()
-            .update_current_contract(ContractExecutable::Wasm(wasm));
+            .update_current_contract(ContractExecutable::Wasm(wasm_hash));
+        Ok(())
     }
 }

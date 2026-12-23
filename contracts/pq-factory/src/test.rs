@@ -2,13 +2,15 @@ extern crate std;
 
 use ml_dsa::{ExpandedSigningKey, MlDsa65};
 use soroban_sdk::{
-    testutils::{Address as _, BytesN as _, Events as _},
+    testutils::{Address as _, BytesN as _, Events as _, Ledger as _},
     token::StellarAssetClient,
     token::TokenClient,
     vec, Address, Bytes, BytesN, Env, Vec,
 };
 
-use crate::{FactoryError, PqFactory, PqFactoryArgs, PqFactoryClient, PUBLIC_KEY_LEN};
+use crate::{Change, FactoryError, PqFactory, PqFactoryArgs, PqFactoryClient, PUBLIC_KEY_LEN};
+
+const DAY: u64 = 24 * 60 * 60;
 
 mod account {
     soroban_sdk::contractimport!(file = "../target/wasm32v1-none/release/pq_account.wasm");
@@ -31,7 +33,10 @@ fn hash(env: &Env, public_key: &BytesN<PUBLIC_KEY_LEN>) -> BytesN<32> {
 fn setup(env: &Env) -> PqFactoryClient<'_> {
     let wasm = env.deployer().upload_contract_wasm(account::WASM);
     let treasury_wasm = env.deployer().upload_contract_wasm(treasury::WASM);
-    let id = env.register(PqFactory, PqFactoryArgs::__constructor(&wasm, &treasury_wasm, &Address::generate(env)));
+    let id = env.register(
+        PqFactory,
+        PqFactoryArgs::__constructor(&wasm, &treasury_wasm, &keys(env, &[101, 102, 103]), &2, &DAY),
+    );
     PqFactoryClient::new(env, &id)
 }
 
@@ -247,17 +252,130 @@ fn migrate_into_a_treasury() {
 #[test]
 fn only_the_admin_changes_the_code_new_vaults_get() {
     let env = Env::default();
+    let factory = setup(&env);
+    let wasm = factory.account_wasm();
+    let change = Change::AccountWasm(BytesN::random(&env));
+
+    assert!(factory.try_propose_change(&change).is_err());
+    assert_eq!(factory.pending_change(), None);
+    env.mock_all_auths();
+    factory.propose_change(&change);
+    assert_eq!(env.auths()[0].0, factory.admin());
+    // Announced, not in effect.
+    assert_eq!(factory.account_wasm(), wasm);
+}
+
+#[test]
+fn the_admin_is_a_multisig_the_factory_made() {
+    let env = Env::default();
+    let factory = setup(&env);
+    let admin = factory.admin();
+    assert!(factory.is_treasury(&admin));
+    let client = treasury::Client::new(&env, &admin);
+    assert_eq!(client.threshold(), 2);
+    assert_eq!(client.signers().len(), 3);
+    assert_eq!(factory.delay(), DAY);
+}
+
+#[test]
+#[should_panic]
+fn one_key_cannot_be_the_admin() {
+    let env = Env::default();
     let wasm = env.deployer().upload_contract_wasm(account::WASM);
     let treasury_wasm = env.deployer().upload_contract_wasm(treasury::WASM);
-    let admin = Address::generate(&env);
-    let id = env.register(PqFactory, PqFactoryArgs::__constructor(&wasm, &treasury_wasm, &admin));
-    let factory = PqFactoryClient::new(&env, &id);
-    assert_eq!(factory.account_wasm(), wasm);
+    env.register(
+        PqFactory,
+        PqFactoryArgs::__constructor(&wasm, &treasury_wasm, &keys(&env, &[101, 102]), &1, &DAY),
+    );
+}
 
-    let other = BytesN::random(&env);
-    assert!(factory.try_set_account_wasm(&other).is_err());
+#[test]
+fn new_code_waits_before_vaults_get_it() {
+    let env = Env::default();
     env.mock_all_auths();
-    factory.set_account_wasm(&other);
-    assert_eq!(env.auths()[0].0, admin);
-    assert_eq!(factory.account_wasm(), other);
+    env.ledger().set_timestamp(1_800_000_000);
+    let factory = setup(&env);
+    let old = factory.account_wasm();
+    let new = BytesN::random(&env);
+    assert_eq!(factory.try_finish_change(), Err(Ok(FactoryError::NoChange)));
+
+    let ready_at = factory.propose_change(&Change::AccountWasm(new.clone()));
+    assert_eq!(ready_at, 1_800_000_000 + DAY);
+    assert_eq!(factory.pending_change().unwrap().ready_at, ready_at);
+    // A second change cannot slip in behind the announced one.
+    assert_eq!(
+        factory.try_propose_change(&Change::AccountWasm(BytesN::random(&env))),
+        Err(Ok(FactoryError::ChangeUnderWay))
+    );
+
+    env.ledger().set_timestamp(ready_at - 1);
+    assert_eq!(factory.try_finish_change(), Err(Ok(FactoryError::TooEarly)));
+    assert_eq!(factory.account_wasm(), old);
+
+    // Anyone can finish it: nothing is left to decide.
+    env.ledger().set_timestamp(ready_at);
+    env.set_auths(&[]);
+    factory.finish_change();
+    assert_eq!(factory.account_wasm(), new);
+    assert_eq!(factory.pending_change(), None);
+}
+
+#[test]
+fn the_admin_can_withdraw_a_change() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let factory = setup(&env);
+    let old = factory.account_wasm();
+    assert_eq!(factory.try_cancel_change(), Err(Ok(FactoryError::NoChange)));
+    let ready_at = factory.propose_change(&Change::AccountWasm(BytesN::random(&env)));
+
+    env.set_auths(&[]);
+    assert!(factory.try_cancel_change().is_err());
+    env.mock_all_auths();
+    factory.cancel_change();
+    env.ledger().set_timestamp(ready_at);
+    assert_eq!(factory.try_finish_change(), Err(Ok(FactoryError::NoChange)));
+    assert_eq!(factory.account_wasm(), old);
+}
+
+#[test]
+fn the_admin_hands_over_only_to_another_multisig() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let factory = setup(&env);
+    let old = factory.admin();
+
+    // Not a plain address, not a vault, not a treasury one key controls.
+    for bad in [Address::generate(&env), factory.deploy(&public_key(&env, 1))] {
+        assert_eq!(
+            factory.try_propose_change(&Change::Admin(bad)),
+            Err(Ok(FactoryError::NotATreasury))
+        );
+    }
+    let single = factory.deploy_treasury(&keys(&env, &[1, 2]), &1, &BytesN::random(&env));
+    assert_eq!(
+        factory.try_propose_change(&Change::Admin(single)),
+        Err(Ok(FactoryError::AdminNeedsTwoKeys))
+    );
+
+    let next = factory.deploy_treasury(&keys(&env, &[1, 2, 3]), &2, &BytesN::random(&env));
+    let ready_at = factory.propose_change(&Change::Admin(next.clone()));
+    assert_eq!(factory.admin(), old);
+    env.ledger().set_timestamp(ready_at);
+    factory.finish_change();
+    assert_eq!(factory.admin(), next);
+    factory.propose_change(&Change::AccountWasm(BytesN::random(&env)));
+    assert_eq!(env.auths()[0].0, next);
+}
+
+#[test]
+fn an_admin_down_to_one_key_can_change_nothing() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let factory = setup(&env);
+    treasury::Client::new(&env, &factory.admin()).set_threshold(&1);
+    assert_eq!(
+        factory.try_propose_change(&Change::AccountWasm(BytesN::random(&env))),
+        Err(Ok(FactoryError::AdminNeedsTwoKeys))
+    );
 }
