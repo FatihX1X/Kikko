@@ -140,6 +140,8 @@ export function describeAction(action: Action): string {
       return action.data ? "Back up your phrase, sealed with your passkey" : "Remove the passkey backup";
     case "upgradeVault":
       return `Update your vault's code to version ${action.wasmHash.slice(0, 8)}`;
+    case "upgradeLegacyVault":
+      return "Let your earlier vault move to your new one";
     case "swap":
       try {
         return `Swap ${displayAmount(action.amountIn)} ${action.tokenIn} for ${action.tokenIn === "XLM" ? "USDC" : "XLM"}`;

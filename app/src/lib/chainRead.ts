@@ -9,6 +9,7 @@ import {
   type xdr,
 } from "@stellar/stellar-sdk";
 import { keyHash, toHex } from "@kikko/sdk";
+import type { VaultLimit } from "./legacy";
 import { PINNED } from "./config";
 import { sleep } from "./format";
 import { TOKEN_SYMBOLS, type AccountResponse, type RelayerInfo, type TokenSymbol } from "@kikko/sdk";
@@ -86,6 +87,49 @@ export async function offeredVaultCode(info: RelayerInfo): Promise<string> {
     throw new Error("Kikko's vault code on Stellar is not the version this page knows. Reload the page and try again. Nothing was signed.");
   }
   return hash;
+}
+
+/**
+ * Throws unless signing `upgradeLegacyVault` for `vault` installs exactly the
+ * code this app was built with: the old signature does not name the version.
+ */
+export async function checkLegacyCode(info: RelayerInfo, vault: string): Promise<void> {
+  const factory = String(await readContract(info, vault, "factory"));
+  if (PINNED.legacyVaultCode && PINNED.legacyFactories.includes(factory)) {
+    const code = await readContract(info, factory, "account_wasm");
+    if (code instanceof Uint8Array && toHex(code) === PINNED.legacyVaultCode) return;
+  }
+  throw new Error("Your earlier vault cannot get past its daily limit yet. Reload the page and try again. Nothing was signed.");
+}
+
+/** Whether transfers from an earlier vault to `to` are free of its daily limit's count. */
+export async function movesFreely(info: RelayerInfo, vault: string, to: string): Promise<boolean> {
+  try {
+    return (await readContract(info, vault, "successor")) === to;
+  } catch (e) {
+    // Older code does not have the function; anything else is a failed read.
+    if (e instanceof Error && e.message.startsWith("Could not read")) return false;
+    throw e;
+  }
+}
+
+/** A vault's daily limit (none: no limits), read straight from the network. */
+export async function readLimit(info: RelayerInfo, vault: string): Promise<VaultLimit> {
+  let g: { limits: { token: string; amount: bigint }[]; delay: bigint };
+  try {
+    g = (await readContract(info, vault, "guard")) as typeof g;
+  } catch (e) {
+    // The first vaults had no such thing.
+    if (e instanceof Error && e.message.startsWith("Could not read")) return { limits: [], delay: 0, changing: false };
+    throw e;
+  }
+  const limits = g.limits.map((l) => {
+    const token = TOKEN_SYMBOLS.find((t) => info.tokens[t] === String(l.token));
+    if (!token) throw new Error("Your earlier vault limits a token this app does not know");
+    return { token, amount: BigInt(l.amount).toString() };
+  });
+  const changing = limits.length > 0 && !!(await readContract(info, vault, "guard_change"));
+  return { limits, delay: Number(g.delay), changing };
 }
 
 /** Whether `address` is a vault of the factory this app uses. */

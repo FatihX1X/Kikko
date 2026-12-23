@@ -29,6 +29,9 @@ export const PINNED = {
   vaultCode: [deployment.accountWasmHash, (deployment as { nextAccountWasmHash?: string }).nextAccountWasmHash].filter(
     (h): h is string => !!h,
   ),
+  /** The last code vaults of an earlier deployment can take, and their factories. */
+  legacyVaultCode: (deployment as { legacyVaultCode?: string }).legacyVaultCode,
+  legacyFactories: (deployment as { legacyFactories?: string[] }).legacyFactories ?? [],
   tokens: deployment.tokens as Record<TokenSymbol, string>,
   usdcIssuer: deployment.usdcIssuer,
   /** Issuers of the classic assets behind the tokens (none for XLM). */

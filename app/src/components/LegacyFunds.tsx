@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { TOKEN_SYMBOLS } from "@kikko/sdk";
 import { useApp } from "../state";
 import { Alert, Button, ExplorerLink, Icon } from "./ui";
+import { checkLegacyCode, movesFreely, readLimit } from "../lib/chainRead";
 import { relayer } from "../lib/config";
 import { displayAmount, errorMessage, shortAddress } from "../lib/format";
-import { earns, holdsAnything, moveLegacyVault, type LegacyVault } from "../lib/legacy";
+import { earns, holdsAnything, moveLegacyVault, type LegacyVault, type MoveResult } from "../lib/legacy";
 import { SentUnsure, signOwnerAction } from "../lib/signing";
 import { useMounted } from "../lib/useMounted";
 
@@ -20,7 +21,8 @@ export function LegacyFunds({ onMoved }: { onMoved: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string[]>([]);
-  const [notPooled, setNotPooled] = useState(false);
+  const [result, setResult] = useState<MoveResult>("done");
+  const [limited, setLimited] = useState(false);
 
   const load = () =>
     session &&
@@ -34,11 +36,26 @@ export function LegacyFunds({ onMoved }: { onMoved: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.address]);
 
+  // Whether an earlier vault has a daily limit, to say what becomes of it.
+  useEffect(() => {
+    if (!info || vaults.length === 0) return;
+    let cancelled = false;
+    Promise.all(vaults.map((v) => readLimit(info, v.address)))
+      .then((all) => !cancelled && setLimited(all.some((l) => l.limits.length > 0)))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [info, vaults]);
+
   if (!session || !info || vaults.length === 0) {
     return done.length > 0 && info ? (
       <Alert kind="success" title="Moved">
         Your funds from before the update are in this vault now.{" "}
-        {notPooled && "Your pool share arrived as coins. If Earn does not show it, add it again under Swap, Provide liquidity. "}
+        {result === "notPooled" &&
+          "Your pool share arrived as coins. If Earn does not show it, add it again under Swap, Provide liquidity. "}
+        {result === "overLimit" &&
+          "Your daily limit came along, and your pool share is more than it lets out in a day, so it arrived as coins. Add it again under Swap, Provide liquidity, a part each day, or after raising the limit in Security. "}
         <ExplorerLink href={`${info.explorer}/tx/${done[done.length - 1]}`}>View transaction</ExplorerLink>
       </Alert>
     ) : null;
@@ -50,7 +67,7 @@ export function LegacyFunds({ onMoved }: { onMoved: () => void }) {
     setError(null);
     try {
       for (const v of vaults) {
-        const pooled = await moveLegacyVault(v, session.address, {
+        const ended = await moveLegacyVault(v, session.address, {
           run: async (action, signer) => {
             const res = await signOwnerAction({
               relayer,
@@ -67,9 +84,12 @@ export function LegacyFunds({ onMoved }: { onMoved: () => void }) {
           },
           balances: async (address) => (await relayer.account(address)).balances,
           shares: async (xlm, usdc) => (await relayer.depositQuote(xlm, usdc)).shares,
+          limit: (address) => readLimit(info, address),
+          movesFreely: (vault, to) => movesFreely(info, vault, to),
+          checkCode: (vault) => checkLegacyCode(info, vault),
           wait: (ms) => new Promise((r) => setTimeout(r, ms)),
         });
-        if (!pooled && mounted.current) setNotPooled(true);
+        if (ended !== "done" && mounted.current) setResult(ended);
       }
       onMoved();
       await load();
@@ -94,6 +114,7 @@ export function LegacyFunds({ onMoved }: { onMoved: () => void }) {
         .join(", ")}
       . Only your key can move it; one tap signs each step and brings it all here.
       {vaults.some(earns) && " Your pool share goes back into the pool from this vault, less the pool's usual 0.3% deposit fee."}
+      {limited && " Your daily limit does not hold this back: this vault gets the same limit first, then everything moves at once."}
       {error && <div className="legacy-error">{error}</div>}
       <div className="row">
         <Button busy={busy} disabled={offline || networkMismatch} onClick={() => void move()}>
