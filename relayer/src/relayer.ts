@@ -23,6 +23,7 @@ import {
   type DocumentRecordsResponse,
   type HealthResponse,
   type LegacyVaultsResponse,
+  type PoolShare,
   type OpenCall,
   type PlansResponse,
   type PricesResponse,
@@ -336,7 +337,11 @@ export class Relayer {
         invokeContract(factory, "account_of", [xdr.ScVal.scvBytes(Buffer.from(keyHashHex, "hex"))]),
       ).catch(() => undefined);
       if (!address) continue;
-      vaults.push({ address: String(address), balances: await this.balances(String(address)) });
+      const [balances, earn] = await Promise.all([
+        this.balances(String(address)),
+        this.features.swap ? this.poolShare(String(address)).catch(() => null) : null,
+      ]);
+      vaults.push({ address: String(address), balances, ...(earn && earn.shares !== "0" ? { earn } : {}) });
     }
     return { vaults };
   }
@@ -485,7 +490,8 @@ export class Relayer {
         parseAmount(action.shares);
         parseAmountOrZero(action.minXlm);
         parseAmountOrZero(action.minUsdc);
-        await this.requireVault(action.account);
+        // A vault of an earlier deployment may take its share out, to move it to its current vault.
+        if (!(await this.isLegacyVault(action.account))) await this.requireVault(action.account);
         return action.account;
       case "rotate":
         decodePublicKey(action.newPublicKey);
@@ -1243,17 +1249,21 @@ export class Relayer {
       feePerMille: SWAP_FEE_PER_MILLE,
     };
     if (typeof account === "string") {
-      const shares = BigInt(await this.view<bigint>(invokeContract(pool, "shares_of", [addr(account)])));
-      let withdraw = { XLM: "0", USDC: "0" };
-      if (shares > 0n) {
-        const [a, b] = await this.view<[bigint, bigint]>(
-          invokeContract(pool, "preview_withdraw", [nativeToScVal(shares, { type: "i128" })]),
-        );
-        withdraw = { XLM: BigInt(a).toString(), USDC: BigInt(b).toString() };
-      }
-      res.account = { address: account, shares: shares.toString(), withdraw };
+      const { shares, ...withdraw } = await this.poolShare(account);
+      res.account = { address: account, shares, withdraw };
     }
     return res;
+  }
+
+  /** An address's pool shares and what they would take out now. */
+  private async poolShare(account: string): Promise<PoolShare> {
+    const pool = this.deployment.swap!;
+    const shares = BigInt(await this.view<bigint>(invokeContract(pool, "shares_of", [addr(account)])));
+    if (shares <= 0n) return { shares: "0", XLM: "0", USDC: "0" };
+    const [a, b] = await this.view<[bigint, bigint]>(
+      invokeContract(pool, "preview_withdraw", [nativeToScVal(shares, { type: "i128" })]),
+    );
+    return { shares: shares.toString(), XLM: BigInt(a).toString(), USDC: BigInt(b).toString() };
   }
 
   /** Pool shares a deposit of these stroops would get right now. */

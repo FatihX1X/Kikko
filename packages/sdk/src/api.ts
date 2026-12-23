@@ -307,9 +307,17 @@ export interface LookupResponse {
   address: string | null;
 }
 
+/** A vault's part of the swap pool: its shares and what they would take out now, in stroops. */
+export interface PoolShare {
+  shares: string;
+  XLM: string;
+  USDC: string;
+}
+
 /** Vaults this key owns from earlier deployments, with what they still hold. */
 export interface LegacyVaultsResponse {
-  vaults: { address: string; balances: Record<TokenSymbol, string> }[];
+  /** `earn` is left out when the vault has nothing in the swap pool, or it could not be read. */
+  vaults: { address: string; balances: Record<TokenSymbol, string>; earn?: PoolShare }[];
 }
 
 export interface ActivityItem {

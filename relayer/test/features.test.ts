@@ -598,7 +598,7 @@ describe("repeating payments and limit orders", () => {
 describe("vaults from before an update", () => {
   const OLD = StrKey.encodeContract(Buffer.alloc(32, 2));
   const OLD_FACTORY = StrKey.encodeContract(Buffer.alloc(32, 1));
-  function relayer() {
+  function relayer(shares = 0n) {
     const r = new Relayer({ ...deployment(), legacyFactories: [OLD_FACTORY] }, Keypair.random(), { payers: 1, friendbotUrl: null });
     r.isKikkoAccount = async (a: string) => a === VAULT;
     (r as unknown as Record<string, unknown>).view = async (func: xdr.HostFunction) => {
@@ -606,6 +606,8 @@ describe("vaults from before an update", () => {
       if (fn === "is_account") return scValToNative(args[0]) === OLD;
       if (fn === "account_of") return OLD;
       if (fn === "balance") return 2_690_094_048n;
+      if (fn === "shares_of") return shares;
+      if (fn === "preview_withdraw") return [scValToNative(args[0]) * 2n, 9n];
       throw new Error(fn);
     };
     const hostFunction = (r as unknown as { hostFunction(a: unknown): Promise<{ func: xdr.HostFunction; signer: string }> })
@@ -619,6 +621,8 @@ describe("vaults from before an update", () => {
       vaults: [{ address: OLD, balances: { XLM: "2690094048", USDC: "2690094048", EURC: "2690094048" } }],
     });
     await expect(r.legacyVaults("nope")).rejects.toBeInstanceOf(BadRequest);
+    const inPool = await relayer(50n).r.legacyVaults("ab".repeat(32));
+    expect(inPool.vaults[0].earn).toEqual({ shares: "50", XLM: "100", USDC: "9" });
   });
 
   it("sponsors moving their funds into a current vault, and nothing else", async () => {
@@ -626,6 +630,13 @@ describe("vaults from before an update", () => {
     const move = { type: "transfer", token: "XLM", from: OLD, to: VAULT, amount: "100" };
     expect((await hostFunction(move)).signer).toBe(OLD);
     await expect(hostFunction({ ...move, to: Keypair.random().publicKey() })).rejects.toThrow(/current vault/);
+    // Its pool share can come out (to the old vault itself), but nothing new goes in.
+    const out = await hostFunction({ type: "removeLiquidity", account: OLD, shares: "50", minXlm: "1", minUsdc: "1" });
+    expect(out.signer).toBe(OLD);
+    expect(callOf(out.func).fn).toBe("withdraw");
+    await expect(
+      hostFunction({ type: "addLiquidity", account: OLD, amountXlm: "10", amountUsdc: "0", minShares: "1" }),
+    ).rejects.toBeInstanceOf(BadRequest);
     await expect(hostFunction({ type: "swap", account: OLD, tokenIn: "XLM", amountIn: "10", minOut: "1" })).rejects.toBeInstanceOf(BadRequest);
   });
 });
