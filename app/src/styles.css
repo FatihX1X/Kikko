@@ -939,6 +939,16 @@ textarea {
 .token-eurc {
   background: #1d4fa3;
 }
+.token-earn {
+  background: var(--pine-soft);
+  color: #fff;
+}
+.asset-amount.asset-pair {
+  display: flex;
+  flex-direction: column;
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
 .token-name {
   flex: 1;
   display: flex;
@@ -2460,6 +2470,9 @@ input[type="file"] {
 }
 .alloc-eurc {
   background: #1d4fa3;
+}
+.alloc-earn {
+  background: var(--pine-soft);
 }
 .assets {
   display: flex;

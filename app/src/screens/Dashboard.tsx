@@ -1,4 +1,4 @@
-import { keyHash, toHex, type ActivityItem, type RelayerInfo, type SecurityResponse, type TokenSymbol } from "@kikko/sdk";
+import { keyHash, toHex, type ActivityItem, type PoolShare, type RelayerInfo, type SecurityResponse, type TokenSymbol } from "@kikko/sdk";
 import { useContacts } from "../lib/contacts";
 import { CoinLogo } from "../components/CoinLogo";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -16,6 +16,7 @@ import {
 } from "../components/ui";
 import { relayer } from "../lib/config";
 import { LegacyFunds } from "../components/LegacyFunds";
+import { readEarn } from "../lib/earn";
 import { poolMove } from "../lib/swap";
 import { displayAmount, errorMessage, relativeTime, shortAddress } from "../lib/format";
 import { useMounted } from "../lib/useMounted";
@@ -296,8 +297,55 @@ function TokenRow({
   );
 }
 
-/** How the total splits between XLM and USDC, as one bar. */
-function Allocation({ values }: { values: [TokenSymbol, number][] }) {
+/** What the vault has in the swap pool, where it earns part of every swap's fee. */
+function EarnRow({ share, value, index }: { share: PoolShare; value: number | null; index: number }) {
+  return (
+    <div className="asset-row" style={{ animationDelay: `${index * 60}ms` }}>
+      <div className="asset-coin">
+        <span className="token-badge token-earn" aria-hidden="true">
+          <Icon name="spark" size={20} />
+        </span>
+        <div className="token-name">
+          <strong>Earn</strong>
+          <span>In the swap pool</span>
+        </div>
+      </div>
+      <span className="asset-price">–</span>
+      <span className="asset-amount asset-pair">
+        <span>{displayAmount(share.XLM, 2)} XLM</span>
+        <span>{displayAmount(share.USDC, 2)} USDC</span>
+      </span>
+      <span className="asset-value">{value !== null ? usd.format(value) : "–"}</span>
+    </div>
+  );
+}
+
+/**
+ * The vault's part of the swap pool, read again whenever `key` changes and
+ * every minute. Undefined while loading, null when it could not be read.
+ */
+function useEarn(info: RelayerInfo | null, address: string, key: string): PoolShare | null | undefined {
+  const [share, setShare] = useState<PoolShare | null | undefined>(undefined);
+  useEffect(() => {
+    if (!info) return;
+    let cancelled = false;
+    const load = () =>
+      readEarn(info, address)
+        .then((s) => !cancelled && setShare(s))
+        // Keep the last amount known over nothing.
+        .catch(() => !cancelled && setShare((s) => s ?? null));
+    void load();
+    const timer = setInterval(() => document.visibilityState === "visible" && void load(), 60_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [info, address, key]);
+  return share;
+}
+
+/** How the total splits between the coins and what earns in the pool, as one bar. */
+function Allocation({ values }: { values: [string, number][] }) {
   const parts = values.filter(([, v]) => v > 0);
   const sum = parts.reduce((a, [, v]) => a + v, 0);
   if (sum <= 0) return null;
@@ -357,7 +405,7 @@ function EarlierVault() {
   return (
     <Alert kind="info" title="Kikko has a safer vault for you">
       Vaults were rebuilt so that no single key at Kikko can change their code. Your own key stays the same, and your
-      funds are safe where they are. Open your new vault, then bring them over with one signature per coin. Your address
+      funds are safe where they are. Open your new vault, then bring everything over, including what you have in the swap pool. Your address
       changes: share the new one, and connect Claude and name your trusted people again.
       {error && <div className="legacy-error">{error}</div>}
       <div className="row">
@@ -396,11 +444,17 @@ export function Dashboard() {
   // The relayer answered and says this address is not a vault: a testnet reset wiped it.
   const vaultGone = !!data && !readOnly && data.isKikko === false;
 
+  const [moved, setMoved] = useState(0);
+  const earn = useEarn(info, address, `${moved}:${data ? Object.values(data.balances).join() : ""}`);
+  const earning = !!earn && BigInt(earn.shares) > 0n;
+
   const shownTokens: TokenSymbol[] = info?.tokens.EURC ? ["XLM", "USDC", "EURC"] : ["XLM", "USDC"];
   const values: [TokenSymbol, number][] =
     data && prices ? shownTokens.map((t) => [t, units(data.balances[t]) * (priceOf(t) ?? 0)]) : [];
-  // Shown once XLM and USDC are priced; a token without a price adds nothing.
-  const total = data && priceOf("XLM") !== null && priceOf("USDC") !== null ? values.reduce((a, [, v]) => a + v, 0) : null;
+  const priced = priceOf("XLM") !== null && priceOf("USDC") !== null;
+  const earnValue = earning && priced ? units(earn.XLM) * priceOf("XLM")! + units(earn.USDC) * priceOf("USDC")! : null;
+  // Shown once XLM and USDC are priced and the pool share is known; a token without a price adds nothing.
+  const total = data && priced && earn !== undefined ? values.reduce((a, [, v]) => a + v, 0) + (earnValue ?? 0) : null;
   const shownTotal = useCountUp(total);
   // The refresh icon turns only for a refresh the user asked for, not the quiet background one.
   const [manual, setManual] = useState(false);
@@ -434,11 +488,11 @@ export function Dashboard() {
             </div>
 
             <div className="hero-balance">
-              <span className="hero-label">Total balance</span>
+              <span className="hero-label">{earn === null ? "Balance without your pool share" : "Total balance"}</span>
               <span className="hero-total">
                 {shownTotal !== null ? (
                   usd.format(shownTotal)
-                ) : data ? (
+                ) : data && !(priced && earn === undefined) ? (
                   <span className="hero-total-tokens">
                     {displayAmount(data.balances.XLM ?? "0", 2)} XLM · {displayAmount(data.balances.USDC ?? "0", 2)} USDC
                   </span>
@@ -485,7 +539,12 @@ export function Dashboard() {
               </button>
             </Alert>
           )}
-          {!vaultGone && <LegacyFunds onMoved={() => void refresh()} />}
+          {!vaultGone && <LegacyFunds
+              onMoved={() => {
+                setMoved((n) => n + 1);
+                void refresh();
+              }}
+            />}
 
           <nav className="panel tiles" aria-label="Actions">
             <Action icon="send" label="Send" to="send" disabled={offline || vaultGone} />
@@ -521,11 +580,11 @@ export function Dashboard() {
             </div>
             {!vaultGone && (
               <>
-                <Allocation values={values} />
+                <Allocation values={earnValue !== null ? [...values, ["Earn", earnValue]] : values} />
                 <div className="assets" role="table" aria-label="Your tokens">
                   <div className="asset-row asset-head" role="row">
                     <span>Token</span>
-                    <span>Price</span>
+                    <span className="asset-price">Price</span>
                     <span>Amount</span>
                     <span>Value</span>
                   </div>
@@ -534,6 +593,7 @@ export function Dashboard() {
                   {info?.tokens.EURC && (
                     <TokenRow index={2} symbol="EURC" name="Euro Coin" amount={data ? (data.balances.EURC ?? "0") : undefined} price={priceOf("EURC")} />
                   )}
+                  {earning && <EarnRow index={3} share={earn} value={earnValue} />}
                 </div>
               </>
             )}

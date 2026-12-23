@@ -1,35 +1,32 @@
 import { useEffect, useState } from "react";
-import { TOKEN_SYMBOLS, type LegacyVaultsResponse, type TokenSymbol } from "@kikko/sdk";
+import { TOKEN_SYMBOLS } from "@kikko/sdk";
 import { useApp } from "../state";
 import { Alert, Button, ExplorerLink, Icon } from "./ui";
 import { relayer } from "../lib/config";
 import { displayAmount, errorMessage, shortAddress } from "../lib/format";
+import { earns, holdsAnything, moveLegacyVault, type LegacyVault } from "../lib/legacy";
 import { SentUnsure, signOwnerAction } from "../lib/signing";
 import { useMounted } from "../lib/useMounted";
 
-type Vault = LegacyVaultsResponse["vaults"][number];
-const TOKENS: readonly TokenSymbol[] = TOKEN_SYMBOLS;
-
-const hasFunds = (v: Vault) => TOKENS.some((t) => BigInt(v.balances[t] ?? "0") > 0n);
-
 /**
  * Kikko was redeployed: the same recovery phrase now opens a new vault, and
- * the vault made before the update still holds its funds. This offers to
- * move them over, signed with the same key.
+ * the vault made before the update still holds its funds, some of them maybe
+ * in the swap pool. This offers to move it all over, signed with the same key.
  */
 export function LegacyFunds({ onMoved }: { onMoved: () => void }) {
   const { session, info, offline, networkMismatch } = useApp();
   const mounted = useMounted();
-  const [vaults, setVaults] = useState<Vault[]>([]);
+  const [vaults, setVaults] = useState<LegacyVault[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string[]>([]);
+  const [notPooled, setNotPooled] = useState(false);
 
   const load = () =>
     session &&
     relayer
       .legacyVaults(session.keypair.publicKey)
-      .then((r) => mounted.current && setVaults(r.vaults.filter(hasFunds)))
+      .then((r) => mounted.current && setVaults(r.vaults.filter(holdsAnything)))
       .catch(() => undefined);
 
   useEffect(() => {
@@ -41,6 +38,7 @@ export function LegacyFunds({ onMoved }: { onMoved: () => void }) {
     return done.length > 0 && info ? (
       <Alert kind="success" title="Moved">
         Your funds from before the update are in this vault now.{" "}
+        {notPooled && "Your pool share arrived as coins. If Earn does not show it, add it again under Swap, Provide liquidity. "}
         <ExplorerLink href={`${info.explorer}/tx/${done[done.length - 1]}`}>View transaction</ExplorerLink>
       </Alert>
     ) : null;
@@ -52,21 +50,26 @@ export function LegacyFunds({ onMoved }: { onMoved: () => void }) {
     setError(null);
     try {
       for (const v of vaults) {
-        for (const token of TOKENS) {
-          const amount = v.balances[token];
-          if (!amount || BigInt(amount) <= 0n) continue;
-          const res = await signOwnerAction({
-            relayer,
-            action: { type: "transfer", token, from: v.address, to: session.address, amount },
-            signer: v.address,
-            keypair: session.keypair,
-            info,
-            beforeSign: () => {
-              if (!mounted.current) throw new Error("Cancelled");
-            },
-          });
-          if (mounted.current) setDone((d) => [...d, res.hash]);
-        }
+        const pooled = await moveLegacyVault(v, session.address, {
+          run: async (action, signer) => {
+            const res = await signOwnerAction({
+              relayer,
+              action,
+              signer,
+              keypair: session.keypair,
+              info,
+              beforeSign: () => {
+                if (!mounted.current) throw new Error("Cancelled");
+              },
+            });
+            if (mounted.current) setDone((d) => [...d, res.hash]);
+            return res;
+          },
+          balances: async (address) => (await relayer.account(address)).balances,
+          shares: async (xlm, usdc) => (await relayer.depositQuote(xlm, usdc)).shares,
+          wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+        });
+        if (!pooled && mounted.current) setNotPooled(true);
       }
       onMoved();
       await load();
@@ -84,9 +87,13 @@ export function LegacyFunds({ onMoved }: { onMoved: () => void }) {
       Kikko was updated and your recovery phrase now opens this new vault. Your earlier vault{" "}
       {vaults.map((v) => shortAddress(v.address, 6, 4)).join(", ")} still holds{" "}
       {vaults
-        .flatMap((v) => TOKENS.filter((t) => BigInt(v.balances[t] ?? "0") > 0n).map((t) => `${displayAmount(v.balances[t])} ${t}`))
-        .join(" and ")}
-      . Only your key can move it; one signature per token brings it here.
+        .flatMap((v) => [
+          ...TOKEN_SYMBOLS.filter((t) => BigInt(v.balances[t] ?? "0") > 0n).map((t) => `${displayAmount(v.balances[t])} ${t}`),
+          ...(v.earn && earns(v) ? [`${displayAmount(v.earn.XLM)} XLM + ${displayAmount(v.earn.USDC)} USDC in the swap pool`] : []),
+        ])
+        .join(", ")}
+      . Only your key can move it; one tap signs each step and brings it all here.
+      {vaults.some(earns) && " Your pool share goes back into the pool from this vault, less the pool's usual 0.3% deposit fee."}
       {error && <div className="legacy-error">{error}</div>}
       <div className="row">
         <Button busy={busy} disabled={offline || networkMismatch} onClick={() => void move()}>
