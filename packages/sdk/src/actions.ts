@@ -57,6 +57,7 @@ export function actionSigner(action: Action): string {
     case "cancelGuardiansChange":
     case "setBackup":
     case "upgradeVault":
+    case "upgradeLegacyVault":
     case "addRecurring":
     case "cancelRecurring":
     case "placeOrder":
@@ -225,6 +226,8 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
       return { contract: action.account, fn: "set_backup", args: [xdr.ScVal.scvBytes(fromBase64(action.data))] };
     case "upgradeVault":
       return { contract: action.account, fn: "upgrade", args: [bytes32(action.wasmHash)] };
+    case "upgradeLegacyVault":
+      return { contract: action.account, fn: "upgrade", args: [] };
     case "addRecurring": {
       const token = tokenContract(ctx, action.token);
       return {

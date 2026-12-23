@@ -39,5 +39,7 @@
   },
   "x402": {
     "payTo": "CBDPZ6IEVTY26ZGJNCEOWEHW5DLKN477FSNIQ565ADH62MRH42UXVFU4"
-  }
+  },
+  "legacyVaultCode": "a98e8383ae02ded4b8b56d5592d2954696fafbe6ae84315f038a93e215a2caf7",
+  "nextAccountWasmHash": "c09377c5a8a450bc83e718fe3fc81f3a12b83a49cb3b4cbc05a05cdbf97f5e45"
 }

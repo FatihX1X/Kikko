@@ -221,6 +221,8 @@ export class Relayer {
         ],
       ],
     ];
+    const legacyCode = this.deployment.legacyVaultCode;
+    if (legacyCode) groups.push(["code for earlier vaults", async () => [code(legacyCode)]]);
     if (this.deployment.admin) groups.push(["release admin", () => this.chain.contractKeys(this.deployment.admin!)]);
     if (this.features.records) groups.push(["records", () => this.chain.contractKeys(this.deployment.records!)]);
     if (this.features.swap) groups.push(["swap pool", () => this.chain.contractKeys(this.deployment.swap!)]);
@@ -563,6 +565,11 @@ export class Relayer {
         if (!HEX32.test(String(action.wasmHash))) throw new BadRequest("Invalid code hash");
         await this.requireVault(action.account);
         return action.account;
+      case "upgradeLegacyVault":
+        if (!this.deployment.legacyVaultCode || !(await this.isLegacyVault(action.account))) {
+          throw new BadRequest("Only a vault from before the update can take this code");
+        }
+        return action.account;
       case "addRecurring": {
         this.require("plans");
         this.checkToken(action.token);
@@ -879,6 +886,7 @@ export class Relayer {
       case "cancelRecovery":
       case "setBackup":
       case "upgradeVault":
+      case "upgradeLegacyVault":
         return note(action.account, "security", action.type);
       case "scheduleTransfer":
         return note(action.account, "security", `schedule-${String(returnValue ?? "")}`);

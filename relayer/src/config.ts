@@ -18,6 +18,8 @@ export interface Deployment {
    * owners; the relayer only sponsors moving their funds into a current vault.
    */
   legacyFactories?: string[];
+  /** The last code earlier vaults can take, to move past their daily limit (scripts/legacy-code.ts). */
+  legacyVaultCode?: string;
   accountWasmHash: string;
   /** Vault code announced on the factory that has not taken effect yet. */
   nextAccountWasmHash?: string;

@@ -626,7 +626,7 @@ describe("vaults from before an update", () => {
   });
 
   it("sponsors moving their funds into a current vault, and nothing else", async () => {
-    const { hostFunction } = relayer();
+    const { r, hostFunction } = relayer();
     const move = { type: "transfer", token: "XLM", from: OLD, to: VAULT, amount: "100" };
     expect((await hostFunction(move)).signer).toBe(OLD);
     await expect(hostFunction({ ...move, to: Keypair.random().publicKey() })).rejects.toThrow(/current vault/);
@@ -637,6 +637,11 @@ describe("vaults from before an update", () => {
     await expect(
       hostFunction({ type: "addLiquidity", account: OLD, amountXlm: "10", amountUsdc: "0", minShares: "1" }),
     ).rejects.toBeInstanceOf(BadRequest);
+    await expect(hostFunction({ type: "upgradeLegacyVault", account: OLD })).rejects.toBeInstanceOf(BadRequest);
+    r.deployment.legacyVaultCode = "ab".repeat(32);
+    const code = await hostFunction({ type: "upgradeLegacyVault", account: OLD });
+    expect([code.signer, callOf(code.func).fn, callOf(code.func).args]).toEqual([OLD, "upgrade", []]);
+    await expect(hostFunction({ type: "upgradeLegacyVault", account: VAULT })).rejects.toBeInstanceOf(BadRequest);
     await expect(hostFunction({ type: "swap", account: OLD, tokenIn: "XLM", amountIn: "10", minOut: "1" })).rejects.toBeInstanceOf(BadRequest);
   });
 });

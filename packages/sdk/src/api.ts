@@ -214,6 +214,16 @@ export type Action =
     }
   | {
       /**
+       * Vaults of an earlier deployment only: take the last code their factory
+       * offers, which lets them move to the owner's current vault without the
+       * daily limit in the way. Their old code cannot name the version in the
+       * signature, so check what the factory offers before signing.
+       */
+      type: "upgradeLegacyVault";
+      account: string;
+    }
+  | {
+      /**
        * Pay `amount` of `token` to `to` every `interval` seconds from
        * `firstAt`, `count` times (0: until cancelled). The vault pays each
        * one itself when it is due; nobody else can change it.
