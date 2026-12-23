@@ -52,7 +52,9 @@ export function actionSigner(action: Action): string {
     case "cancelTransfer":
     case "setGuardians":
     case "approveRecovery":
+    case "withdrawApproval":
     case "cancelRecovery":
+    case "cancelGuardiansChange":
     case "setBackup":
     case "upgradeVault":
     case "addRecurring":
@@ -213,12 +215,16 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
         fn: "approve_recovery",
         args: [address(action.account), bytes32(action.keyHash)],
       };
+    case "withdrawApproval":
+      return { contract: action.vault, fn: "withdraw_approval", args: [address(action.account)] };
+    case "cancelGuardiansChange":
+      return { contract: action.account, fn: "cancel_guardians_change", args: [] };
     case "cancelRecovery":
       return { contract: action.account, fn: "cancel_recovery", args: [] };
     case "setBackup":
       return { contract: action.account, fn: "set_backup", args: [xdr.ScVal.scvBytes(fromBase64(action.data))] };
     case "upgradeVault":
-      return { contract: action.account, fn: "upgrade", args: [] };
+      return { contract: action.account, fn: "upgrade", args: [bytes32(action.wasmHash)] };
     case "addRecurring": {
       const token = tokenContract(ctx, action.token);
       return {
@@ -259,6 +265,8 @@ export function openCall(call: OpenCall): ActionCall {
       return { contract: call.vault, fn: "execute_transfer", args: [u64(call.id)] };
     case "finish_guard_change":
       return { contract: call.vault, fn: "finish_guard_change", args: [] };
+    case "finish_guardians_change":
+      return { contract: call.vault, fn: "finish_guardians_change", args: [] };
     case "finish_recovery":
       return {
         contract: call.vault,

@@ -11,12 +11,16 @@ export interface Deployment {
   explorer: string;
   relayer: string;
   factory: string;
+  /** The multisig that decides about the factory's changes. The relayer's key is not one of its signers. */
+  admin?: string;
   /**
    * Factories of earlier deployments. Their vaults still belong to their
    * owners; the relayer only sponsors moving their funds into a current vault.
    */
   legacyFactories?: string[];
   accountWasmHash: string;
+  /** Vault code announced on the factory that has not taken effect yet. */
+  nextAccountWasmHash?: string;
   tokens: Record<TokenSymbol, string>;
   usdcIssuer: string;
   /** Issuer of each classic asset behind a token (none for XLM). */
@@ -61,4 +65,19 @@ export function loadRelayerKey(): Keypair {
   const secret = process.env.RELAYER_SECRET;
   if (!secret) throw new Error("RELAYER_SECRET is not set (see relayer/.env.example)");
   return Keypair.fromSecret(secret);
+}
+
+/**
+ * The secret the Claude sign-in's strings are sealed with. It is its own
+ * random value, never derived from the fee payer's Ed25519 key: that key's
+ * public half is on-chain, so a quantum computer could work the secret out.
+ * Null when not set; Kikko for Claude is then off.
+ */
+export function loadTokenSecret(): Uint8Array | null {
+  const text = process.env.CLAUDE_TOKEN_SECRET?.trim();
+  if (!text) return null;
+  if (text === process.env.RELAYER_SECRET?.trim()) throw new Error("CLAUDE_TOKEN_SECRET must not be the relayer's key");
+  const secret = Buffer.from(text, "base64url");
+  if (secret.length < 32) throw new Error("CLAUDE_TOKEN_SECRET must be at least 32 random bytes in base64url");
+  return secret;
 }

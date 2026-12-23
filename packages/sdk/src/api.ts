@@ -162,7 +162,11 @@ export type Action =
     }
   | { type: "cancelTransfer"; account: string; /** Scheduled transfer id, integer string. */ id: string }
   | {
-      /** Name the guardians (Kikko vaults) who can together hand the vault to a new key. */
+      /**
+       * Name the guardians (Kikko vaults) who can together hand the vault to
+       * a new key. Changing or removing them, or naming the first ones while a
+       * guard is on, waits before it applies.
+       */
       type: "setGuardians";
       account: string;
       /** Empty turns recovery off. */
@@ -179,7 +183,18 @@ export type Action =
       /** Hex sha256 of the new ML-DSA-65 public key. */
       keyHash: string;
     }
-  | { type: "cancelRecovery"; account: string }
+  | {
+      /** A guardian (`account`) takes back their approval for `vault`. */
+      type: "withdrawApproval";
+      account: string;
+      vault: string;
+    }
+  | {
+      /** Stop a recovery one guardian alone could start. Where two or more must agree, only they can. */
+      type: "cancelRecovery";
+      account: string;
+    }
+  | { type: "cancelGuardiansChange"; account: string }
   | {
       /** Store the passkey-encrypted recovery phrase on the vault; "" removes it. */
       type: "setBackup";
@@ -188,9 +203,14 @@ export type Action =
       data: string;
     }
   | {
-      /** Move the vault to the account code its factory deploys now. */
+      /**
+       * Move the vault to the account code with this hash. The signature
+       * covers the hash, and the vault only takes code its factory offers.
+       */
       type: "upgradeVault";
       account: string;
+      /** Hex sha256 of the code. */
+      wasmHash: string;
     }
   | {
       /**
@@ -236,6 +256,7 @@ export type Action =
 export type OpenCall =
   | { fn: "execute_transfer"; vault: string; /** Integer string. */ id: string }
   | { fn: "finish_guard_change"; vault: string }
+  | { fn: "finish_guardians_change"; vault: string }
   | { fn: "finish_recovery"; vault: string; /** Base64 ML-DSA-65 public key. */ newPublicKey: string }
   | { fn: "pay_recurring"; vault: string; /** Integer string. */ id: string }
   | { fn: "fill_order"; vault: string; /** Integer string. */ id: string };
@@ -536,13 +557,45 @@ export interface SecurityResponse {
   guardChange: { limits: GuardLimitInfo[]; delay: number; readyAt: number } | null;
   scheduled: ScheduledTransferInfo[];
   guardians: { guardians: string[]; threshold: number; delay: number } | null;
+  /** New guardians waiting to apply; `guardians` empty means recovery turns off. */
+  guardiansChange: { guardians: string[]; threshold: number; delay: number; readyAt: number } | null;
   /** Which key (hex hash) each guardian has approved. */
   votes: { guardian: string; keyHash: string }[];
   /** A recovery that has enough approvals and is waiting. */
   recovery: { keyHash: string; readyAt: number } | null;
+  /** True while a recovery two or more guardians agreed on is under way: the vault signs nothing until it ends. */
+  locked: boolean;
+  /** Whether changes of guardians wait and approvals can be taken back; false for older vault code. */
+  changesWait: boolean;
   hasBackup: boolean;
   /** False when the factory offers newer vault code (see the upgradeVault action). */
   upToDate: boolean;
+  /** Hex hash of the vault code the factory offers now; null when it could not be read. */
+  offeredCode: string | null;
+}
+
+/**
+ * Who can change the code new vaults get, and what is about to change. The
+ * admin is an N-of-M ML-DSA-65 multisig; a change waits `delay` seconds
+ * after it is announced on-chain.
+ */
+export interface ReleaseResponse {
+  factory: string;
+  /** The multisig (a Kikko treasury) that decides. */
+  admin: string;
+  threshold: number;
+  /** How many keys the admin has. */
+  signers: number;
+  /** Seconds a change waits. */
+  delay: number;
+  /** Hex hash of the code new vaults get. */
+  accountWasmHash: string;
+  /** The relayer's clock, Unix seconds. */
+  now: number;
+  pending:
+    | { kind: "code"; wasmHash: string; readyAt: number }
+    | { kind: "admin"; admin: string; readyAt: number }
+    | null;
 }
 
 export interface RecurringInfo {

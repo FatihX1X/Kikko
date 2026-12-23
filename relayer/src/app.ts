@@ -91,6 +91,7 @@ export function createApp(relayer: Relayer, opts: { mcp?: McpOptions } = {}) {
   app.post("/api/deploy", deployLimit, handle((req) => relayer.deploy(req.body?.publicKey)));
   app.get("/api/agents/:vault", readLimit, handle((req) => relayer.agents(String(req.params.vault))));
   app.get("/api/vault/:vault/security", readLimit, handle((req) => relayer.security(String(req.params.vault))));
+  app.get("/api/release", readLimit, handle(() => relayer.release()));
   app.get("/api/vault/:vault/backup", readLimit, handle((req) => relayer.backup(String(req.params.vault))));
   app.get("/api/vault/:vault/plans", readLimit, handle((req) => relayer.plans(String(req.params.vault))));
   // GET for the scheduled job, POST for apps.

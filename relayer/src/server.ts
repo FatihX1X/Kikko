@@ -1,6 +1,7 @@
+import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./app.js";
-import { loadDeployment, loadRelayerKey } from "./config.js";
+import { loadDeployment, loadRelayerKey, loadTokenSecret } from "./config.js";
 import { Relayer } from "./relayer.js";
 import { storesFromEnv } from "./stores.js";
 
@@ -20,9 +21,15 @@ const relayer = new Relayer(deployment, key, {
 // Log and keep serving: a background job failing must not take the API down.
 process.on("unhandledRejection", (e) => console.error("[relayer] unhandled rejection:", e));
 
+let tokenSecret = loadTokenSecret();
+if (!tokenSecret) {
+  tokenSecret = randomBytes(32);
+  console.log("[relayer] CLAUDE_TOKEN_SECRET is not set: Claude connections last until this process stops");
+}
+
 await relayer.start();
 const server = createApp(relayer, {
-  mcp: { secret: key.rawSecretKey(), appUrl: process.env.KIKKO_APP_URL, publicUrl: process.env.KIKKO_RELAYER_PUBLIC_URL },
+  mcp: { secret: tokenSecret, appUrl: process.env.KIKKO_APP_URL, publicUrl: process.env.KIKKO_RELAYER_PUBLIC_URL },
 }).listen(port, () => {
   console.log(`Kikko relayer listening on http://localhost:${port}`);
 });

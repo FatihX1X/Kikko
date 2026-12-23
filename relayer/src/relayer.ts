@@ -30,6 +30,7 @@ import {
   type Proposal,
   type RelayerFeatures,
   type RelayerInfo,
+  type ReleaseResponse,
   type SecurityResponse,
   type SubmitResponse,
   type SwapQuoteResponse,
@@ -219,6 +220,7 @@ export class Relayer {
         ],
       ],
     ];
+    if (this.deployment.admin) groups.push(["release admin", () => this.chain.contractKeys(this.deployment.admin!)]);
     if (this.features.records) groups.push(["records", () => this.chain.contractKeys(this.deployment.records!)]);
     if (this.features.swap) groups.push(["swap pool", () => this.chain.contractKeys(this.deployment.swap!)]);
     for (const [name, keys] of groups) {
@@ -542,9 +544,17 @@ export class Relayer {
         await this.requireVault(action.vault);
         await this.requireVault(action.account);
         return action.account;
+      case "withdrawApproval":
+        await this.requireVault(action.vault);
+        await this.requireVault(action.account);
+        return action.account;
       case "cancelGuardChange":
+      case "cancelGuardiansChange":
       case "cancelRecovery":
+        await this.requireVault(action.account);
+        return action.account;
       case "upgradeVault":
+        if (!HEX32.test(String(action.wasmHash))) throw new BadRequest("Invalid code hash");
         await this.requireVault(action.account);
         return action.account;
       case "addRecurring": {
@@ -859,6 +869,7 @@ export class Relayer {
       case "setGuard":
       case "cancelGuardChange":
       case "setGuardians":
+      case "cancelGuardiansChange":
       case "cancelRecovery":
       case "setBackup":
       case "upgradeVault":
@@ -875,6 +886,8 @@ export class Relayer {
         return note(action.account, "security", `cancel-${action.id}`);
       case "approveRecovery":
         return note(action.account, "security", `approve-${action.vault}`);
+      case "withdrawApproval":
+        return note(action.account, "security", `withdraw-${action.vault}`);
       case "addAgent":
         return note(action.account, "agent_added");
       case "revokeAgent":
@@ -1264,11 +1277,16 @@ export class Relayer {
   async security(vault: string): Promise<SecurityResponse> {
     await this.requireVault(vault);
     const call = (fn: string) => this.view<unknown>(invokeContract(vault, fn, []));
-    const [guard, change, scheduled, guardians, votes, recovery, backup, code] = await Promise.all([
+    const [guard, change, scheduled, guardians, nextGuardians, votes, recovery, backup, code] = await Promise.all([
       call("guard") as Promise<RawGuardInfo>,
       call("guard_change") as Promise<RawGuardChange | undefined>,
       call("scheduled") as Promise<RawScheduled[]>,
       call("guardians") as Promise<RawGuardians | undefined>,
+      // Vault code from before changes of guardians waited has no such call.
+      (call("guardians_change") as Promise<RawGuardiansChange | undefined>).then(
+        (c) => ({ supported: true, change: c }),
+        () => ({ supported: false, change: undefined }),
+      ),
       call("recovery_votes") as Promise<Map<string, Uint8Array> | Record<string, Uint8Array>>,
       call("recovery") as Promise<RawRecovery | undefined>,
       call("backup") as Promise<Uint8Array | undefined>,
@@ -1289,7 +1307,14 @@ export class Relayer {
     const now = Math.floor(Date.now() / 1000);
     // A finished 24 hours counts as nothing spent, as the contract will count it.
     const periodOver = now >= Number(guard.period_start) + 24 * 60 * 60;
-    const voteEntries = votes instanceof Map ? [...votes.entries()] : Object.entries(votes ?? {});
+    const voteEntries = (votes instanceof Map ? [...votes.entries()] : Object.entries(votes ?? {})).map(([guardian, hash]) => ({
+      guardian: String(guardian),
+      keyHash: toHex(new Uint8Array(hash)),
+    }));
+    const recoveryKey = recovery ? toHex(new Uint8Array(recovery.key_hash)) : null;
+    // As the contract decides it: two or more guardians were needed and enough still agree.
+    const backing = voteEntries.filter((v) => v.keyHash === recoveryKey && guardians?.guardians.map(String).includes(v.guardian)).length;
+    const locked = nextGuardians.supported && !!recovery && !!guardians && guardians.threshold >= 2 && backing >= guardians.threshold;
     return {
       vault,
       now,
@@ -1311,24 +1336,70 @@ export class Relayer {
       guardians: guardians
         ? { guardians: guardians.guardians.map(String), threshold: guardians.threshold, delay: Number(guardians.delay) }
         : null,
-      votes: voteEntries.map(([guardian, hash]) => ({ guardian: String(guardian), keyHash: toHex(new Uint8Array(hash)) })),
-      recovery: recovery ? { keyHash: toHex(new Uint8Array(recovery.key_hash)), readyAt: Number(recovery.ready_at) } : null,
+      guardiansChange: nextGuardians.change
+        ? {
+            guardians: nextGuardians.change.guardians.map(String),
+            threshold: nextGuardians.change.threshold,
+            delay: Number(nextGuardians.change.delay),
+            readyAt: Number(nextGuardians.change.ready_at),
+          }
+        : null,
+      votes: voteEntries,
+      recovery: recovery ? { keyHash: recoveryKey!, readyAt: Number(recovery.ready_at) } : null,
+      locked,
+      changesWait: nextGuardians.supported,
       hasBackup: !!backup && backup.length > 0,
       upToDate: code ? code[0] === toHex(new Uint8Array(code[1])) : true,
+      offeredCode: code ? toHex(new Uint8Array(code[1])) : null,
+    };
+  }
+
+  /** Who can change the code new vaults get, and what is about to change. */
+  async release(): Promise<ReleaseResponse> {
+    const factory = this.deployment.factory;
+    const read = <T>(fn: string) => this.view<T>(invokeContract(factory, fn, []));
+    const [admin, delay, wasm, pending] = await Promise.all([
+      read<string>("admin"),
+      read<bigint>("delay"),
+      read<Uint8Array>("account_wasm"),
+      read<{ change: [string, Uint8Array | string]; ready_at: bigint } | undefined>("pending_change"),
+    ]);
+    const [threshold, signers] = await Promise.all([
+      this.view<number>(invokeContract(admin, "threshold", [])),
+      this.view<unknown[]>(invokeContract(admin, "signers", [])),
+    ]);
+    const change = (): ReleaseResponse["pending"] => {
+      if (!pending) return null;
+      const [kind, value] = pending.change;
+      const readyAt = Number(pending.ready_at);
+      return kind === "Admin"
+        ? { kind: "admin", admin: String(value), readyAt }
+        : { kind: "code", wasmHash: toHex(new Uint8Array(value as Uint8Array)), readyAt };
+    };
+    return {
+      factory,
+      admin,
+      threshold,
+      signers: signers.length,
+      delay: Number(delay),
+      accountWasmHash: toHex(new Uint8Array(wasm)),
+      now: Math.floor(Date.now() / 1000),
+      pending: change(),
     };
   }
 
   /** A vault's passkey-encrypted backup. */
   async backup(vault: string): Promise<BackupResponse> {
     if (!StrKey.isValidContract(vault)) throw new BadRequest("Invalid vault");
-    await this.requireVault(vault);
+    // A passkey names the vault it was made for, which may be from an earlier deployment.
+    if (!(await this.isLegacyVault(vault))) await this.requireVault(vault);
     const data = await this.view<Uint8Array | undefined>(invokeContract(vault, "backup", []));
     return { data: data && data.length > 0 ? Buffer.from(data).toString("base64") : null };
   }
 
   /**
-   * Submits a vault call anyone may make: a scheduled send or guard change
-   * whose wait is over, or a recovery the guardians approved. The contract
+   * Submits a vault call anyone may make: a scheduled send, or a change of
+   * guard or guardians, whose wait is over, or a recovery the guardians approved. The contract
    * checks the wait and the approvals; no signature is involved.
    */
   async runOpen(call: OpenCall): Promise<SubmitResponse> {
@@ -1337,6 +1408,7 @@ export class Relayer {
         parseU64(call.id, "Invalid scheduled send");
         break;
       case "finish_guard_change":
+      case "finish_guardians_change":
         break;
       case "finish_recovery":
         decodePublicKey(call.newPublicKey);
@@ -1363,8 +1435,8 @@ export class Relayer {
       await this.note("recovery", () =>
         this.activityStore.add(call.vault, { ...base, id: activityId(sent.hash, "recovered", null), kind: "recovered" }),
       );
-    } else if (call.fn === "finish_guard_change") {
-      await this.note("guard change", () =>
+    } else if (call.fn === "finish_guard_change" || call.fn === "finish_guardians_change") {
+      await this.note("security change", () =>
         this.activityStore.add(call.vault, { ...base, id: activityId(sent.hash, "security", call.fn), kind: "security" }),
       );
     }
@@ -1555,6 +1627,10 @@ interface RawGuardians {
   guardians: string[];
   threshold: number;
   delay: bigint;
+}
+
+interface RawGuardiansChange extends RawGuardians {
+  ready_at: bigint;
 }
 
 interface RawRecovery {

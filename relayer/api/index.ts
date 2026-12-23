@@ -4,7 +4,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import deployment from "../../deployments/testnet.json" with { type: "json" };
 import { createApp } from "../src/app.js";
-import { loadRelayerKey } from "../src/config.js";
+import { loadRelayerKey, loadTokenSecret } from "../src/config.js";
 import { Relayer } from "../src/relayer.js";
 import { storesFromEnv } from "../src/stores.js";
 
@@ -25,8 +25,12 @@ const relayer = new Relayer(deployment, key, {
 process.on("unhandledRejection", (e) => console.error("[relayer] unhandled rejection:", e));
 
 // Kikko for Claude lives at /mcp: https://kikko-relayer.vercel.app/mcp
+const tokenSecret = loadTokenSecret();
+if (!tokenSecret) console.error("[relayer] CLAUDE_TOKEN_SECRET is not set: Kikko for Claude is off");
 const app = createApp(relayer, {
-  mcp: { secret: key.rawSecretKey(), appUrl: process.env.KIKKO_APP_URL, publicUrl: process.env.KIKKO_RELAYER_PUBLIC_URL },
+  mcp: tokenSecret
+    ? { secret: tokenSecret, appUrl: process.env.KIKKO_APP_URL, publicUrl: process.env.KIKKO_RELAYER_PUBLIC_URL }
+    : undefined,
 });
 // Funds the payers once per instance; the background jobs then run while it stays warm.
 const ready = relayer.start().catch((e) => console.error("[relayer] start failed:", e));

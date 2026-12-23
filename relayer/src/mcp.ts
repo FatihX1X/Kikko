@@ -55,7 +55,7 @@ interface CodeGrant extends Grant {
 }
 
 export interface McpOptions {
-  /** Secret the sealed strings are derived from (the relayer key's raw secret). */
+  /** Secret the sealed strings are derived from (CLAUDE_TOKEN_SECRET); never the relayer's key. */
   secret: Uint8Array;
   /** Wallet address for the Allow screen; defaults by host. */
   appUrl?: string;

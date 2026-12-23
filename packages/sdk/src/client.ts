@@ -15,6 +15,7 @@ import type {
   Proposal,
   ProposalsResponse,
   RelayerInfo,
+  ReleaseResponse,
   SecurityResponse,
   SubmitResponse,
   SwapQuoteResponse,
@@ -181,6 +182,11 @@ export class RelayerClient {
   /** A vault's waiting period, scheduled sends, guardians and recovery. */
   security(vault: string) {
     return this.request<SecurityResponse>(`/api/vault/${encodeURIComponent(vault)}/security`);
+  }
+
+  /** Who can change the code new vaults get, and what is about to change. */
+  release() {
+    return this.request<ReleaseResponse>("/api/release");
   }
 
   /** A vault's repeating payments and limit orders. */

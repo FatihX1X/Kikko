@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:cr
 
 /**
  * Encrypts small JSON values into URL-safe strings that only this relayer can
- * open (AES-256-GCM, key derived from the relayer's secret). The sign-in for
+ * open (AES-256-GCM, key derived from a secret of its own). The sign-in for
  * Claude keeps all of its state in such strings, so it needs no database:
  * client ids, sign-in requests, codes and tokens are all sealed.
  */

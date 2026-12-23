@@ -337,6 +337,11 @@ describe("vault security", () => {
     expect(callOf(guardians.func).fn).toBe("set_guardians");
     const approve = await hostFunction({ type: "approveRecovery", account: GUARDIAN, vault: VAULT, keyHash: "ab".repeat(32) });
     expect(approve.signer).toBe(GUARDIAN);
+    const withdraw = await hostFunction({ type: "withdrawApproval", account: GUARDIAN, vault: VAULT });
+    expect(withdraw.signer).toBe(GUARDIAN);
+    expect(callOf(withdraw.func).fn).toBe("withdraw_approval");
+    const cancel = await hostFunction({ type: "cancelGuardiansChange", account: VAULT });
+    expect(callOf(cancel.func).fn).toBe("cancel_guardians_change");
     const backup = await hostFunction({ type: "setBackup", account: VAULT, data: toBase64(new Uint8Array(61)) });
     expect(callOf(backup.func).fn).toBe("set_backup");
   });
@@ -357,8 +362,11 @@ describe("vault security", () => {
       { type: "setGuardians", account: VAULT, guardians: [TREASURY], threshold: 1, delay: 3600 },
       { type: "approveRecovery", account: GUARDIAN, vault: TREASURY, keyHash: "ab".repeat(32) },
       { type: "approveRecovery", account: GUARDIAN, vault: VAULT, keyHash: "xyz" },
+      { type: "withdrawApproval", account: GUARDIAN, vault: TREASURY },
       { type: "setBackup", account: VAULT, data: toBase64(new Uint8Array(257)) },
-      { type: "upgradeVault", account: TREASURY },
+      { type: "upgradeVault", account: TREASURY, wasmHash: "ab".repeat(32) },
+      { type: "upgradeVault", account: VAULT },
+      { type: "upgradeVault", account: VAULT, wasmHash: "xyz" },
     ];
     for (const action of bad) {
       await expect(hostFunction(action), JSON.stringify(action).slice(0, 90)).rejects.toBeInstanceOf(BadRequest);
@@ -371,6 +379,7 @@ describe("vault security", () => {
     await expect(r.runOpen({ fn: "execute_transfer", vault: VAULT, id: "x" })).rejects.toBeInstanceOf(BadRequest);
     await expect(r.runOpen({ fn: "finish_recovery", vault: VAULT, newPublicKey: "AAAA" })).rejects.toBeInstanceOf(BadRequest);
     await expect(r.runOpen({ fn: "finish_guard_change", vault: TREASURY })).rejects.toBeInstanceOf(BadRequest);
+    await expect(r.runOpen({ fn: "finish_guardians_change", vault: TREASURY })).rejects.toBeInstanceOf(BadRequest);
   });
 
   it("reports the vault's security state", async () => {
@@ -398,8 +407,82 @@ describe("vault security", () => {
     expect(s.recovery?.keyHash).toBe("ab".repeat(32));
     expect(s.hasBackup).toBe(true);
     expect(s.upToDate).toBe(true);
+    expect(s.offeredCode).toBe("01".repeat(32));
     r.chain.contractWasmHash = async () => "02".repeat(32);
     expect((await r.security(VAULT)).upToDate).toBe(false);
+  });
+
+  it("signs an update for one exact version of the code", async () => {
+    const { hostFunction } = vaultRelayer();
+    const { func, signer } = await hostFunction({ type: "upgradeVault", account: VAULT, wasmHash: "ab".repeat(32) });
+    expect(signer).toBe(VAULT);
+    const { fn, args } = callOf(func);
+    expect(fn).toBe("upgrade");
+    expect(args.map(bytesHex)).toEqual(["ab".repeat(32)]);
+  });
+
+  it("reports who can change the vault code and what is waiting", async () => {
+    const { r } = vaultRelayer();
+    let pending: unknown = undefined;
+    (r as unknown as Record<string, unknown>).view = async (func: xdr.HostFunction) => {
+      const { fn } = callOf(func);
+      if (fn === "admin") return TREASURY;
+      if (fn === "delay") return 86_400n;
+      if (fn === "account_wasm") return Buffer.alloc(32, 1);
+      if (fn === "pending_change") return pending;
+      if (fn === "threshold") return 2;
+      if (fn === "signers") return [1, 2, 3];
+      throw new Error(fn);
+    };
+    expect(await r.release()).toMatchObject({
+      admin: TREASURY,
+      threshold: 2,
+      signers: 3,
+      delay: 86_400,
+      accountWasmHash: "01".repeat(32),
+      pending: null,
+    });
+    pending = { change: ["AccountWasm", Buffer.alloc(32, 2)], ready_at: 1_800_000_000n };
+    expect((await r.release()).pending).toEqual({ kind: "code", wasmHash: "02".repeat(32), readyAt: 1_800_000_000 });
+    pending = { change: ["Admin", VAULT], ready_at: 5n };
+    expect((await r.release()).pending).toEqual({ kind: "admin", admin: VAULT, readyAt: 5 });
+  });
+
+  it("reports a lock and a waiting change of guardians, and copes with older vault code", async () => {
+    const { r } = vaultRelayer();
+    const OTHER = StrKey.encodeContract(Buffer.alloc(32, 4));
+    const key = Buffer.alloc(32, 0xab);
+    let threshold = 2;
+    let votes = new Map([[GUARDIAN, key], [OTHER, key]]);
+    let old = false;
+    (r as unknown as Record<string, unknown>).view = async (func: xdr.HostFunction) => {
+      const { fn } = callOf(func);
+      if (fn === "guard") return { limits: [], delay: 0n, period_start: 0n, spent: [] };
+      if (fn === "scheduled") return [];
+      if (fn === "guardians") return { guardians: [GUARDIAN, OTHER], threshold, delay: 3600n };
+      if (fn === "guardians_change") {
+        if (old) throw new Error("no such function");
+        return { guardians: [], threshold: 0, delay: 0n, ready_at: 99n };
+      }
+      if (fn === "recovery_votes") return votes;
+      if (fn === "recovery") return { key_hash: key, ready_at: 100n };
+      if (fn === "account_wasm") return key;
+      return undefined;
+    };
+    r.chain.contractWasmHash = async () => "ab".repeat(32);
+    expect(await r.security(VAULT)).toMatchObject({
+      locked: true,
+      changesWait: true,
+      guardiansChange: { guardians: [], threshold: 0, delay: 0, readyAt: 99 },
+    });
+    votes = new Map([[GUARDIAN, key], [OTHER, Buffer.alloc(32, 1)]]);
+    expect((await r.security(VAULT)).locked).toBe(false);
+    threshold = 1;
+    expect((await r.security(VAULT)).locked).toBe(false);
+    votes = new Map([[GUARDIAN, key], [OTHER, key]]);
+    threshold = 2;
+    old = true;
+    expect(await r.security(VAULT)).toMatchObject({ locked: false, changesWait: false, guardiansChange: null });
   });
 
   it("explains security errors", () => {
@@ -407,6 +490,7 @@ describe("vault security", () => {
     expect(simulationMessage("HostError: Error(Contract, #119)")).toMatch(/waiting period is on/);
     expect(simulationMessage("HostError: Error(Contract, #115)")).toMatch(/not over/);
     expect(simulationMessage("HostError: Error(Contract, #122)")).toMatch(/trusted people/);
+    expect(simulationMessage("HostError: Error(Contract, #133)")).toMatch(/locked/);
   });
 });
 

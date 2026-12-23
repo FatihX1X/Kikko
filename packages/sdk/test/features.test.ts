@@ -283,9 +283,11 @@ describe("action checks", () => {
     { type: "cancelTransfer", account: VAULT, id: "3" },
     { type: "setGuardians", account: VAULT, guardians: [TREASURY], threshold: 1, delay: 3600 },
     { type: "approveRecovery", account: TREASURY, vault: VAULT, keyHash: "ab".repeat(32) },
+    { type: "withdrawApproval", account: TREASURY, vault: VAULT },
     { type: "cancelRecovery", account: VAULT },
+    { type: "cancelGuardiansChange", account: VAULT },
     { type: "setBackup", account: VAULT, data: toBase64Key(new Uint8Array(61).fill(7)) },
-    { type: "upgradeVault", account: VAULT },
+    { type: "upgradeVault", account: VAULT, wasmHash: "cd".repeat(32) },
   ];
 
   function entryOf(action: Action, opts: { signer?: string; sub?: boolean } = {}) {
@@ -359,6 +361,7 @@ describe("action checks", () => {
     const pk = toBase64Key(keypairFromSeed(seed(5)).publicKey);
     expect(openCall({ fn: "execute_transfer", vault: VAULT, id: "4" })).toMatchObject({ contract: VAULT, fn: "execute_transfer" });
     expect(openCall({ fn: "finish_guard_change", vault: VAULT }).args).toHaveLength(0);
+    expect(openCall({ fn: "finish_guardians_change", vault: VAULT })).toMatchObject({ contract: VAULT, fn: "finish_guardians_change", args: [] });
     const finish = openCall({ fn: "finish_recovery", vault: VAULT, newPublicKey: pk });
     expect(finish.fn).toBe("finish_recovery");
     expect((scValToNative(finish.args[0]) as Uint8Array).length).toBe(1952);
