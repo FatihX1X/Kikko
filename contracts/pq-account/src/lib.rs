@@ -23,6 +23,8 @@
 //! repeating payments and swap limit orders that run without the owner.
 #![no_std]
 
+#[cfg(feature = "moving")]
+mod moving;
 mod plans;
 mod security;
 pub use plans::*;
@@ -667,6 +669,8 @@ impl CustomAccountInterface for PqAccount {
 
 #[cfg(test)]
 mod test;
+#[cfg(all(test, feature = "moving"))]
+mod moving_test;
 #[cfg(test)]
 mod security_test;
 #[cfg(test)]

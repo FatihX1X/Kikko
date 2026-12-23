@@ -270,7 +270,7 @@ fn check_guard(guard: &Guard) -> Result<(), AccountError> {
 
 /// Whether `new` is at least as strict as `old`: no shorter delay, and no
 /// guarded token left out or given a larger allowance.
-fn at_least_as_strict(new: &Option<Guard>, old: &Guard) -> bool {
+pub(crate) fn at_least_as_strict(new: &Option<Guard>, old: &Guard) -> bool {
     let Some(new) = new else { return false };
     if new.delay < old.delay {
         return false;
@@ -294,13 +294,37 @@ fn guard_after(change: &GuardChange) -> Option<Guard> {
     }
 }
 
+/// Puts a guard in place. What already left in the current 24 hours stays
+/// counted per token: otherwise setting the same guard again would hand out
+/// a fresh allowance each time.
 fn apply_guard(env: &Env, guard: Option<Guard>) {
     let storage = env.storage().instance();
     match guard {
-        Some(g) => storage.set(&DataKey::Guard, &g),
-        None => storage.remove(&DataKey::Guard),
+        Some(new) => {
+            let spend = guard_of(env).map(|old| {
+                let so_far = current_spend(env, &old);
+                let mut spent = zeros(env, new.limits.len());
+                for (i, limit) in new.limits.iter().enumerate() {
+                    if let Some(was) = old.limits.iter().position(|o| o.token == limit.token) {
+                        spent.set(i as u32, so_far.spent.get_unchecked(was as u32));
+                    }
+                }
+                GuardSpend {
+                    period_start: so_far.period_start,
+                    spent,
+                }
+            });
+            match spend {
+                Some(spend) => storage.set(&DataKey::GuardSpend, &spend),
+                None => storage.remove(&DataKey::GuardSpend),
+            }
+            storage.set(&DataKey::Guard, &new);
+        }
+        None => {
+            storage.remove(&DataKey::Guard);
+            storage.remove(&DataKey::GuardSpend);
+        }
     }
-    storage.remove(&DataKey::GuardSpend);
     storage.remove(&DataKey::GuardChange);
 }
 
@@ -339,6 +363,10 @@ pub(crate) fn charge_guard(env: &Env, contexts: &Vec<Context>) -> Result<(), Acc
     let mut spend = current_spend(env, &guard);
     let mut charged = false;
     for ctx in contexts.iter() {
+        #[cfg(feature = "moving")]
+        if crate::moving::moves_to_successor(env, &ctx, &guard) {
+            continue;
+        }
         let Some((token, amount)) = outflow(env, &this, &ctx) else {
             continue;
         };

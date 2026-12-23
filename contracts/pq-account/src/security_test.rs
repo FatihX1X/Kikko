@@ -991,3 +991,46 @@ fn the_vault_updates_only_to_code_its_factory_offers() {
     assert_eq!(updated.public_key(), public_key(&s.env, &s.owner));
     assert_eq!(updated.guard().limits.len(), 1);
 }
+
+#[test]
+fn setting_the_guard_again_does_not_reset_what_already_left() {
+    let s = setup();
+    guard(&s);
+    let to = Address::generate(&s.env);
+    let send = |token: &Address, amount: i128| {
+        owner_check(&s, vec![&s.env, transfer(&s.env, token, &s.account, &to, amount)])
+    };
+    let limit = |token: &Address, amount: i128| AgentLimit { token: token.clone(), amount };
+    let over = Err(Ok(AccountError::GuardLimitExceeded));
+    assert_eq!(send(&s.xlm, 100), Ok(()));
+
+    // The same guard once more hands out nothing new.
+    guard(&s);
+    assert_eq!(s.client.guard().spent, vec![&s.env, 100]);
+    assert_eq!(send(&s.xlm, 1), over);
+
+    // Nor does a stricter one that lists its tokens in another order.
+    let both = vec![&s.env, limit(&s.usdc, 50), limit(&s.xlm, 90)];
+    assert!(s.client.set_guard(&both, &DAY));
+    assert_eq!(s.client.guard().spent, vec![&s.env, 0, 100]);
+    assert_eq!(send(&s.xlm, 1), over);
+    assert_eq!(send(&s.usdc, 50), Ok(()));
+    let swapped = vec![&s.env, limit(&s.xlm, 90), limit(&s.usdc, 50)];
+    assert!(s.client.set_guard(&swapped, &DAY));
+    assert_eq!(s.client.guard().spent, vec![&s.env, 100, 50]);
+    assert_eq!(send(&s.usdc, 1), over);
+
+    // The 24 hours still run from the first send.
+    later(&s, GUARD_PERIOD);
+    assert_eq!(s.client.guard().spent, vec![&s.env, 0, 0]);
+    assert_eq!(send(&s.xlm, 90), Ok(()));
+
+    // A looser guard, once it applies, adds only the difference.
+    let looser = vec![&s.env, limit(&s.xlm, 120), limit(&s.usdc, 50)];
+    s.client.set_guard(&looser, &DAY);
+    later(&s, DAY);
+    assert_eq!(send(&s.xlm, 90), Ok(()));
+    s.client.finish_guard_change();
+    assert_eq!(send(&s.xlm, 31), over);
+    assert_eq!(send(&s.xlm, 30), Ok(()));
+}
