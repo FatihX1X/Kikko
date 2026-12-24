@@ -63,8 +63,12 @@ export interface ProposalRepo {
   get(id: string): Promise<StoredProposal | undefined>;
   /** Proposals with at least one approval, newest first. */
   list(treasury: string): Promise<StoredProposal[]>;
-  /** Room for one more proposal for `treasury`? */
+  /**
+   * Room for one more proposal for `treasury`? Counts those a signer has
+   * approved: anyone can start a draft, so drafts never fill it up.
+   */
   hasRoom(treasury: string): Promise<boolean>;
+  /** Starts a draft; when a treasury has too many, its oldest draft is closed. */
   create(fields: NewProposal): Promise<StoredProposal>;
   /**
    * Adds an approval unless that signer already approved or the proposal is
@@ -99,8 +103,9 @@ export interface PaymentRecord {
 export interface PaymentRepo {
   /**
    * Starts settling `rec`. Returns null when this caller may go ahead, or the
-   * record as it stands when the payment is settled or another caller is
-   * settling it right now. A failed payment may be tried again.
+   * record as it stands when the payment is settled, already sent to the
+   * network, or being settled right now by another caller. A failed payment
+   * may be tried again, and one whose caller stopped before sending it.
    */
   begin(rec: Omit<PaymentRecord, "status">): Promise<PaymentRecord | null>;
   finish(id: string, result: { status: PaymentRecord["status"]; txHash?: string; error?: string }): Promise<void>;
@@ -182,7 +187,8 @@ export class MemoryPayments implements PaymentRepo {
 
   async begin(rec: Omit<PaymentRecord, "status">): Promise<PaymentRecord | null> {
     const old = this.byId.get(rec.id);
-    if (old && (old.status === "settled" || (old.status === "settling" && Date.now() - old.at < 180_000))) {
+    // A payment already sent (it has a hash) is looked up, never started again.
+    if (old && (old.status === "settled" || (old.status === "settling" && (old.txHash || Date.now() - old.at < 180_000)))) {
       return { ...old };
     }
     this.byId.set(rec.id, { ...rec, status: "settling", at: Date.now() });

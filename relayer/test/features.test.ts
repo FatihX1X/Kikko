@@ -253,6 +253,13 @@ describe("ProposalStore", () => {
     expect(await s.hasRoom(VAULT)).toBe(true);
     await s.prune(500);
     expect(await s.hasRoom(TREASURY)).toBe(true);
+    // Drafts, which anyone can start, never keep signers out: the oldest is closed.
+    const drafts = [];
+    for (let i = 0; i < 21; i++) drafts.push(await s.create(fields));
+    expect(await s.hasRoom(TREASURY)).toBe(true);
+    expect((await s.get(drafts[0].id))?.status).toBe("expired");
+    expect((await s.get(drafts[1].id))?.status).toBe("open");
+    expect((await s.get(drafts[20].id))?.status).toBe("open");
   });
 });
 
@@ -555,12 +562,16 @@ describe("repeating payments and limit orders", () => {
         return [
           { id: 1n, token: EURC, to: VAULT, amount: 5n, interval: 60n, next_at: BigInt(now - 1), remaining: 0 },
           { id: 2n, token: XLM, to: VAULT, amount: 5n, interval: 60n, next_at: BigInt(now + 999), remaining: 3 },
+          // Due, but not one of Kikko's tokens: the relayer does not pay fees for it.
+          { id: 3n, token: TREASURY, to: VAULT, amount: 5n, interval: 60n, next_at: BigInt(now - 1), remaining: 0 },
         ];
       if (fn === "orders")
         return [
           { id: 7n, pool: POOL, token_in: XLM, amount_in: 100n, min_out: 30n, expires_at: BigInt(now + 999) },
           { id: 8n, pool: POOL, token_in: XLM, amount_in: 100n, min_out: 90n, expires_at: BigInt(now + 999) },
           { id: 9n, pool: POOL, token_in: XLM, amount_in: 100n, min_out: 90n, expires_at: BigInt(now - 5) },
+          // Reached, but at someone else's pool.
+          { id: 10n, pool: TREASURY, token_in: XLM, amount_in: 100n, min_out: 30n, expires_at: BigInt(now + 999) },
         ];
       if (fn === "quote") return BigInt(scValToNative(args[1])) / 2n;
       throw new Error(fn);

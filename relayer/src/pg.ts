@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ActivityItem } from "@kikko/sdk";
 import { FACTORY_CURSOR } from "./activity.js";
 import type { Db } from "./db.js";
-import { newProposalId, STALE_RUN_ERROR, STALE_RUN_MS } from "./proposals.js";
+import { MAX_DRAFTS_PER_TREASURY, MAX_OPEN_PER_TREASURY, newProposalId, STALE_RUN_ERROR, STALE_RUN_MS } from "./proposals.js";
 import {
   MemoryLimiter,
   type ActivityRepo,
@@ -167,12 +167,11 @@ export class PgProposals implements ProposalRepo {
   }
 
   async hasRoom(treasury: string) {
-    const [row] = await this.db.query<{ open: number; drafts: number }>(
-      `select count(*) filter (where approvals > 0)::int as open, count(*) filter (where approvals = 0)::int as drafts
-       from kikko.proposals where treasury = $1 and status = 'open'`,
+    const [row] = await this.db.query<{ open: number }>(
+      "select count(*)::int as open from kikko.proposals where treasury = $1 and status = 'open' and approvals > 0",
       [treasury],
     );
-    return (row?.open ?? 0) < 20 && (row?.drafts ?? 0) < 20;
+    return (row?.open ?? 0) < MAX_OPEN_PER_TREASURY;
   }
 
   async create(fields: NewProposal) {
@@ -182,6 +181,15 @@ export class PgProposals implements ProposalRepo {
       `insert into kikko.proposals (id, treasury, status, approvals, valid_until_ledger, created_at, updated_at, data)
        values ($1, $2, 'open', 0, $3, $4::timestamptz, $4::timestamptz, $5::text::jsonb)`,
       [p.id, p.treasury, p.validUntilLedger, now, json(p)],
+    );
+    // Too many drafts: the oldest are closed, and kept.
+    await this.db.query(
+      `update kikko.proposals
+       set status = 'expired', updated_at = now(), data = data || jsonb_build_object('status', 'expired', 'updatedAt', $2::text)
+       where status = 'open' and approvals = 0 and id in (
+         select id from kikko.proposals where treasury = $1 and status = 'open' and approvals = 0
+         order by (id = $4) desc, created_at desc offset $3)`,
+      [p.treasury, now, MAX_DRAFTS_PER_TREASURY, p.id],
     );
     return p;
   }
@@ -264,7 +272,8 @@ export class PgPayments implements PaymentRepo {
       `insert into kikko.x402_payments as p (id, payer, pay_to, asset, amount, status)
        values ($1, $2, $3, $4, $5, 'settling')
        on conflict (id) do update set status = 'settling', error = null, updated_at = now()
-       where p.status = 'failed' or (p.status = 'settling' and p.updated_at < now() - interval '3 minutes')
+       where p.status = 'failed'
+          or (p.status = 'settling' and p.tx_hash is null and p.updated_at < now() - interval '3 minutes')
        returning id`,
       [rec.id, rec.payer, rec.payTo, rec.asset, rec.amount],
     );

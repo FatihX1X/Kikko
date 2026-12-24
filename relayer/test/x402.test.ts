@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Account, Address, Keypair, nativeToScVal, Operation, rpc, StrKey, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import {
   actionCall,
@@ -15,7 +15,7 @@ import {
   type PrepareResponse,
   type SettleResponse,
 } from "@kikko/sdk";
-import { isPrivateAddress } from "../src/netguard.js";
+import { isPrivateAddress, pinnedOptions, resolvePublic } from "../src/netguard.js";
 import { PayerPool } from "../src/payers.js";
 import { Chain, RejectedError, type SendResult } from "../src/stellar.js";
 import { MemoryPayments } from "../src/store.js";
@@ -283,6 +283,23 @@ describe("x402 facilitator: verify and settle", () => {
     expect(await fac.settle(b)).toMatchObject({ success: false, errorReason: "invalid_exact_stellar_payload_already_settled" });
     expect(state.submitted).toBe(1);
   });
+
+  it("never starts a payment again once it was sent, however long it takes", async () => {
+    const { host, state } = fakeHost();
+    const fac = new Facilitator(host);
+    const b = await body();
+    state.send = { hash: "cd".repeat(32), ledger: 0, pending: true };
+    await fac.settle(b);
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    try {
+      expect(await fac.settle(b)).toMatchObject({ success: false, errorReason: "settlement_pending" });
+      state.landed = true;
+      expect(await fac.settle(b)).toMatchObject({ success: true, transaction: "cd".repeat(32) });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(state.submitted).toBe(1);
+  });
 });
 
 describe("x402 paid resource", () => {
@@ -333,11 +350,35 @@ describe("x402 paid resource", () => {
 
 describe("links the hosted tools may open", () => {
   it("knows private addresses", () => {
-    for (const ip of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1", "nonsense"]) {
+    for (const ip of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:a9fe:a9fe", "0:0:0:0:0:ffff:7f00:1", "::7f00:1", "fec0::1", "64:ff9b::7f00:1", "64:ff9b:1::1", "2002:7f00:1::", "2001:db8::1", "2001::1", "192.0.0.8", "192.0.2.1", "203.0.113.9", "198.51.100.7", "nonsense"]) {
       expect(isPrivateAddress(ip), ip).toBe(true);
     }
-    for (const ip of ["8.8.8.8", "1.1.1.1", "172.32.0.1", "2606:4700:4700::1111"]) {
+    for (const ip of ["8.8.8.8", "1.1.1.1", "172.32.0.1", "192.0.66.1", "2606:4700:4700::1111", "2001:4860:4860::8888", "::ffff:8.8.8.8"]) {
       expect(isPrivateAddress(ip), ip).toBe(false);
     }
+  });
+
+  it("opens plain public https links only", async () => {
+    const at = (...ips: string[]) => async () => ips.map((address) => ({ address }));
+    expect(await resolvePublic(new URL("https://shop.example/x"), at("2606:4700::1", "8.8.8.8"))).toEqual({ address: "8.8.8.8", family: 4 });
+    expect(await resolvePublic(new URL("https://shop.example/x"), at("2606:4700::1"))).toEqual({ address: "2606:4700::1", family: 6 });
+    // One private answer among public ones is enough to refuse.
+    await expect(resolvePublic(new URL("https://shop.example/x"), at("8.8.8.8", "10.0.0.1"))).rejects.toThrow(/public internet/);
+    await expect(resolvePublic(new URL("https://shop.example/x"), at())).rejects.toThrow(/public internet/);
+    await expect(resolvePublic(new URL("https://[::ffff:127.0.0.1]/x"))).rejects.toThrow(/public internet/);
+    for (const url of ["http://shop.example/", "https://a:b@shop.example/", "https://shop.example:8443/"]) {
+      await expect(resolvePublic(new URL(url), at("8.8.8.8")), url).rejects.toThrow(/https|user name/);
+    }
+  });
+
+  it("connects to the address it checked, whatever the name says later", () => {
+    const pin = { address: "8.8.8.8", family: 4 as const };
+    const o = pinnedOptions(new URL("https://shop.example/a?b=1"), pin, { headers: { accept: "text/plain" } });
+    expect(o).toMatchObject({ hostname: "shop.example", path: "/a?b=1", method: "GET", headers: { accept: "text/plain" } });
+    const answers: unknown[] = [];
+    const look = o.lookup as unknown as (h: string, opts: object, done: (...a: unknown[]) => void) => void;
+    look("shop.example", { all: true }, (...a) => answers.push(a));
+    look("shop.example", {}, (...a) => answers.push(a));
+    expect(answers).toEqual([[null, [pin]], [null, "8.8.8.8", 4]]);
   });
 });

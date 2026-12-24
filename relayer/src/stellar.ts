@@ -135,14 +135,14 @@ export class Chain {
    * reuses the same signed authorization, whose nonce can only be spent once,
    * so a retry can never execute the action twice.
    */
-  async submit(op: xdr.Operation, signer: Keypair): Promise<SendResult> {
+  async submit(op: xdr.Operation, signer: Keypair, maxFee = this.maxFee): Promise<SendResult> {
     const restore: Restorer = (sim) => this.restore(sim, signer);
     for (let attempt = 0; ; attempt++) {
       try {
         const fee = INCLUSION_FEES[Math.min(attempt, INCLUSION_FEES.length - 1)];
         const tx = this.build(await this.getAccount(signer.publicKey()), op, fee);
         const sim = withFeeMargin(await this.simulateLive(tx, restore));
-        if (BigInt(sim.minResourceFee) > this.maxFee) {
+        if (BigInt(sim.minResourceFee) > maxFee) {
           throw new RejectedError("Transaction is too expensive to sponsor");
         }
         const prepared = rpc.assembleTransaction(tx, sim).build();

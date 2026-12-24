@@ -74,6 +74,8 @@ const MAX_ORDER_LIFETIME = 366 * 24 * 60 * 60;
 const KEEPER_EVERY_MS = 60_000;
 /** Longest one keeper round may hold the job before another copy may take it. */
 const KEEPER_LEASE_SECONDS = 240;
+/** Most a call anyone may ask for costs in fees (0.5 XLM): no signature to check, so it stays well under this. */
+const OPEN_CALL_MAX_FEE = 5_000_000n;
 /** The swap pool's fee, as set in its contract. */
 const SWAP_FEE_PER_MILLE = 3;
 /** How long feed prices are reused before reading them again. */
@@ -1446,7 +1448,7 @@ export class Relayer {
     const tx = this.chain.build(new Account(this.mainKey, "0"), this.chain.invokeOp(func));
     const sim = await this.chain.simulateLive(tx, this.restorer);
     if ((sim.result?.auth ?? []).length > 0) throw new BadRequest("This call needs a signature");
-    const sent = await this.pool.run((payer) => this.chain.submit(this.chain.invokeOp(func), payer));
+    const sent = await this.pool.run((payer) => this.chain.submit(this.chain.invokeOp(func), payer, OPEN_CALL_MAX_FEE));
     const ledger = sent.ledger || sim.latestLedger;
     const base = { hash: sent.hash, ledger, time: new Date().toISOString(), token: null, amount: null, counterparty: null };
     if (call.fn === "finish_recovery") {
@@ -1557,9 +1559,12 @@ export class Relayer {
         }
         checked++;
         if (plans.recurring.length === 0 && plans.orders.length === 0) continue;
+        // Fees are only paid for Kikko's own tokens and pool: any vault can plan
+        // calls to other contracts, and those may cost whatever they like.
         const calls: OpenCall[] = [
-          ...plans.recurring.filter((p) => p.nextAt <= plans.now).map((p) => ({ fn: "pay_recurring" as const, vault, id: p.id })),
+          ...plans.recurring.filter((p) => p.token !== null && p.nextAt <= plans.now).map((p) => ({ fn: "pay_recurring" as const, vault, id: p.id })),
           ...plans.orders
+            .filter((o) => o.pool === this.deployment.swap && o.tokenIn !== null)
             .filter((o) => o.expiresAt < plans.now || (o.quote !== null && BigInt(o.quote) >= BigInt(o.minOut)))
             .map((o) => ({ fn: "fill_order" as const, vault, id: o.id })),
         ];

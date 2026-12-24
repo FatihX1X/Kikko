@@ -1,33 +1,9 @@
 import express, { type NextFunction, type Request, type Response } from "express";
+import { HOUR, limit, MINUTE } from "./limits.js";
 import { BadRequest, Relayer } from "./relayer.js";
 import { mcpRoutes, type McpOptions } from "./mcp.js";
 import { RejectedError, RetryableError } from "./stellar.js";
 import { X402_HEADERS } from "@kikko/sdk";
-
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-
-type Window = [max: number, windowMs: number];
-
-/**
- * Request limits. Counted in the shared store, so they hold across every
- * relayer copy; counting never blocks a request when the store is down.
- */
-function limit(relayer: Relayer, name: string, perIp: Window, global?: Window) {
-  return async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      if (!(await relayer.shared.hit(`${name}:ip:${req.ip ?? "unknown"}`, ...perIp))) {
-        return res.status(429).json({ error: "Too many requests, try again in a minute" });
-      }
-      if (global && !(await relayer.shared.hit(`${name}:all`, ...global))) {
-        return res.status(503).json({ error: "Kikko is busy right now, try again in a few minutes" });
-      }
-    } catch (e) {
-      console.error(`[relayer] request counter: ${(e as Error).message}`);
-    }
-    next();
-  };
-}
 
 /** `mcp` turns on Kikko for Claude at /mcp, with its sign-in. */
 export function createApp(relayer: Relayer, opts: { mcp?: McpOptions } = {}) {
@@ -47,7 +23,6 @@ export function createApp(relayer: Relayer, opts: { mcp?: McpOptions } = {}) {
   const keeperLimit = limit(relayer, "keeper", [2, MINUTE], [120, HOUR]);
   // x402 checks only simulate; settling spends fees like a submit.
   const verifyLimit = limit(relayer, "x402-verify", [60, MINUTE], [6_000, HOUR]);
-  app.use(express.json({ limit: "64kb" }));
   app.use((req, res, next) => {
     res.setHeader("access-control-allow-origin", "*");
     res.setHeader(
@@ -59,6 +34,7 @@ export function createApp(relayer: Relayer, opts: { mcp?: McpOptions } = {}) {
     if (req.method === "OPTIONS") return res.sendStatus(204);
     next();
   });
+  app.use(express.json({ limit: "64kb" }));
 
   const handle =
     (fn: (req: Request) => Promise<unknown> | unknown) =>
@@ -158,5 +134,14 @@ export function createApp(relayer: Relayer, opts: { mcp?: McpOptions } = {}) {
   );
   if (opts.mcp) app.use(mcpRoutes(relayer, opts.mcp));
   app.use((_req, res) => res.status(404).json({ error: "Not found" }));
+  // Anything thrown on the way, such as a body that is not JSON: answered in JSON like the rest.
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) return next(err);
+    const status = Number((err as { status?: unknown })?.status);
+    if (status === 413) return res.status(413).json({ error: "That request is too large" });
+    if (status >= 400 && status < 500) return res.status(400).json({ error: "The request could not be read" });
+    console.error(`[relayer] ${req.method} ${req.path}:`, err instanceof Error ? err.message : err);
+    res.status(500).json({ error: "Something went wrong" });
+  });
   return app;
 }

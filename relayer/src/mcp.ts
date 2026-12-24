@@ -9,16 +9,18 @@
 // vault itself still refuses anything outside the limits, whoever asks.
 //
 // Nothing is stored: client ids, sign-in requests, codes and tokens are
-// encrypted strings only this relayer can open (see Sealer).
+// encrypted strings only this relayer can open (see Sealer). Only the hash of
+// a used code is remembered, so a code works once.
 import { createHash } from "node:crypto";
 import type { NextFunction, Request, Response, Router } from "express";
 import express from "express";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { createServer, type KikkoApi } from "@kikko/mcp/server";
-import { decodeAgentKey, prepareAgentSignatures, type Action, type PqKeypair } from "@kikko/sdk";
+import { createServer, readBody, type KikkoApi } from "@kikko/mcp/server";
+import { assertEntriesMatch, decodeAgentKey, prepareAgentSignatures, type Action, type PqKeypair } from "@kikko/sdk";
 import type { Relayer } from "./relayer.js";
 import { Sealer } from "./seal.js";
 import { publicFetch } from "./netguard.js";
+import { HOUR, limit, MINUTE } from "./limits.js";
 
 const LEDGER_SECONDS = 5;
 const REQUEST_TTL = 15 * 60;
@@ -119,6 +121,8 @@ function relayerApi(relayer: Relayer): KikkoApi {
     prepare: (a) => relayer.prepare(a),
     async executeAsAgent(action: Action, vault: string, agent: PqKeypair, passphrase: string) {
       const prep = await relayer.prepare(action);
+      const { tokens, records, swap } = relayer.info();
+      assertEntriesMatch(prep.authEntries, action, { tokens, records, swap });
       const signed = await prepareAgentSignatures(prep, vault, agent, passphrase);
       return relayer.submit(action, signed);
     },
@@ -130,6 +134,11 @@ export function mcpRoutes(relayer: Relayer, o: McpOptions): Router {
   const api = relayerApi(relayer);
   const router = express.Router();
   router.use(express.urlencoded({ extended: false, limit: "16kb" }));
+
+  // The person's own browser opens these; authorize may also fetch a client's description.
+  const browserLimit = limit(relayer, "oauth", [60, MINUTE], [6_000, HOUR]);
+  // Claude's servers call these for everyone, from few addresses.
+  const clientLimit = limit(relayer, "oauth-client", [300, MINUTE]);
 
   const base = (req: Request) => {
     if (o.publicUrl) return o.publicUrl.replace(/\/+$/, "");
@@ -155,13 +164,13 @@ export function mcpRoutes(relayer: Relayer, o: McpOptions): Router {
     if (clientId.startsWith("https://")) {
       let doc: { client_id?: string; redirect_uris?: unknown; client_name?: unknown };
       try {
-        const r = await fetch(clientId, { signal: AbortSignal.timeout(5000), redirect: "error" });
+        const r = await publicFetch(new URL(clientId), { headers: { accept: "application/json" } }, 5_000);
         if (!r.ok) throw new Error(String(r.status));
-        doc = (await r.json()) as typeof doc;
+        doc = JSON.parse(await readBody(r)) as typeof doc;
       } catch {
         throw new OAuthError("invalid_client", "Could not read the client's metadata document");
       }
-      if (doc.client_id !== clientId || !Array.isArray(doc.redirect_uris)) {
+      if (doc?.client_id !== clientId || !Array.isArray(doc.redirect_uris)) {
         throw new OAuthError("invalid_client", "The client's metadata document does not match");
       }
       return {
@@ -210,7 +219,7 @@ export function mcpRoutes(relayer: Relayer, o: McpOptions): Router {
 
   // ---- dynamic client registration --------------------------------------
 
-  router.post("/oauth/register", (req, res) => {
+  router.post("/oauth/register", clientLimit, (req, res) => {
     try {
       const uris = req.body?.redirect_uris;
       if (!Array.isArray(uris) || uris.length === 0 || uris.length > 10) {
@@ -237,7 +246,7 @@ export function mcpRoutes(relayer: Relayer, o: McpOptions): Router {
 
   // ---- authorization: hand over to the wallet's Allow screen --------------
 
-  router.get("/oauth/authorize", async (req, res) => {
+  router.get("/oauth/authorize", browserLimit, async (req, res) => {
     const q = req.query as Record<string, string | undefined>;
     let client: Client;
     let redirect: string;
@@ -270,7 +279,7 @@ export function mcpRoutes(relayer: Relayer, o: McpOptions): Router {
   });
 
   /** What the Allow screen shows about a sign-in request. */
-  router.get("/oauth/request", (req, res) => {
+  router.get("/oauth/request", browserLimit, (req, res) => {
     const r = sealer.open<SignInRequest>("request", req.query.req);
     if (!r) return res.status(400).json({ error: "This sign-in link has expired. Start again from Claude." });
     const host = new URL(r.r).hostname;
@@ -278,7 +287,7 @@ export function mcpRoutes(relayer: Relayer, o: McpOptions): Router {
   });
 
   /** The person said no: where to send them back. */
-  router.post("/oauth/deny", (req, res) => {
+  router.post("/oauth/deny", browserLimit, (req, res) => {
     const r = sealer.open<SignInRequest>("request", req.body?.req);
     if (!r) return res.status(400).json({ error: "This sign-in link has expired." });
     const u = new URL(r.r);
@@ -289,7 +298,7 @@ export function mcpRoutes(relayer: Relayer, o: McpOptions): Router {
   });
 
   /** The wallet made the agent key: turn it into a code for the client. */
-  router.post("/oauth/approve", async (req, res) => {
+  router.post("/oauth/approve", browserLimit, async (req, res) => {
     try {
       const r = sealer.open<SignInRequest>("request", req.body?.req);
       if (!r) throw new OAuthError("invalid_request", "This sign-in link has expired. Start again from Claude.");
@@ -342,7 +351,7 @@ export function mcpRoutes(relayer: Relayer, o: McpOptions): Router {
     });
   };
 
-  router.post("/oauth/token", async (req, res) => {
+  router.post("/oauth/token", clientLimit, async (req, res) => {
     try {
       const b = (req.body ?? {}) as Record<string, string | undefined>;
       if (b.grant_type === "authorization_code") {
@@ -351,6 +360,10 @@ export function mcpRoutes(relayer: Relayer, o: McpOptions): Router {
         if (b.client_id && b.client_id !== g.c) throw new OAuthError("invalid_grant", "The code was issued to another client");
         if (b.redirect_uri && b.redirect_uri !== g.r) throw new OAuthError("invalid_grant", "redirect_uri does not match");
         if (!b.code_verifier || s256(b.code_verifier) !== g.cc) throw new OAuthError("invalid_grant", "PKCE check failed");
+        // A code works once: counted by its hash for as long as it could be used.
+        if (!(await relayer.shared.hit(`oauth-code:${s256(b.code!)}`, 1, CODE_TTL * 1000))) {
+          throw new OAuthError("invalid_grant", "This code was already used. Connect again.");
+        }
         return issue(res, g);
       }
       if (b.grant_type === "refresh_token") {

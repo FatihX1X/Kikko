@@ -87,6 +87,14 @@ describe("Kikko for Claude over one link", () => {
     expect(r.status).toBe(400);
   });
 
+  it("never fetches a client description from a private address", async () => {
+    for (const id of ["https://127.0.0.1/client.json", "https://[::1]/client.json", "https://169.254.169.254/latest", "https://localhost/client.json"]) {
+      const r = await fetch(`${base}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(id)}&redirect_uri=${encodeURIComponent(CALLBACK)}`, { redirect: "manual" });
+      expect(r.status, id).toBe(400);
+      expect(await r.text()).toMatch(/metadata document/);
+    }
+  });
+
   it("signs in with the wallet's agent key and then serves the vault's tools", async () => {
     const reg = await (await post("/oauth/register", { redirect_uris: [CALLBACK], client_name: "Claude" })).json();
     expect(reg.client_id).toBeTruthy();
@@ -122,6 +130,10 @@ describe("Kikko for Claude over one link", () => {
     ).json();
     expect(tok.token_type).toBe("Bearer");
     expect(tok.access_token).not.toContain(KEY.split(":")[2]);
+    // A code works once.
+    const again = await post("/oauth/token", { grant_type: "authorization_code", code, code_verifier: verifier, client_id: reg.client_id, redirect_uri: CALLBACK }, true);
+    expect(again.status).toBe(400);
+    expect((await again.json()).error).toBe("invalid_grant");
 
     const refreshed = await (await post("/oauth/token", { grant_type: "refresh_token", refresh_token: tok.refresh_token, client_id: reg.client_id }, true)).json();
     expect(refreshed.access_token).toBeTruthy();

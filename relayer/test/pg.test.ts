@@ -158,6 +158,17 @@ describe("x402 payments on Postgres", () => {
     await p.finish("p1", { status: "failed", error: "Insufficient balance" });
     expect(await p.begin(rec)).toBeNull();
   });
+
+  it("starts a cut-short payment again only when it was never sent", async () => {
+    const p = new PgPayments(db);
+    const age = () => db.query("update kikko.x402_payments set updated_at = now() - interval '4 minutes' where id = 'p1'");
+    expect(await p.begin(rec)).toBeNull();
+    await age();
+    expect(await p.begin(rec)).toBeNull();
+    await p.finish("p1", { status: "settling", txHash: "ab".repeat(32) });
+    await age();
+    expect(await p.begin(rec)).toMatchObject({ status: "settling", txHash: "ab".repeat(32) });
+  });
 });
 
 describe("proposals on Postgres", () => {
@@ -205,6 +216,16 @@ describe("proposals on Postgres", () => {
     await s.prune(500);
     expect(await s.hasRoom(TREASURY)).toBe(true);
     expect((await s.list(TREASURY)).every((p) => p.status === "expired")).toBe(true);
+
+    // Drafts, which anyone can start, never keep signers out: the oldest is closed.
+    const first = await s.create(fields);
+    await db.query("update kikko.proposals set created_at = now() - interval '1 minute' where id = $1", [first.id]);
+    for (let i = 0; i < 20; i++) await s.create(fields);
+    expect(await s.hasRoom(TREASURY)).toBe(true);
+    expect((await s.get(first.id))?.status).toBe("expired");
+    const [{ n }] = await db.query<{ n: number }>("select count(*)::int as n from kikko.proposals where status = 'open'");
+    expect(n).toBe(20);
+    await s.prune(500);
 
     const cut = await s.create({ ...fields, validUntilLedger: 10_000 });
     await s.claim(cut.id);

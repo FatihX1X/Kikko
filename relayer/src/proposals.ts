@@ -10,7 +10,7 @@ export type { StoredApproval, StoredProposal } from "./store.js";
 export const PROPOSAL_LEDGERS = 120_960;
 /** Open proposals with at least one approval, per treasury. */
 export const MAX_OPEN_PER_TREASURY = 20;
-/** Proposals nobody has approved yet, per treasury; they are dropped after a while. */
+/** Proposals nobody has approved yet, per treasury: anyone can start one, so past this the oldest is closed. */
 export const MAX_DRAFTS_PER_TREASURY = 20;
 export const DRAFT_LIFETIME_MS = 30 * 60_000;
 export const MAX_PROPOSALS = 5_000;
@@ -67,13 +67,10 @@ export class ProposalStore implements ProposalRepo {
 
   async hasRoom(treasury: string) {
     let open = 0;
-    let drafts = 0;
     for (const p of this.byId.values()) {
-      if (p.treasury !== treasury || p.status !== "open") continue;
-      if (p.approvals.length) open++;
-      else drafts++;
+      if (p.treasury === treasury && p.status === "open" && p.approvals.length > 0) open++;
     }
-    return open < MAX_OPEN_PER_TREASURY && drafts < MAX_DRAFTS_PER_TREASURY;
+    return open < MAX_OPEN_PER_TREASURY;
   }
 
   async create(fields: NewProposal) {
@@ -86,6 +83,12 @@ export class ProposalStore implements ProposalRepo {
       createdAt: now,
       updatedAt: now,
     };
+    // Too many drafts: the oldest are closed (the map keeps the order they came in).
+    const drafts = [...this.byId.values()].filter((d) => d.treasury === p.treasury && d.status === "open" && d.approvals.length === 0);
+    for (const old of drafts.slice(0, Math.max(0, drafts.length + 1 - MAX_DRAFTS_PER_TREASURY))) {
+      old.status = "expired";
+      old.updatedAt = now;
+    }
     this.byId.set(p.id, p);
     this.trim();
     this.scheduleSave();
