@@ -24,9 +24,9 @@ Every Stellar account today is protected by an Ed25519 key, and a large enough q
 | **Quick start with a passkey** | Fingerprint or face only. The phrase's entropy is sealed with a key from the passkey's PRF extension (AES-256-GCM) and stored on the vault, so the passkey alone restores it on a new device. |
 | **Use it from Claude (MCP)** | Paste one link into Claude, press **Allow** in Kikko, done. 18 tools: balances, prices, history, send, payment links, swap, liquidity, repeating payments, price orders and x402 payments, all through an agent key with the limits you pick. A local MCP server is there too. |
 | **Pay for a web page (x402)** | A page answers `402 Payment Required` with a price, the vault signs that exact transfer with ML-DSA-65, and the page opens. Anyone can try it at `#/x402`; Claude does the same within its limits. The relayer includes the x402 facilitator, so any server can charge Kikko vaults. |
-| **Agent keys** | Separate ML-DSA keys with per-token limits per period, an allowed-recipient list, an expiry and revocation. They may transfer, swap, use the pool and run their own plans; every token that leaves is charged to the limit. |
-| **Swap at the Chainlink price** | `pq-swap`, an XLM/USDC pool priced by the Chainlink feed on Stellar (not by its reserves). Balances (XLM, USDC, EURC) are valued at the same feed. |
-| **Earn** | Add XLM and USDC to the pool and collect its 0.3% swap fee. Your share shows as **Earn** in the vault's balance and can be taken out any time. |
+| **Agent keys** | Separate ML-DSA keys with per-token limits per period, an allowed-recipient list, an expiry and revocation. They may transfer, swap, use the pools and run their own plans; every token that leaves is charged to the limit. |
+| **Swap at the Chainlink price** | Swap between XLM, USDC and EURC in any direction. `pq-swap` is one pool per pair (XLM/USDC, EURC/USDC, EURC/XLM), priced by the Chainlink feed on Stellar and not by its reserves. Balances are valued at the same feed. |
+| **Earn** | Add both coins of a pair to its pool and collect the 0.3% swap fee. Your share shows as **Earn** in the vault's balance and can be taken out any time. |
 | **Repeating payments and price orders** | Stored in the vault; signed once by the owner; anyone (the relayer's keeper) may trigger them when due, and the vault pays only what was signed. |
 | **Address book, payment links** | Pay saved contacts by name; share `#/pay/<vault>?token=USDC&amount=…` links. |
 | **Daily limit and waiting period** | Choose how much can leave in a day. A larger send waits, for example 24 hours, and can be cancelled until then. Raising the limit waits too. |
@@ -80,7 +80,7 @@ No part has to trust the one before it:
  encrypted keystore                pool of fee-paying accounts                       limits, recovery, plans
  checks every auth entry           keeper for plans, prices             pq-treasury  N-of-M account
                                                                        pq-records   document hashes
- Claude ─▶ /mcp (OAuth) or local MCP ─(agent key signs)──▶ relayer   pq-swap      pool at Chainlink prices
+ Claude ─▶ /mcp (OAuth) or local MCP ─(agent key signs)──▶ relayer   pq-swap      pools at Chainlink prices
 ```
 
 | Folder | What it is |
@@ -102,12 +102,14 @@ No part has to trust the one before it:
 | Factory (`pq-factory`) | [`CCPWWDH7N6Q6O2HNHODP4DKAKLN46DQFYY4S4LN23FUJ3OYDZUMN7PY3`](https://stellar.expert/explorer/testnet/contract/CCPWWDH7N6Q6O2HNHODP4DKAKLN46DQFYY4S4LN23FUJ3OYDZUMN7PY3) |
 | Factory admin (`pq-treasury`, 2 of 3 ML-DSA-65 keys, 24 h wait) | [`CAFUWZJGDQJEMVBTDZG2HUMUBCLB4B6K7KYAUWENGC3EOE4BFTCL3DB7`](https://stellar.expert/explorer/testnet/contract/CAFUWZJGDQJEMVBTDZG2HUMUBCLB4B6K7KYAUWENGC3EOE4BFTCL3DB7) |
 | Kikko's own vault (x402 payments, starting liquidity) | [`CBDPZ6IEVTY26ZGJNCEOWEHW5DLKN477FSNIQ565ADH62MRH42UXVFU4`](https://stellar.expert/explorer/testnet/contract/CBDPZ6IEVTY26ZGJNCEOWEHW5DLKN477FSNIQ565ADH62MRH42UXVFU4) |
-| Swap pool (`pq-swap`) | [`CCD5WRXTCU3EIZG42ST65LCA6BHAECQO7V7F5M77G6VLF2CVYWHWUEME`](https://stellar.expert/explorer/testnet/contract/CCD5WRXTCU3EIZG42ST65LCA6BHAECQO7V7F5M77G6VLF2CVYWHWUEME) |
+| XLM/USDC pool (`pq-swap`) | [`CCD5WRXTCU3EIZG42ST65LCA6BHAECQO7V7F5M77G6VLF2CVYWHWUEME`](https://stellar.expert/explorer/testnet/contract/CCD5WRXTCU3EIZG42ST65LCA6BHAECQO7V7F5M77G6VLF2CVYWHWUEME) |
+| EURC/USDC pool (`pq-swap`) | [`CCWPOKZRTRNOEZFZTTWALXBOJL3DKHXMX3CNFFCH4U2PVQGTPO7J4NTV`](https://stellar.expert/explorer/testnet/contract/CCWPOKZRTRNOEZFZTTWALXBOJL3DKHXMX3CNFFCH4U2PVQGTPO7J4NTV) |
+| EURC/XLM pool (`pq-swap`) | [`CBTEXXPTHOUE6PRCPRXB25RMJ4QOD2JLCPVEK26LJ7ICKTVZKBBNKRBI`](https://stellar.expert/explorer/testnet/contract/CBTEXXPTHOUE6PRCPRXB25RMJ4QOD2JLCPVEK26LJ7ICKTVZKBBNKRBI) |
 | Signed records (`pq-records`) | [`CB5OCS7YYKY47CJAMNDXJYRBIYWHGXNC5M2SWVZQZA7FBMHDH65OFZPT`](https://stellar.expert/explorer/testnet/contract/CB5OCS7YYKY47CJAMNDXJYRBIYWHGXNC5M2SWVZQZA7FBMHDH65OFZPT) |
 | Vault code (`pq-account` wasm hash) | `26019c8aa2d1eb09c07b856166535fa9d1db39f3e1ae1c07a06b2770a112b455` |
 | Vault code announced, takes effect after 24 December 2026, 16:03 UTC | `c09377c5a8a450bc83e718fe3fc81f3a12b83a49cb3b4cbc05a05cdbf97f5e45` |
 | Treasury code (`pq-treasury` wasm hash) | `b7b3f011a23a2ddc7c16bb033c297400dfb8f47c816dfd2e7246bbadcf7c7435` |
-| Chainlink price feed used by the pool | `CBUF6IADAWPWIDWRTHJNINKXHG2UTIQ6TU2F2HRAXWAI7OT3KJPKK6O4` |
+| Chainlink price feed used by the pools | `CBUF6IADAWPWIDWRTHJNINKXHG2UTIQ6TU2F2HRAXWAI7OT3KJPKK6O4` |
 | Tokens | XLM `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` · USDC `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` · EURC `CCUUDM434BMZMYWYDITHFXHDMIVTGGD6T2I5UKNX5BSLXLW7HVR4MCGZ` |
 | A demo vault used by an agent key | [`CB2YYZRAZ4FTNFK7JNMBVN3WKQCDYG6XUKQIJOTKXQH2M7URLX3IAMO7`](https://stellar.expert/explorer/testnet/contract/CB2YYZRAZ4FTNFK7JNMBVN3WKQCDYG6XUKQIJOTKXQH2M7URLX3IAMO7) |
 
@@ -121,6 +123,8 @@ Some transactions from the end-to-end runs:
 | The agent adds liquidity to the pool | [`fcbaf0255cab3506e6f87cb90c5f67d74721ad59182cc1370107e14a9a7b861b`](https://stellar.expert/explorer/testnet/tx/fcbaf0255cab3506e6f87cb90c5f67d74721ad59182cc1370107e14a9a7b861b) |
 | The keeper pays an agent's repeating payment, charged to its limit | [`6892ca22a3b7b3ff30b94fedcd1d2afdaf93ba9cedc832381ef38ab5abe07710`](https://stellar.expert/explorer/testnet/tx/6892ca22a3b7b3ff30b94fedcd1d2afdaf93ba9cedc832381ef38ab5abe07710) |
 | The keeper fills a price order | [`6a6277df6599f9af664f4eaa4b87dc10d53bfae15a4600813fbf9cffcea7fb88`](https://stellar.expert/explorer/testnet/tx/6a6277df6599f9af664f4eaa4b87dc10d53bfae15a4600813fbf9cffcea7fb88) |
+| A vault swaps 50 XLM for EURC at the Chainlink price | [`c7820beae1fba26ad58187989d1186a5118fa6221ba8c921232fb91d944be4e9`](https://stellar.expert/explorer/testnet/tx/c7820beae1fba26ad58187989d1186a5118fa6221ba8c921232fb91d944be4e9) |
+| A vault swaps EURC for USDC at the Chainlink price | [`ceeca604bf37c297b0b1b6991f5fbf2df0bcf1f944529650ea42a7062e551d1d`](https://stellar.expert/explorer/testnet/tx/ceeca604bf37c297b0b1b6991f5fbf2df0bcf1f944529650ea42a7062e551d1d) |
 | The owner updates the vault to new account code | [`0ba36df5d29c0c595e61155db7a20dd40029e7726e342545320f863754631c1c`](https://stellar.expert/explorer/testnet/tx/0ba36df5d29c0c595e61155db7a20dd40029e7726e342545320f863754631c1c) |
 
 ## How to run
@@ -173,7 +177,7 @@ How it works: the relayer is an OAuth 2.1 server with dynamic client registratio
 
 **Or run the MCP server yourself**, so the agent key never leaves your computer:
 
-1. In the wallet, open **Settings → Agent keys**, create a key with the limits you want (tick **Also let it swap and use the pool** if Claude should trade) and copy it.
+1. In the wallet, open **Settings → Agent keys**, create a key with the limits you want (tick **Also let it swap and use the pools** if Claude should trade) and copy it.
 2. Clone this repository and run `npm install` (above).
 3. Claude Code:
 
@@ -194,7 +198,7 @@ The **Use with Claude** page in the app (`#/claude`) shows both ways and fills i
 
 ```bash
 npm test             # contracts (cargo), SDK, relayer, wallet, agent example and MCP server
-npm run e2e          # testnet: create, migrate, send, rotate, recover, agents, treasury, records, swap, security
+npm run e2e          # testnet: create, migrate, send, rotate, recover, agents, treasury, records, swaps in all three pairs, security
 npm run e2e:plans    # testnet: EURC, repeating payment by the keeper, price orders, withdraw without the relayer
 npm run e2e:agent    # testnet: everything an agent key can do, through the MCP tools as Claude calls them
 npm run e2e:mcp      # starts the MCP server like Claude does and calls its tools
@@ -203,7 +207,7 @@ npm run e2e:release  # testnet: who can change the vault code, on a throwaway fa
 npm run e2e:connect  # testnet: the one-link sign-in as Claude does it, then pays within and over the limit
 ```
 
-`npm test` runs 109 contract tests and 270 more in TypeScript. The `e2e` scripts need a relayer running (`npm run relayer` in another terminal). Contract tests need Rust with the `wasm32v1-none` target; building contracts needs the Stellar CLI (`npm run build:contracts`). To deploy your own copy: `npm run deploy:testnet`, then `npm run deploy:swap`; `npm run house:vault` makes the vault that x402 payments go to and that owns the pool's starting liquidity. New vault code: `npm run release -- propose`, wait a day, `npm run release -- finish` (`-- status` shows what is waiting). Deploying makes three admin key files in `.keys/`: keep each in a different place.
+`npm test` runs 109 contract tests and 276 more in TypeScript. The `e2e` scripts need a relayer running (`npm run relayer` in another terminal). Contract tests need Rust with the `wasm32v1-none` target; building contracts needs the Stellar CLI (`npm run build:contracts`). To deploy your own copy: `npm run deploy:testnet`, then `npm run deploy:swap` (one pool for each pair); `npm run house:vault` makes the vault that x402 payments go to and that owns the pools' starting liquidity. New vault code: `npm run release -- propose`, wait a day, `npm run release -- finish` (`-- status` shows what is waiting). Deploying makes three admin key files in `.keys/`: keep each in a different place.
 
 ## Development history
 
@@ -216,7 +220,7 @@ npm run e2e:connect  # testnet: the one-link sign-in as Claude does it, then pay
 | 20 Dec 2026 | Repeating payments, price orders, EURC, address book, sending without the relayer. The MCP server, agent keys that can swap, and connecting Claude with one link. README and `npm run demo`. |
 | 21 Dec 2026 | Shared Postgres storage for the relayer. x402 payments, for people and for Claude. |
 | 23 Dec 2026 | Guardians outrank a stolen key. Vault code behind 2 of 3 post-quantum keys and a day's wait; the relayer key loses its last rights. The x402 page. Pool share shown as Earn, and moving it and the daily limit to a new vault. |
-| 24 Dec 2026 | A security review of every part and its fixes (see [What the parts check about each other](#what-the-parts-check-about-each-other)), auto-lock, security headers, plans checked every minute, and a landing page with all of the above. |
+| 24 Dec 2026 | A security review of every part and its fixes (see [What the parts check about each other](#what-the-parts-check-about-each-other)), auto-lock, security headers, plans checked every minute, and a landing page with all of the above. EURC/USDC and EURC/XLM pools, for swaps, liquidity, price orders and Claude. |
 
 ## What is unfinished or limited
 
@@ -224,8 +228,7 @@ Being honest about the edges:
 
 - **Testnet only.** Nothing has been audited. Contract IDs above can change after a testnet reset.
 - **Repeating payments and price orders run within about a minute of being due**, not to the second. The database wakes the relayer's keeper every minute; if Kikko is down they wait, and anyone may trigger a due plan.
-- **Price orders and the pool are XLM/USDC only.** EURC can be held, sent and valued, but not swapped yet.
-- **The pool's liquidity is small** and comes from Kikko's own vault, so large swaps fail on slippage. Prices come from the Chainlink feed on testnet and trading stops if it is older than 25 hours.
+- **The pools' liquidity is small** and comes from Kikko's own vault, so large swaps fail on slippage. The two EURC pools started with about 16 EURC each. Prices come from the Chainlink feed on testnet and trading stops if it is older than 25 hours.
 - **With the one-link connector the relayer signs with Claude's agent key** (it is sealed in Claude's token and never stored). The vault's limits still hold, but if you want the key to stay on your computer, use the local MCP server, which runs from a clone (`node mcp/kikko-mcp.mjs`) and is not published as a package yet.
 - **Not everything is post-quantum.** Stellar itself still needs an Ed25519 account to pay for each transaction, and Kikko relies on validators, issuers and a price feed that use classical keys. See [What is post-quantum, and what is not](#what-is-post-quantum-and-what-is-not).
 - **The three admin keys start on one computer**, the one that deploys. They only protect what they should once each is kept in a different place.
