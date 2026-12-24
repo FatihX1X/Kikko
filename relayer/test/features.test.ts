@@ -11,11 +11,12 @@ import {
   toHex,
   type Action,
 } from "@kikko/sdk";
-import { ActivityStore } from "../src/activity.js";
+import { ActivityStore, FactoryFollower, FileActivity } from "../src/activity.js";
 import type { Deployment } from "../src/config.js";
 import { ProposalStore } from "../src/proposals.js";
 import { BadRequest, Relayer } from "../src/relayer.js";
-import { eventErrorCodes, simulationMessage, withFeeMargin } from "../src/stellar.js";
+import { type Chain, eventErrorCodes, simulationMessage, withFeeMargin } from "../src/stellar.js";
+import { LocalShared } from "../src/store.js";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -586,7 +587,9 @@ describe("repeating payments and limit orders", () => {
       ran.push(`${call.fn}:${(call as { id: string }).id}`);
       return { hash: "ab".repeat(32), ledger: 1 };
     };
-    expect(await r.runKeeper()).toEqual({ checked: 1, ran: 3 });
+    // Asking again while a round is going waits for that same round and starts no second one.
+    const round = { checked: 1, ran: 3 };
+    expect(await Promise.all([r.runKeeper(), r.runKeeper()])).toEqual([round, round]);
     expect(ran).toEqual(["pay_recurring:1", "fill_order:7", "fill_order:9"]);
   });
 
@@ -654,6 +657,54 @@ describe("vaults from before an update", () => {
     expect([code.signer, callOf(code.func).fn, callOf(code.func).args]).toEqual([OLD, "upgrade", []]);
     await expect(hostFunction({ type: "upgradeLegacyVault", account: VAULT })).rejects.toBeInstanceOf(BadRequest);
     await expect(hostFunction({ type: "swap", account: OLD, tokenIn: "XLM", amountIn: "10", minOut: "1" })).rejects.toBeInstanceOf(BadRequest);
+  });
+});
+
+describe("a vault's payments from outside Kikko", () => {
+  const FROM = Keypair.random().publicKey();
+  const cursorAt = (ledger: number) => `${BigInt(ledger) << 32n}-0`;
+  const addr = (a: string) => nativeToScVal(a, { type: "address" });
+  const event = (from: string, to: string, ledger: number) => ({
+    id: `${ledger}`,
+    txHash: ledger.toString(16).padStart(64, "0"),
+    ledger,
+    ledgerClosedAt: "2026-01-01T00:00:00Z",
+    contractId: XLM,
+    topic: [xdr.ScVal.scvSymbol("transfer"), addr(from), addr(to), xdr.ScVal.scvString("native")],
+    value: nativeToScVal(70n, { type: "i128" }),
+  });
+
+  it("are looked up for that vault alone, from where the last lookup stopped", async () => {
+    const asked: { startLedger?: number; cursor?: string; filters: { topics: string[][] }[] }[] = [];
+    const pages = [[event(FROM, VAULT, 40_000)], [event(VAULT, FROM, 50_001)]];
+    const server = {
+      getHealth: async () => ({ oldestLedger: 30_000, latestLedger: 50_000 }),
+      getEvents: async (q: (typeof asked)[number]) => {
+        asked.push(q);
+        const events = pages[asked.length - 1] ?? [];
+        const latestLedger = 50_000 + asked.length;
+        return { events, cursor: cursorAt(latestLedger), latestLedger, oldestLedger: 30_000 };
+      },
+    };
+    const store = new FileActivity(new ActivityStore(null, "CF"));
+    const follower = () => new FactoryFollower({ server } as unknown as Chain, store, new LocalShared(), "CF", deployment().tokens);
+    const f = follower();
+    // Nothing is asked for an address that is no vault of ours.
+    await f.syncTransfers(TREASURY);
+    expect(asked).toHaveLength(0);
+
+    await store.addVault(VAULT);
+    await Promise.all([f.syncTransfers(VAULT), f.syncTransfers(VAULT)]);
+    expect(asked).toHaveLength(1);
+    expect(asked[0].startLedger).toBe(30_000);
+    const me = addr(VAULT).toXdr("base64");
+    expect(asked[0].filters[0].topics.map((t) => t.indexOf(me))).toEqual([1, 2]);
+    expect(await store.list(VAULT, 10)).toMatchObject([{ kind: "in", token: "XLM", amount: "70", counterparty: FROM }]);
+
+    // Another copy of the relayer carries on from there.
+    await follower().syncTransfers(VAULT);
+    expect(asked[1]).toMatchObject({ cursor: cursorAt(50_001) });
+    expect((await store.list(VAULT, 10)).map((i) => i.kind)).toEqual(["out", "in"]);
   });
 });
 

@@ -4,7 +4,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Address, Keypair, nativeToScVal, StrKey, xdr } from "@stellar/stellar-sdk";
 import { keyHash, keypairFromSeed, signTreasuryApproval, toHex, type Action, type ActivityItem } from "@kikko/sdk";
-import { FACTORY_CURSOR, TRANSFER_CURSOR } from "../src/activity.js";
+import { FACTORY_CURSOR, transferCursor } from "../src/activity.js";
 import type { Deployment } from "../src/config.js";
 import type { Db } from "../src/db.js";
 import { PgActivity, PgPayments, PgProposals, PgShared, pgStores } from "../src/pg.js";
@@ -87,14 +87,14 @@ describe("activity on Postgres", () => {
     expect(await a.treasuriesOf("k2")).toEqual(["T1"]);
 
     await a.setState(FACTORY_CURSOR, "123-4");
-    await a.setState(TRANSFER_CURSOR, "555-1");
+    await a.setState(transferCursor("V1"), "555-1");
     expect(await a.getState(FACTORY_CURSOR)).toBe("123-4");
     // A new deployment follows its own factory from the start, but keeps the transfer cursor.
     const next = new PgActivity(db, StrKey.encodeContract(Buffer.alloc(32, 1)));
     expect(await next.getState(FACTORY_CURSOR)).toBeNull();
-    expect(await next.getState(TRANSFER_CURSOR)).toBe("555-1");
-    await a.setState(TRANSFER_CURSOR, null);
-    expect(await next.getState(TRANSFER_CURSOR)).toBeNull();
+    expect(await next.getState(transferCursor("V1"))).toBe("555-1");
+    await a.setState(transferCursor("V1"), null);
+    expect(await next.getState(transferCursor("V1"))).toBeNull();
   });
 });
 

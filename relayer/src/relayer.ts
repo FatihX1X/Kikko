@@ -50,7 +50,7 @@ import { activityId, ActivityStore, FactoryFollower, FileActivity, OLDEST_LEDGER
 import { featuresOf, type Deployment } from "./config.js";
 import { PayerPool } from "./payers.js";
 import { PROPOSAL_LEDGERS, ProposalStore, publicProposal, type StoredProposal } from "./proposals.js";
-import { Chain, invokeContract, RejectedError, type Restorer } from "./stellar.js";
+import { Chain, invokeContract, RejectedError, sleep, type Restorer } from "./stellar.js";
 import { Facilitator, servePaid, type PaidReply } from "./x402.js";
 import {
   LocalShared,
@@ -87,6 +87,8 @@ const MAINTAIN_EVERY_MS = 10 * 60_000;
 const EXTEND_EVERY_MS = 6 * 60 * 60_000;
 // About 29 days at 5 s per ledger, just under the network maximum; re-checked every 6 hours.
 export const KEEP_ALIVE_LEDGERS = 500_000;
+/** Longest the history waits for the chain. */
+const ACTIVITY_WAIT_MS = 3_000;
 /** Most one keep-alive transaction may cost: 10 XLM. It runs a few times a month at most. */
 const KEEP_ALIVE_MAX_FEE = 100_000_000n;
 const MAX_TREASURY_SIGNERS = 10;
@@ -148,7 +150,8 @@ export class Relayer {
   private timers: NodeJS.Timeout[] = [];
   private priceCache: { at: number; value: PricesResponse } | null = null;
   private oldestCache: { at: number; value: number } | null = null;
-  private keeperBusy = false;
+  /** The keeper round this copy is in the middle of, if any. */
+  private keeperRound: Promise<{ checked: number; ran: number }> | null = null;
 
   constructor(
     readonly deployment: Deployment,
@@ -174,13 +177,18 @@ export class Relayer {
   }
 
   /** Funds the payers and starts the background jobs. */
-  async start() {
+  /**
+   * Starts the background jobs. `keeper: false` leaves the keeper to requests:
+   * a serverless host freezes this process between them, and a round frozen
+   * halfway would keep its lease and hold every other copy up.
+   */
+  async start({ keeper = true }: { keeper?: boolean } = {}) {
     await this.pool.maintain();
     this.timers.push(setInterval(() => void this.pool.maintain(), MAINTAIN_EVERY_MS));
     void this.keepAliveDue();
     this.timers.push(setInterval(() => void this.keepAliveDue(), EXTEND_EVERY_MS));
     void this.follower.run();
-    if (this.features.plans) this.timers.push(setInterval(() => void this.runKeeper(), KEEPER_EVERY_MS));
+    if (keeper && this.features.plans) this.timers.push(setInterval(() => void this.runKeeper(), KEEPER_EVERY_MS));
   }
 
   /** Runs keepAlive unless any relayer copy did in the last few hours. */
@@ -301,6 +309,8 @@ export class Relayer {
       this.oldestLedger(),
     ]);
     return { items, oldestLedger };
+    // Payments made without Kikko come from the chain. A slow answer does not hold the list back.
+    await Promise.race([this.follower.syncTransfers(address), sleep(ACTIVITY_WAIT_MS)]);
   }
 
   /** The oldest ledger the chain follower can see, as the copy running it last saw. */
@@ -1532,11 +1542,16 @@ export class Relayer {
    * Pays the repeating payments that are due and fills the orders whose
    * price is reached (or closes those past their time). Nothing here needs
    * a signature: the vault itself checks the time and the price. Returns
-   * how many calls went through.
+   * how many calls went through. Asking during a round waits for that round,
+   * so whoever asked is not told it is done while it is still going.
    */
-  async runKeeper(): Promise<{ checked: number; ran: number }> {
-    if (this.keeperBusy || !this.features.plans) return { checked: 0, ran: 0 };
-    this.keeperBusy = true;
+  runKeeper(): Promise<{ checked: number; ran: number }> {
+    if (!this.features.plans) return Promise.resolve({ checked: 0, ran: 0 });
+    this.keeperRound ??= this.keeperOnce().finally(() => (this.keeperRound = null));
+    return this.keeperRound;
+  }
+
+  private async keeperOnce(): Promise<{ checked: number; ran: number }> {
     let ran = 0;
     let checked = 0;
     let leased = false;
@@ -1583,7 +1598,6 @@ export class Relayer {
     } catch (e) {
       console.error(`[keeper] ${(e as Error).message}`);
     } finally {
-      this.keeperBusy = false;
       if (leased) await this.shared.release("keeper").catch(() => undefined);
     }
     return { checked, ran };

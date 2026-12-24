@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { scValToNative, xdr } from "@stellar/stellar-sdk";
+import { nativeToScVal, scValToNative, xdr } from "@stellar/stellar-sdk";
 import type { ActivityItem, TokenSymbol } from "@kikko/sdk";
 import { Chain, sleep } from "./stellar.js";
 import type { ActivityRepo, Shared } from "./store.js";
@@ -10,18 +10,25 @@ const MAX_ADDRESSES = 20_000;
 const MAX_TREASURIES_PER_KEY = 50;
 const POLL_MS = 6_000;
 const PAGE = 500;
+/** A vault's transfers are looked up at most this often. */
+const SYNC_EVERY_MS = 4_000;
+/** Event pages per lookup; what is left waits for the next one. */
+const SYNC_PAGES = 3;
+/** How far back a vault's first lookup goes: about a day and a half, which those pages cover. */
+const FIRST_LOOK_LEDGERS = 28_000;
+/** A lookup that found nothing saves its place only after this many ledgers. */
+const SAVE_EVERY_LEDGERS = 500;
+
+const cursorLedger = (cursor: string) => Number(BigInt(cursor.split("-")[0]) >> 32n);
 
 function caughtUp(res: { events: unknown[]; cursor: string; latestLedger: number }) {
-  const cursorLedger = Number(BigInt(res.cursor.split("-")[0]) >> 32n);
-  return res.events.length < PAGE && cursorLedger >= res.latestLedger - 1;
+  return res.events.length < PAGE && cursorLedger(res.cursor) >= res.latestLedger - 1;
 }
 
 interface Persisted {
   /** The factory this history belongs to; a new deployment starts fresh. */
   factory: string;
   cursor: string | null;
-  /** Where the token transfer follower is; it starts at the ledger it first ran. */
-  transferCursor?: string | null;
   /** Kikko vaults and treasuries whose incoming and outgoing transfers are recorded. */
   vaults?: string[];
   /** Hex key hash -> treasuries that key is a signer of. */
@@ -66,15 +73,6 @@ export class ActivityStore {
 
   set cursor(c: string | null) {
     this.data.cursor = c;
-    this.scheduleSave();
-  }
-
-  get transferCursor() {
-    return this.data.transferCursor ?? null;
-  }
-
-  set transferCursor(c: string | null) {
-    this.data.transferCursor = c;
     this.scheduleSave();
   }
 
@@ -231,13 +229,11 @@ export class FileActivity implements ActivityRepo {
 
   async getState(key: string) {
     if (key === FACTORY_CURSOR) return this.store.cursor;
-    if (key === TRANSFER_CURSOR) return this.store.transferCursor;
     return this.store.getState(key);
   }
 
   async setState(key: string, value: string | null) {
     if (key === FACTORY_CURSOR) this.store.cursor = value;
-    else if (key === TRANSFER_CURSOR) this.store.transferCursor = value;
     else this.store.setState(key, value);
   }
 
@@ -252,8 +248,8 @@ export function activityId(hash: string, kind: ActivityItem["kind"], token: stri
 
 /** Where the follower is in the factory's events (per factory: a new deployment starts over). */
 export const FACTORY_CURSOR = "follower:factory";
-/** Where the follower is in the token transfer events. */
-export const TRANSFER_CURSOR = "follower:transfers";
+/** Up to where a vault's token transfers have been looked up. */
+export const transferCursor = (vault: string) => `transfers:${vault}`;
 /** The oldest ledger the RPC still has events for. */
 export const OLDEST_LEDGER = "follower:oldest";
 /** How long one relayer copy holds the follower before another may take over. */
@@ -271,12 +267,13 @@ type ChainEvent = {
 
 /**
  * Follows the chain and records Kikko history: the factory's events (new
- * vaults, migrations) from the start of the RPC's retention window, and every
- * XLM/USDC transfer that touches a known vault from the moment it first ran.
- * When several relayer copies run, only the one holding the lease polls.
+ * vaults, migrations) from the start of the RPC's retention window. When
+ * several relayer copies run, only the one holding the lease polls. A vault's
+ * token transfers are looked up when someone asks for its history.
  */
 export class FactoryFollower {
   private stopped = false;
+  private readonly lookups = new Map<string, { at: number; done: Promise<void> }>();
   oldestLedger = 0;
 
   constructor(
@@ -304,18 +301,12 @@ export class FactoryFollower {
         continue;
       }
       let factoryDone = true;
-      let transfersDone = true;
       try {
         factoryDone = await this.pollFactory();
       } catch (e) {
         await this.recover(e, FACTORY_CURSOR);
       }
-      try {
-        transfersDone = await this.pollTransfers();
-      } catch (e) {
-        await this.recover(e, TRANSFER_CURSOR);
-      }
-      await sleep(factoryDone && transfersDone ? POLL_MS : 500);
+      await sleep(factoryDone ? POLL_MS : 500);
     }
   }
 
@@ -355,42 +346,64 @@ export class FactoryFollower {
     return caughtUp(res);
   }
 
-  /** One page of XLM/USDC transfer events. */
-  async pollTransfers(): Promise<boolean> {
+  /**
+   * Records a known vault's XLM, USDC and EURC transfers since the last
+   * lookup. The tokens are everyone's: a hosted copy that sleeps between
+   * requests could never keep up with all of their transfers, but one vault's
+   * take a single quick question.
+   */
+  syncTransfers(vault: string): Promise<void> {
+    const last = this.lookups.get(vault);
+    if (last && Date.now() - last.at < SYNC_EVERY_MS) return last.done;
+    const done = this.readTransfers(vault).catch((e) => this.recover(e, transferCursor(vault)));
+    if (this.lookups.size > 1_000) this.lookups.clear();
+    this.lookups.set(vault, { at: Date.now(), done });
+    return done;
+  }
+
+  private async readTransfers(vault: string) {
+    if (!(await this.store.vaultsAmong([vault])).has(vault)) return;
     const topic = xdr.ScVal.scvSymbol("transfer").toXdr("base64");
+    const me = nativeToScVal(vault, { type: "address" }).toXdr("base64");
     const filters = [
-      { type: "contract" as const, contractIds: Object.values(this.tokens), topics: [[topic, "*", "*", "**"]] },
+      {
+        type: "contract" as const,
+        contractIds: Object.values(this.tokens),
+        topics: [
+          [topic, me, "*", "**"],
+          [topic, "*", me, "**"],
+        ],
+      },
     ];
-    const cursor = await this.store.getState(TRANSFER_CURSOR);
-    let res;
-    if (cursor) {
-      res = await this.chain.server.getEvents({ cursor, filters, limit: PAGE });
-    } else {
-      const latest = await this.chain.server.getLatestLedger();
-      res = await this.chain.server.getEvents({ startLedger: latest.sequence, filters, limit: PAGE });
-    }
-    // Decode the page first, then look up which parties are vaults in one go.
-    const transfers: { e: ChainEvent; token: TokenSymbol; from: string; to: string; amount: bigint }[] = [];
-    for (const e of res.events as ChainEvent[]) {
-      try {
-        const t = this.decodeTransfer(e);
-        if (t) transfers.push({ e, ...t });
-      } catch (err) {
-        console.error(`[activity] skipped event ${e.id}: ${(err as Error).message}`);
+    let cursor = await this.store.getState(transferCursor(vault));
+    for (let page = 0; page < SYNC_PAGES; page++) {
+      let res;
+      if (cursor) {
+        res = await this.chain.server.getEvents({ cursor, filters, limit: PAGE });
+      } else {
+        const { oldestLedger, latestLedger } = await this.chain.server.getHealth();
+        const startLedger = Math.max(oldestLedger, latestLedger - FIRST_LOOK_LEDGERS);
+        res = await this.chain.server.getEvents({ startLedger, filters, limit: PAGE });
       }
-    }
-    if (transfers.length) {
-      const vaults = await this.store.vaultsAmong([...new Set(transfers.flatMap((t) => [t.from, t.to]))]);
       const rows: [string, ActivityItem][] = [];
-      for (const { e, token, from, to, amount } of transfers) {
-        const base = { hash: e.txHash, ledger: e.ledger, time: new Date(e.ledgerClosedAt).toISOString(), token, amount: amount.toString() };
-        if (vaults.has(to)) rows.push([to, { ...base, id: activityId(e.txHash, "in", token), kind: "in", counterparty: from }]);
-        if (vaults.has(from)) rows.push([from, { ...base, id: activityId(e.txHash, "out", token), kind: "out", counterparty: to }]);
+      for (const e of res.events as ChainEvent[]) {
+        try {
+          const t = this.decodeTransfer(e);
+          if (!t) continue;
+          const base = { hash: e.txHash, ledger: e.ledger, time: new Date(e.ledgerClosedAt).toISOString(), token: t.token, amount: t.amount.toString() };
+          if (t.to === vault) rows.push([vault, { ...base, id: activityId(e.txHash, "in", t.token), kind: "in", counterparty: t.from }]);
+          if (t.from === vault) rows.push([vault, { ...base, id: activityId(e.txHash, "out", t.token), kind: "out", counterparty: t.to }]);
+        } catch (err) {
+          console.error(`[activity] skipped event ${e.id}: ${(err as Error).message}`);
+        }
       }
       if (rows.length) await this.store.addMany(rows);
+      if (rows.length || !cursor || cursorLedger(res.cursor) - cursorLedger(cursor) >= SAVE_EVERY_LEDGERS) {
+        await this.store.setState(transferCursor(vault), res.cursor);
+      }
+      cursor = res.cursor;
+      if (caughtUp(res)) return;
     }
-    await this.store.setState(TRANSFER_CURSOR, res.cursor);
-    return caughtUp(res);
   }
 
   private decodeTransfer(e: ChainEvent) {

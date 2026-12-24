@@ -33,7 +33,9 @@ const app = createApp(relayer, {
     : undefined,
 });
 // Funds the payers once per instance; the background jobs then run while it stays warm.
-const ready = relayer.start().catch((e) => console.error("[relayer] start failed:", e));
+// The keeper does not: this process sleeps between requests, so it runs only when one
+// asks for it (every minute, see db/keeper-cron.sql) and answers once the round is over.
+const ready = relayer.start({ keeper: false }).catch((e) => console.error("[relayer] start failed:", e));
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   await ready;
