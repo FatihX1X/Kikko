@@ -21,7 +21,8 @@ const show = async (name: string, args: Record<string, unknown> = {}) => {
   return r;
 };
 console.log("tools:", (await client.listTools()).tools.map((t) => t.name).join(", "));
-await show("kikko_overview");
+// The rest means little when the key's vault cannot be read, so say so instead of passing.
+if ((await show("kikko_overview")).isError) process.exitCode = 1;
 await show("kikko_swap_price", { tokenIn: "XLM", amount: "10" });
 await show("kikko_plans");
 await show("kikko_payment_link", { token: "USDC", amount: "3", note: "test" });
