@@ -21,6 +21,7 @@ import {
   toStroops,
   type Action,
 } from "@kikko/sdk";
+import { keeperUntil } from "./keeper-until.js";
 import { createServer } from "../mcp/src/server.js";
 
 const RELAYER = process.env.RELAYER_URL ?? "http://localhost:8787";
@@ -98,35 +99,35 @@ async function main() {
   check(prices.ok && /XLM: \$0\.\d+/.test(prices.text) && /EURC: \$1\.\d+/.test(prices.text), "Chainlink prices for XLM and EURC");
 
   step("swap 5 XLM for USDC");
-  check((await call("kikko_swap", { tokenIn: "XLM", amount: "5" })).ok, "the agent swapped");
+  check((await call("kikko_swap", { tokenIn: "XLM", tokenOut: "USDC", amount: "5" })).ok, "the agent swapped");
   const usdc = BigInt((await client.account(vault)).balances.USDC);
   check(usdc > 0n, `the vault got ${fromStroops(usdc.toString())} USDC`);
   check((await spent()) === 5, "the 5 XLM count against the agent's limit");
 
   step("add 4 XLM to the pool, then take it all out");
-  check((await call("kikko_add_liquidity", { xlm: "4" })).ok, "the agent added liquidity");
-  check(BigInt((await client.swapPool(vault)).account?.shares ?? "0") > 0n, "the vault holds pool shares");
-  check((await call("kikko_remove_liquidity", { percent: 100 })).ok, "the agent took it out");
-  check(BigInt((await client.swapPool(vault)).account?.shares ?? "0") === 0n, "no shares left");
+  check((await call("kikko_add_liquidity", { pair: "XLM/USDC", first: "4" })).ok, "the agent added liquidity");
+  check(BigInt((await client.swapPool("XLM/USDC", vault)).account?.shares ?? "0") > 0n, "the vault holds pool shares");
+  check((await call("kikko_remove_liquidity", { pair: "XLM/USDC", percent: 100 })).ok, "the agent took it out");
+  check(BigInt((await client.swapPool("XLM/USDC", vault)).account?.shares ?? "0") === 0n, "no shares left");
   check((await spent()) === 9, "only what went in counts: 9 XLM spent");
 
   step("a repeating payment of 2 XLM a day to a contact, twice, starting now");
   check((await call("kikko_add_recurring", { to: "Payee", token: "XLM", amount: "2", every: "day", times: 2 })).ok, "the agent set it up");
   let plans = await client.plans(vault);
   check(plans.recurring.length === 1, "the vault lists it");
-  await client.runKeeper();
-  check(BigInt((await client.account(payee)).balances.XLM) === BigInt(toStroops("2")), "the keeper paid 2 XLM");
+  const paid = async () => BigInt((await client.account(payee)).balances.XLM) === BigInt(toStroops("2"));
+  check(await keeperUntil(client, paid), "the keeper paid 2 XLM");
   check((await spent()) === 11, "the payment was charged to the agent: 11 XLM spent");
 
-  step("a price order: sell 3 XLM at 0.01 USDC or better (fills at once)");
-  check((await call("kikko_place_order", { side: "sell XLM", amount: "3", price: "0.01", days: 1 })).ok, "the agent placed it");
-  await client.runKeeper();
-  plans = await client.plans(vault);
-  check(plans.orders.length === 0, "the keeper filled it");
+  step("a price order at the EURC/XLM pool: buy EURC with 3 XLM at 100 XLM or better (fills at once)");
+  check((await call("kikko_place_order", { pair: "EURC/XLM", side: "buy", amount: "3", price: "100", days: 1 })).ok, "the agent placed it");
+  check(await keeperUntil(client, async () => (plans = await client.plans(vault)).orders.length === 0), "the keeper filled it");
+  const eurc = BigInt((await client.account(vault)).balances.EURC ?? "0");
+  check(eurc > 0n, `the vault got ${fromStroops(eurc.toString())} EURC`);
   check((await spent()) === 14, "the swap was charged to the agent: 14 XLM spent");
 
   step("limits hold");
-  check(!(await call("kikko_swap", { tokenIn: "XLM", amount: "20" })).ok, "a swap over what is left is refused");
+  check(!(await call("kikko_swap", { tokenIn: "XLM", tokenOut: "EURC", amount: "20" })).ok, "a swap over what is left is refused");
   check(!(await call("kikko_add_recurring", { to: "Payee", token: "XLM", amount: "31", every: "day" })).ok, "a payment bigger than the limit is refused");
   const owners = await asOwner({ type: "addRecurring", account: vault, token: "XLM", to: payee, amount: toStroops("1"), interval: 86_400, firstAt: Math.floor(Date.now() / 1000) + 86_400, count: 1 });
   check(!!owners.hash, "the owner set up a payment of their own");

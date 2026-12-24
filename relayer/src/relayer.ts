@@ -24,6 +24,7 @@ import {
   type HealthResponse,
   type LegacyVaultsResponse,
   type PoolShare,
+  type PoolSharesResponse,
   type OpenCall,
   type PlansResponse,
   type PricesResponse,
@@ -36,10 +37,13 @@ import {
   type SubmitResponse,
   type SwapQuoteResponse,
   type SwapPoolResponse,
-  type SwapToken,
+  type SwapPair,
   type DepositQuoteResponse,
   type TokenSymbol,
-  SWAP_TOKENS,
+  SWAP_PAIRS,
+  pairOf,
+  pairTokens,
+  poolContract,
   TOKEN_SYMBOLS,
   type TreasuriesResponse,
   type TreasuryApproval,
@@ -65,7 +69,6 @@ import {
 export class BadRequest extends Error {}
 
 const TOKENS: readonly TokenSymbol[] = TOKEN_SYMBOLS;
-const SWAPPABLE: readonly SwapToken[] = SWAP_TOKENS;
 /** Vault plan limits, as set in the account contract. */
 const MIN_INTERVAL = 60;
 const MAX_INTERVAL = 366 * 24 * 60 * 60;
@@ -84,11 +87,11 @@ const PRICE_CACHE_MS = 30_000;
 const SWAP_MAX_PRICE_AGE = 25 * 60 * 60;
 const MAX_I128 = (1n << 127n) - 1n;
 const MAINTAIN_EVERY_MS = 10 * 60_000;
+/** Longest the history waits for the chain. */
+const ACTIVITY_WAIT_MS = 3_000;
 const EXTEND_EVERY_MS = 6 * 60 * 60_000;
 // About 29 days at 5 s per ledger, just under the network maximum; re-checked every 6 hours.
 export const KEEP_ALIVE_LEDGERS = 500_000;
-/** Longest the history waits for the chain. */
-const ACTIVITY_WAIT_MS = 3_000;
 /** Most one keep-alive transaction may cost: 10 XLM. It runs a few times a month at most. */
 const KEEP_ALIVE_MAX_FEE = 100_000_000n;
 const MAX_TREASURY_SIGNERS = 10;
@@ -235,7 +238,9 @@ export class Relayer {
     if (legacyCode) groups.push(["code for earlier vaults", async () => [code(legacyCode)]]);
     if (this.deployment.admin) groups.push(["release admin", () => this.chain.contractKeys(this.deployment.admin!)]);
     if (this.features.records) groups.push(["records", () => this.chain.contractKeys(this.deployment.records!)]);
-    if (this.features.swap) groups.push(["swap pool", () => this.chain.contractKeys(this.deployment.swap!)]);
+    for (const pair of this.pairs) {
+      groups.push([`${pair} swap pool`, () => this.chain.contractKeys(poolContract(this.deployment, pair))]);
+    }
     for (const [name, keys] of groups) {
       try {
         const list = await keys();
@@ -275,7 +280,7 @@ export class Relayer {
       issuers: { USDC: d.usdcIssuer, ...(d.issuers ?? {}) },
       explorer: d.explorer,
       ...(this.features.records ? { records: d.records } : {}),
-      ...(this.features.swap ? { swap: d.swap } : {}),
+      ...(this.features.swap ? { pools: d.pools } : {}),
       features: this.features,
       x402: { network: this.x402.network, demo: !!this.x402PayTo },
     };
@@ -304,13 +309,13 @@ export class Relayer {
     if (!StrKey.isValidContract(address) && !StrKey.isValidEd25519PublicKey(address)) {
       throw new BadRequest("Invalid address");
     }
+    // Payments made without Kikko come from the chain. A slow answer does not hold the list back.
+    await Promise.race([this.follower.syncTransfers(address), sleep(ACTIVITY_WAIT_MS)]);
     const [items, oldestLedger] = await Promise.all([
       this.activityStore.list(address, Number.isFinite(limit) ? limit : 25),
       this.oldestLedger(),
     ]);
     return { items, oldestLedger };
-    // Payments made without Kikko come from the chain. A slow answer does not hold the list back.
-    await Promise.race([this.follower.syncTransfers(address), sleep(ACTIVITY_WAIT_MS)]);
   }
 
   /** The oldest ledger the chain follower can see, as the copy running it last saw. */
@@ -353,7 +358,7 @@ export class Relayer {
       if (!address) continue;
       const [balances, earn] = await Promise.all([
         this.balances(String(address)),
-        this.features.swap ? this.poolShare(String(address)).catch(() => null) : null,
+        this.pairs.includes("XLM/USDC") ? this.poolShare("XLM/USDC", String(address)).catch(() => null) : null,
       ]);
       vaults.push({ address: String(address), balances, ...(earn && earn.shares !== "0" ? { earn } : {}) });
     }
@@ -457,7 +462,7 @@ export class Relayer {
   /** The host function for an action, after checking it is one we sponsor. */
   private async hostFunction(action: Action): Promise<{ func: xdr.HostFunction; signer: string }> {
     const signer = await this.validate(action);
-    const ctx = { tokens: this.deployment.tokens, records: this.deployment.records, swap: this.deployment.swap };
+    const ctx = { tokens: this.deployment.tokens, records: this.deployment.records, pools: this.deployment.pools };
     return { signer, func: callHostFunction(actionCall(action, ctx)) };
   }
 
@@ -481,8 +486,7 @@ export class Relayer {
         return action.from;
       }
       case "swap": {
-        this.require("swap");
-        if (!SWAPPABLE.includes(action.tokenIn)) throw new BadRequest("Unsupported token");
+        this.checkPair(action.tokenOut === undefined ? undefined : pairOf(action.tokenIn, action.tokenOut));
         parseAmount(action.amountIn);
         // A swap always names the least it accepts: never sign one without a floor.
         parseAmount(action.minOut);
@@ -490,20 +494,20 @@ export class Relayer {
         return action.account;
       }
       case "addLiquidity": {
-        this.require("swap");
-        const xlm = parseAmountOrZero(action.amountXlm);
-        const usdc = parseAmountOrZero(action.amountUsdc);
-        if (xlm === 0n && usdc === 0n) throw new BadRequest("Invalid amount");
+        this.checkPair(action.pair);
+        const a = parseAmountOrZero(action.amountA);
+        const b = parseAmountOrZero(action.amountB);
+        if (a === 0n && b === 0n) throw new BadRequest("Invalid amount");
         // Like a swap, a deposit names the least it accepts.
         parseAmount(action.minShares);
         await this.requireVault(action.account);
         return action.account;
       }
       case "removeLiquidity":
-        this.require("swap");
+        this.checkPair(action.pair);
         parseAmount(action.shares);
-        parseAmountOrZero(action.minXlm);
-        parseAmountOrZero(action.minUsdc);
+        parseAmountOrZero(action.minA);
+        parseAmountOrZero(action.minB);
         // A vault of an earlier deployment may take its share out, to move it to its current vault.
         if (!(await this.isLegacyVault(action.account))) await this.requireVault(action.account);
         return action.account;
@@ -599,8 +603,7 @@ export class Relayer {
       }
       case "placeOrder": {
         this.require("plans");
-        this.require("swap");
-        if (!SWAPPABLE.includes(action.tokenIn)) throw new BadRequest("The swap pool does not trade this token");
+        this.checkPair(action.tokenOut === undefined ? undefined : pairOf(action.tokenIn, action.tokenOut));
         parseAmount(action.amountIn);
         // An order always names the least it accepts, like a swap.
         parseAmount(action.minOut);
@@ -779,7 +782,7 @@ export class Relayer {
       this.x402,
       {
         paymentHeader,
-        resource: { url, description: "Kikko market snapshot: Chainlink prices and the swap pool", mimeType: "application/json" },
+        resource: { url, description: "Kikko market snapshot: Chainlink prices and the swap pools", mimeType: "application/json" },
         payTo,
         prices: [
           { token: "USDC", amount: "100000" },
@@ -788,16 +791,16 @@ export class Relayer {
         tokens: this.deployment.tokens,
       },
       async () => {
-        const [prices, pool] = await Promise.all([
+        const [prices, pools] = await Promise.all([
           this.prices().catch(() => null),
-          this.features.swap ? this.swapPool(undefined).catch(() => null) : Promise.resolve(null),
+          Promise.all(this.pairs.map((p) => this.swapPool(p, undefined).catch(() => null))),
         ]);
         return {
           snapshot: "kikko-market",
           network: this.deployment.network,
           at: new Date().toISOString(),
           prices,
-          pool,
+          pools: pools.filter((p) => p !== null),
           paidWith: "x402: a Kikko vault approved this payment with an ML-DSA-65 signature, checked on-chain",
         };
       },
@@ -840,8 +843,7 @@ export class Relayer {
       }
       case "swap": {
         // Shown at once; the transfer follower later sees the same two transfers.
-        const pool = this.deployment.swap!;
-        const tokenOut: SwapToken = action.tokenIn === "XLM" ? "USDC" : "XLM";
+        const pool = poolContract(this.deployment, pairOf(action.tokenIn, action.tokenOut));
         const leg = (kind: "in" | "out", token: TokenSymbol, amount: string) =>
           add(action.account, {
             hash,
@@ -854,27 +856,17 @@ export class Relayer {
             counterparty: pool,
           });
         leg("out", action.tokenIn, BigInt(action.amountIn).toString());
-        if (typeof returnValue === "bigint") leg("in", tokenOut, returnValue.toString());
+        if (typeof returnValue === "bigint") leg("in", action.tokenOut, returnValue.toString());
         return rows;
       }
       case "addLiquidity":
       case "removeLiquidity": {
-        const pool = this.deployment.swap!;
+        const pool = poolContract(this.deployment, action.pair);
         const kind = action.type === "addLiquidity" ? "out" : "in";
-        const amounts: [TokenSymbol, unknown][] =
-          action.type === "addLiquidity"
-            ? [
-                ["XLM", action.amountXlm],
-                ["USDC", action.amountUsdc],
-              ]
-            : Array.isArray(returnValue)
-              ? [
-                  ["XLM", returnValue[0]],
-                  ["USDC", returnValue[1]],
-                ]
-              : [];
-        for (const [token, raw] of amounts) {
-          const amount = BigInt(raw as string | bigint);
+        const amounts: unknown[] =
+          action.type === "addLiquidity" ? [action.amountA, action.amountB] : Array.isArray(returnValue) ? returnValue : [];
+        for (const [i, token] of pairTokens(action.pair).entries()) {
+          const amount = BigInt((amounts[i] ?? 0n) as string | bigint);
           if (amount <= 0n) continue;
           add(action.account, {
             hash,
@@ -1184,27 +1176,41 @@ export class Relayer {
 
   // --------------------------------------------------------------- swap
 
-  /** What `amountIn` of `tokenIn` gets from the pool now, with the pool's reserves. */
-  async swapQuote(tokenIn: unknown, amountIn: unknown): Promise<SwapQuoteResponse> {
+  /** The pairs this deployment has a pool for. */
+  private get pairs(): SwapPair[] {
+    return this.features.swap ? SWAP_PAIRS.filter((p) => this.deployment.pools?.[p]) : [];
+  }
+
+  /** The pair, or a clear error when this deployment does not trade it. */
+  private checkPair(pair: unknown): SwapPair {
     this.require("swap");
-    if (!SWAPPABLE.includes(tokenIn as SwapToken)) throw new BadRequest("Unsupported token");
-    const symbolIn = tokenIn as SwapToken;
+    // Pages and tools from before there were several pools do not name one.
+    if (pair === undefined) throw new BadRequest("This page is out of date. Reload Kikko and try again");
+    const known = this.pairs.find((p) => p === pair);
+    if (!known) throw new BadRequest("Kikko has no swap pool for this pair");
+    return known;
+  }
+
+  /** What `amountIn` of `tokenIn` gets in `tokenOut` from their pool now, with the pool's reserves. */
+  async swapQuote(tokenIn: unknown, tokenOut: unknown, amountIn: unknown): Promise<SwapQuoteResponse> {
+    const pair = this.checkPair(tokenOut === undefined ? undefined : pairOf(tokenIn as TokenSymbol, tokenOut as TokenSymbol));
+    const symbolIn = tokenIn as TokenSymbol;
     const amount = parseAmount(amountIn);
-    const pool = this.deployment.swap!;
+    const pool = poolContract(this.deployment, pair);
     const [out, reserves, prices] = await Promise.all([
       this.view<bigint>(
         invokeContract(pool, "quote", [addr(this.deployment.tokens[symbolIn]), nativeToScVal(amount, { type: "i128" })]),
       ),
       this.view<[bigint, bigint]>(invokeContract(pool, "reserves", [])),
-      this.poolPrices(),
+      this.poolPrices(pool),
     ]);
     return {
+      pair,
       tokenIn: symbolIn,
-      tokenOut: symbolIn === "XLM" ? "USDC" : "XLM",
+      tokenOut: tokenOut as TokenSymbol,
       amountIn: amount.toString(),
       amountOut: BigInt(out).toString(),
-      // The pool was created with XLM as token A and USDC as token B.
-      reserves: { XLM: BigInt(reserves[0]).toString(), USDC: BigInt(reserves[1]).toString() },
+      reserves: both(reserves),
       feePerMille: SWAP_FEE_PER_MILLE,
       ...prices,
     };
@@ -1242,58 +1248,64 @@ export class Relayer {
     return value;
   }
 
-  /** The feed prices the pool trades at, and when they were produced. */
-  private async poolPrices(): Promise<Pick<SwapPoolResponse, "prices" | "priceUpdated">> {
-    const p = await this.view<RawPrices>(invokeContract(this.deployment.swap!, "prices", []));
+  /** The feed prices a pool trades at, and when they were produced. */
+  private async poolPrices(pool: string): Promise<Pick<SwapPoolResponse, "prices" | "priceUpdated">> {
+    const p = await this.view<RawPrices>(invokeContract(pool, "prices", []));
     return {
-      prices: { XLM: BigInt(p.price_a).toString(), USDC: BigInt(p.price_b).toString() },
-      priceUpdated: { XLM: Number(p.updated_a), USDC: Number(p.updated_b) },
+      prices: both([p.price_a, p.price_b]),
+      priceUpdated: [Number(p.updated_a), Number(p.updated_b)],
     };
   }
 
-  /** The pool's holdings, prices and shares; with `account`'s part when given. */
-  async swapPool(account: unknown): Promise<SwapPoolResponse> {
-    this.require("swap");
-    const pool = this.deployment.swap!;
+  /** A pool's holdings, prices and shares; with `account`'s part when given. */
+  async swapPool(pairName: unknown, account: unknown): Promise<SwapPoolResponse> {
+    const pair = this.checkPair(pairName);
+    const pool = poolContract(this.deployment, pair);
     if (account !== undefined) checkAddress(account, "Invalid account");
-    const [reserves, total, prices] = await Promise.all([
+    const [reserves, total, prices, mine] = await Promise.all([
       this.view<[bigint, bigint]>(invokeContract(pool, "reserves", [])),
       this.view<bigint>(invokeContract(pool, "total_shares", [])),
-      this.poolPrices(),
+      this.poolPrices(pool),
+      typeof account === "string" ? this.poolShare(pair, account) : null,
     ]);
-    const res: SwapPoolResponse = {
-      reserves: { XLM: BigInt(reserves[0]).toString(), USDC: BigInt(reserves[1]).toString() },
+    return {
+      pair,
+      reserves: both(reserves),
       totalShares: BigInt(total).toString(),
       ...prices,
       maxPriceAge: SWAP_MAX_PRICE_AGE,
       feePerMille: SWAP_FEE_PER_MILLE,
+      ...(mine ? { account: { address: account as string, ...mine } } : {}),
     };
-    if (typeof account === "string") {
-      const { shares, ...withdraw } = await this.poolShare(account);
-      res.account = { address: account, shares, withdraw };
-    }
-    return res;
   }
 
-  /** An address's pool shares and what they would take out now. */
-  private async poolShare(account: string): Promise<PoolShare> {
-    const pool = this.deployment.swap!;
+  /** The pools an address has a part of. */
+  async poolShares(account: unknown): Promise<PoolSharesResponse> {
+    this.require("swap");
+    checkAddress(account, "Invalid account");
+    const all = await Promise.all(this.pairs.map((p) => this.poolShare(p, account as string)));
+    return { shares: all.filter((s) => s.shares !== "0") };
+  }
+
+  /** An address's shares of a pool and what they would take out now. */
+  private async poolShare(pair: SwapPair, account: string): Promise<PoolShare> {
+    const pool = poolContract(this.deployment, pair);
     const shares = BigInt(await this.view<bigint>(invokeContract(pool, "shares_of", [addr(account)])));
-    if (shares <= 0n) return { shares: "0", XLM: "0", USDC: "0" };
-    const [a, b] = await this.view<[bigint, bigint]>(
+    if (shares <= 0n) return { pair, shares: "0", withdraw: ["0", "0"] };
+    const out = await this.view<[bigint, bigint]>(
       invokeContract(pool, "preview_withdraw", [nativeToScVal(shares, { type: "i128" })]),
     );
-    return { shares: shares.toString(), XLM: BigInt(a).toString(), USDC: BigInt(b).toString() };
+    return { pair, shares: shares.toString(), withdraw: both(out) };
   }
 
-  /** Pool shares a deposit of these stroops would get right now. */
-  async depositQuote(xlm: unknown, usdc: unknown): Promise<DepositQuoteResponse> {
-    this.require("swap");
-    const a = parseAmountOrZero(xlm);
-    const b = parseAmountOrZero(usdc);
+  /** Pool shares a deposit of these stroops (the pair's first and second token) would get right now. */
+  async depositQuote(pairName: unknown, amountA: unknown, amountB: unknown): Promise<DepositQuoteResponse> {
+    const pair = this.checkPair(pairName);
+    const a = parseAmountOrZero(amountA);
+    const b = parseAmountOrZero(amountB);
     if (a === 0n && b === 0n) throw new BadRequest("Invalid amount");
     const shares = await this.view<bigint>(
-      invokeContract(this.deployment.swap!, "preview_deposit", [
+      invokeContract(poolContract(this.deployment, pair), "preview_deposit", [
         nativeToScVal(a, { type: "i128" }),
         nativeToScVal(b, { type: "i128" }),
       ]),
@@ -1495,10 +1507,8 @@ export class Relayer {
     await this.note("plans", () => this.activityStore.setPlans(vault, recurring.length > 0 || orders.length > 0));
     const symbolOf = (token: string) =>
       (Object.entries(this.deployment.tokens) as [TokenSymbol, string][]).find(([, id]) => id === token)?.[0] ?? null;
-    const swapSymbol = (token: string): SwapToken | null => {
-      const s = symbolOf(token);
-      return s && (SWAPPABLE as readonly string[]).includes(s) ? (s as SwapToken) : null;
-    };
+    // What an order gets back is the other token of its pool's pair.
+    const pairAt = (pool: string) => this.pairs.find((p) => this.deployment.pools?.[p] === pool);
     const quotes = await Promise.all(
       orders.map((o) =>
         this.view<bigint>(
@@ -1523,12 +1533,13 @@ export class Relayer {
         remaining: Number(p.remaining),
       })),
       orders: orders.map((o, i) => {
-        const tokenIn = swapSymbol(String(o.token_in));
+        const tokenIn = symbolOf(String(o.token_in));
+        const pair = pairAt(String(o.pool));
         return {
           id: BigInt(o.id).toString(),
           pool: String(o.pool),
           tokenIn,
-          tokenOut: tokenIn === "XLM" ? "USDC" : tokenIn === "USDC" ? "XLM" : null,
+          tokenOut: (pair && pairTokens(pair).find((t) => t !== tokenIn)) ?? null,
           amountIn: BigInt(o.amount_in).toString(),
           minOut: BigInt(o.min_out).toString(),
           expiresAt: Number(o.expires_at),
@@ -1574,12 +1585,12 @@ export class Relayer {
         }
         checked++;
         if (plans.recurring.length === 0 && plans.orders.length === 0) continue;
-        // Fees are only paid for Kikko's own tokens and pool: any vault can plan
+        // Fees are only paid for Kikko's own tokens and pools: any vault can plan
         // calls to other contracts, and those may cost whatever they like.
         const calls: OpenCall[] = [
           ...plans.recurring.filter((p) => p.token !== null && p.nextAt <= plans.now).map((p) => ({ fn: "pay_recurring" as const, vault, id: p.id })),
           ...plans.orders
-            .filter((o) => o.pool === this.deployment.swap && o.tokenIn !== null)
+            .filter((o) => o.tokenIn !== null && o.tokenOut !== null)
             .filter((o) => o.expiresAt < plans.now || (o.quote !== null && BigInt(o.quote) >= BigInt(o.minOut)))
             .map((o) => ({ fn: "fill_order" as const, vault, id: o.id })),
         ];
@@ -1722,6 +1733,9 @@ function signatureExpiration(entry: xdr.SorobanAuthorizationEntry): number {
       return 0;
   }
 }
+
+/** A pair of contract numbers as strings, in the same order. */
+const both = (v: readonly [bigint, bigint]): [string, string] => [BigInt(v[0]).toString(), BigInt(v[1]).toString()];
 
 function addr(a: string): xdr.ScVal {
   return nativeToScVal(a, { type: "address" });

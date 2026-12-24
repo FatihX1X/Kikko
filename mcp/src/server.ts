@@ -11,6 +11,9 @@ import {
   readSettlement,
   toStroops,
   TOKEN_SYMBOLS,
+  SWAP_PAIRS,
+  pairOf,
+  pairTokens,
   X402_HEADERS,
   X402_VERSION,
   x402Problem,
@@ -25,6 +28,7 @@ import {
   type DepositQuoteResponse,
   type PlansResponse,
   type PricesResponse,
+  type SwapPair,
   type SwapPoolResponse,
   type RelayerInfo,
   type SubmitResponse,
@@ -41,9 +45,9 @@ export interface KikkoApi {
   activity(address: string, limit?: number): Promise<ActivityResponse>;
   agents(vault: string): Promise<AgentsResponse>;
   plans(vault: string): Promise<PlansResponse>;
-  swapQuote(tokenIn: "XLM" | "USDC", amountIn: string): Promise<SwapQuoteResponse>;
-  swapPool(account?: string): Promise<SwapPoolResponse>;
-  depositQuote(amountXlm: string, amountUsdc: string): Promise<DepositQuoteResponse>;
+  swapQuote(tokenIn: TokenSymbol, tokenOut: TokenSymbol, amountIn: string): Promise<SwapQuoteResponse>;
+  swapPool(pair: SwapPair, account?: string): Promise<SwapPoolResponse>;
+  depositQuote(pair: SwapPair, amountA: string, amountB: string): Promise<DepositQuoteResponse>;
   prices(): Promise<PricesResponse>;
   executeAsAgent(action: Action, vault: string, agent: PqKeypair, networkPassphrase: string): Promise<SubmitResponse>;
   /** Simulates an action and returns the entries to sign (for x402 payments). */
@@ -171,12 +175,12 @@ export function parseAmount(amount: string): bigint {
 }
 
 /**
- * The least a price order must get back, from a price in USDC per XLM:
- * selling XLM gets amount × price USDC, buying XLM gets amount ÷ price XLM.
- * Rounded up so it never fills below the price.
+ * The least a price order must get back, from the price of the pair's first
+ * token in the second: selling the first gets amount × price, buying it gets
+ * amount ÷ price. Rounded up so it never fills below the price.
  */
-export function orderMinOut(tokenIn: "XLM" | "USDC", amountIn: bigint, price: bigint): bigint {
-  return tokenIn === "XLM" ? ceilDiv(amountIn * price, ONE) : ceilDiv(amountIn * ONE, price);
+export function orderMinOut(side: "sell" | "buy", amountIn: bigint, price: bigint): bigint {
+  return side === "sell" ? ceilDiv(amountIn * price, ONE) : ceilDiv(amountIn * ONE, price);
 }
 
 /** A USD price from the feed (USD × 10^18) as a number. */
@@ -242,6 +246,15 @@ export function createServer(o: ServerOptions): McpServer {
   );
 
   const tokenEnum = z.enum(TOKEN_SYMBOLS as unknown as [TokenSymbol, ...TokenSymbol[]]);
+  const pairEnum = z.enum(SWAP_PAIRS as unknown as [SwapPair, ...SwapPair[]]);
+
+  /** The pool that swaps these tokens, or a clear error. */
+  async function poolFor(pair: SwapPair | null): Promise<{ pair: SwapPair; pool: string }> {
+    const i = await info();
+    const pool = pair && i.pools?.[pair];
+    if (!i.features?.swap || !pool) throw new Error("This Kikko service has no swap pool for that pair.");
+    return { pair, pool };
+  }
 
   server.registerTool(
     "kikko_overview",
@@ -366,8 +379,8 @@ export function createServer(o: ServerOptions): McpServer {
     if (me.expired) throw new Error("This agent key has expired. Ask the owner for a new one.");
     if (to !== null && me.recipients.length > 0 && !me.recipients.includes(to)) {
       throw new Error(
-        to === i.swap
-          ? "The owner limited this key to certain recipients and the swap pool is not one of them, so it cannot swap or add liquidity."
+        Object.values(i.pools ?? {}).includes(to)
+          ? "The owner limited this key to certain recipients and this swap pool is not one of them, so it cannot swap or add liquidity there."
           : "The owner did not allow this recipient for this agent key.",
       );
     }
@@ -425,13 +438,13 @@ export function createServer(o: ServerOptions): McpServer {
     "kikko_swap_price",
     {
       title: "Swap price",
-      description: "What the XLM/USDC pool pays right now for an amount. Read only.",
-      inputSchema: { tokenIn: z.enum(["XLM", "USDC"]), amount: z.string().min(1) },
+      description: "What a Kikko pool pays right now for an amount. XLM, USDC and EURC can each be swapped for the others. Read only.",
+      inputSchema: { tokenIn: tokenEnum, tokenOut: tokenEnum, amount: z.string().min(1) },
       annotations: { readOnlyHint: true },
     },
-    async ({ tokenIn, amount }) => {
+    async ({ tokenIn, tokenOut, amount }) => {
       try {
-        const q = await api.swapQuote(tokenIn, toStroops(amount.trim()));
+        const q = await api.swapQuote(tokenIn, tokenOut, toStroops(amount.trim()));
         return text(`${money(q.amountIn, q.tokenIn)} gets ${money(q.amountOut, q.tokenOut)} (pool fee ${q.feePerMille / 10}%).`);
       } catch (e) {
         return fail(message(e));
@@ -442,28 +455,29 @@ export function createServer(o: ServerOptions): McpServer {
   server.registerTool(
     "kikko_swap",
     {
-      title: "Swap XLM and USDC",
+      title: "Swap XLM, USDC and EURC",
       description:
-        "Swaps in the Kikko pool at the Chainlink market price minus 0.3%. What goes in counts against this key's limit. " +
+        "Swaps one token for another in a Kikko pool at the Chainlink market price minus 0.3%. What goes in counts against this key's limit. " +
         "Confirm the amount with the user first.",
       inputSchema: {
-        tokenIn: z.enum(["XLM", "USDC"]).describe("The token to pay with; you get the other one"),
+        tokenIn: tokenEnum.describe("The token to pay with"),
+        tokenOut: tokenEnum.describe("The token to get"),
         amount: z.string().min(1).describe('Decimal amount of tokenIn, e.g. "100"'),
         maxSlippagePercent: z.number().min(0).max(5).optional().describe("Fail if the price moves more than this, default 1"),
       },
       annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    async ({ tokenIn, amount, maxSlippagePercent }) => {
+    async ({ tokenIn, tokenOut, amount, maxSlippagePercent }) => {
       try {
         const stroops = parseAmount(amount);
-        const { i } = await checkSpend([[tokenIn, stroops]], (await info()).swap ?? null);
-        if (!i.features?.swap || !i.swap) return fail("This Kikko service has no swap pool.");
-        const q = await api.swapQuote(tokenIn, stroops.toString());
+        const { pool } = await poolFor(pairOf(tokenIn, tokenOut));
+        await checkSpend([[tokenIn, stroops]], pool);
+        const q = await api.swapQuote(tokenIn, tokenOut, stroops.toString());
         const slip = BigInt(Math.round((maxSlippagePercent ?? 1) * 100));
         const minOut = (BigInt(q.amountOut) * (10_000n - slip)) / 10_000n;
         if (minOut <= 0n) return fail("That amount is too small to swap.");
         return await run(
-          { type: "swap", account: key.vault, tokenIn, amountIn: stroops.toString(), minOut: minOut.toString() },
+          { type: "swap", account: key.vault, tokenIn, tokenOut, amountIn: stroops.toString(), minOut: minOut.toString() },
           `swapped ${money(stroops, tokenIn)} for about ${money(q.amountOut, q.tokenOut)} (at least ${money(minOut, q.tokenOut)}).`,
         );
       } catch (e) {
@@ -475,21 +489,27 @@ export function createServer(o: ServerOptions): McpServer {
   server.registerTool(
     "kikko_pool",
     {
-      title: "Pool and the vault's share",
-      description: "The XLM/USDC pool's holdings and the vault's liquidity in it. Read only.",
+      title: "Pools and the vault's share",
+      description: "What each swap pool (XLM/USDC, EURC/USDC, EURC/XLM) holds and the vault's liquidity in it. Read only.",
       annotations: { readOnlyHint: true },
     },
     async () => {
       try {
-        const p = await api.swapPool(key.vault);
-        const mine = p.account;
+        const i = await info();
+        const pairs = SWAP_PAIRS.filter((p) => i.features?.swap && i.pools?.[p]);
+        if (pairs.length === 0) return text("This Kikko service has no swap pool.");
+        const pools = await Promise.all(pairs.map((p) => api.swapPool(p, key.vault)));
         return text(
-          [
-            `Pool holds ${money(p.reserves.XLM, "XLM")} and ${money(p.reserves.USDC, "USDC")}.`,
-            mine && BigInt(mine.shares) > 0n
-              ? `The vault has ${mine.shares} of ${p.totalShares} shares, worth ${money(mine.withdraw.XLM, "XLM")} and ${money(mine.withdraw.USDC, "USDC")} if taken out now.`
-              : "The vault has no liquidity in the pool.",
-          ].join("\n"),
+          pools
+            .map((p) => {
+              const [a, b] = pairTokens(p.pair);
+              const mine = p.account;
+              const holds = `${p.pair}: holds ${money(p.reserves[0], a)} and ${money(p.reserves[1], b)}.`;
+              return mine && BigInt(mine.shares) > 0n
+                ? `${holds} The vault has ${mine.shares} of ${p.totalShares} shares, worth ${money(mine.withdraw[0], a)} and ${money(mine.withdraw[1], b)} if taken out now.`
+                : `${holds} The vault has no liquidity in it.`;
+            })
+            .join("\n"),
         );
       } catch (e) {
         return fail(message(e));
@@ -502,26 +522,28 @@ export function createServer(o: ServerOptions): McpServer {
     {
       title: "Add liquidity",
       description:
-        "Puts XLM and/or USDC from the vault into the swap pool for pool shares; they earn the pool's fees and can be taken out later. " +
+        "Puts one or both of a pair's tokens from the vault into its swap pool for pool shares; they earn the pool's fees and can be taken out later. " +
         "What goes in counts against this key's limit.",
       inputSchema: {
-        xlm: z.string().optional().describe('XLM to add, e.g. "50"; leave out for none'),
-        usdc: z.string().optional().describe('USDC to add; leave out for none'),
+        pair: pairEnum.describe("Which pool"),
+        first: z.string().optional().describe('How much of the pair\'s first token to add, e.g. "50"; leave out for none'),
+        second: z.string().optional().describe("How much of the pair's second token to add; leave out for none"),
       },
       annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    async ({ xlm, usdc }) => {
+    async ({ pair, first, second }) => {
       try {
-        const ax = xlm?.trim() ? parseAmount(xlm) : 0n;
-        const au = usdc?.trim() ? parseAmount(usdc) : 0n;
-        if (ax === 0n && au === 0n) return fail("Give an amount of XLM, USDC or both.");
-        const { i } = await checkSpend([["XLM", ax], ["USDC", au]], (await info()).swap ?? null);
-        if (!i.features?.swap || !i.swap) return fail("This Kikko service has no swap pool.");
-        const q = await api.depositQuote(ax.toString(), au.toString());
+        const [ta, tb] = pairTokens(pair);
+        const a = first?.trim() ? parseAmount(first) : 0n;
+        const b = second?.trim() ? parseAmount(second) : 0n;
+        if (a === 0n && b === 0n) return fail(`Give an amount of ${ta}, ${tb} or both.`);
+        const { pool } = await poolFor(pair);
+        await checkSpend([[ta, a], [tb, b]], pool);
+        const q = await api.depositQuote(pair, a.toString(), b.toString());
         const minShares = (BigInt(q.shares) * 99n) / 100n;
         return await run(
-          { type: "addLiquidity", account: key.vault, amountXlm: ax.toString(), amountUsdc: au.toString(), minShares: minShares.toString() },
-          `added ${[ax > 0n ? money(ax, "XLM") : "", au > 0n ? money(au, "USDC") : ""].filter(Boolean).join(" and ")} to the pool for about ${q.shares} shares.`,
+          { type: "addLiquidity", account: key.vault, pair, amountA: a.toString(), amountB: b.toString(), minShares: minShares.toString() },
+          `added ${[a > 0n ? money(a, ta) : "", b > 0n ? money(b, tb) : ""].filter(Boolean).join(" and ")} to the ${pair} pool for about ${q.shares} shares.`,
         );
       } catch (e) {
         return notDone("Adding liquidity did not go through", e);
@@ -533,30 +555,33 @@ export function createServer(o: ServerOptions): McpServer {
     "kikko_remove_liquidity",
     {
       title: "Take liquidity out",
-      description: "Takes part or all of the vault's pool shares out, back to the vault as XLM and USDC.",
-      inputSchema: { percent: z.number().min(1).max(100).describe("How much of the vault's shares, 1 to 100") },
+      description: "Takes part or all of the vault's shares of a pool out, back to the vault as the pair's two tokens.",
+      inputSchema: { pair: pairEnum.describe("Which pool"), percent: z.number().min(1).max(100).describe("How much of the vault's shares, 1 to 100") },
       annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    async ({ percent }) => {
+    async ({ pair, percent }) => {
       try {
+        await poolFor(pair);
         await checkSpend([], null);
-        const p = await api.swapPool(key.vault);
+        const [ta, tb] = pairTokens(pair);
+        const p = await api.swapPool(pair, key.vault);
         const held = BigInt(p.account?.shares ?? "0");
         if (held <= 0n) return fail("The vault has no liquidity in the pool.");
         const pc = BigInt(Math.round(percent * 100));
         const shares = percent >= 100 ? held : (held * pc) / 10_000n;
         if (shares <= 0n) return fail("That is too small a part to take out.");
-        const outX = (BigInt(p.account!.withdraw.XLM) * shares) / held;
-        const outU = (BigInt(p.account!.withdraw.USDC) * shares) / held;
+        const outA = (BigInt(p.account!.withdraw[0]) * shares) / held;
+        const outB = (BigInt(p.account!.withdraw[1]) * shares) / held;
         return await run(
           {
             type: "removeLiquidity",
             account: key.vault,
+            pair,
             shares: shares.toString(),
-            minXlm: ((outX * 99n) / 100n).toString(),
-            minUsdc: ((outU * 99n) / 100n).toString(),
+            minA: ((outA * 99n) / 100n).toString(),
+            minB: ((outB * 99n) / 100n).toString(),
           },
-          `took out ${shares} shares for about ${money(outX, "XLM")} and ${money(outU, "USDC")}.`,
+          `took out ${shares} shares for about ${money(outA, ta)} and ${money(outB, tb)}.`,
         );
       } catch (e) {
         return notDone("Taking liquidity out did not go through", e);
@@ -660,24 +685,27 @@ export function createServer(o: ServerOptions): McpServer {
         "Swaps automatically once the pool reaches a price, e.g. sell 100 XLM when 1 XLM is worth at least 0.15 USDC. " +
         "The funds stay in the vault until then; the swap counts against this key's limit when it happens.",
       inputSchema: {
-        side: z.enum(["sell XLM", "buy XLM"]).describe("Sell XLM for USDC, or buy XLM with USDC"),
-        amount: z.string().min(1).describe("XLM to sell, or USDC to spend"),
-        price: z.string().min(1).describe("Price in USDC per 1 XLM: the least to sell at, or the most to buy at"),
+        pair: pairEnum.describe("Which pool, e.g. XLM/USDC"),
+        side: z.enum(["sell", "buy"]).describe("Sell the pair's first token for the second, or buy the first with the second"),
+        amount: z.string().min(1).describe("How much to pay in: of the first token when selling, of the second when buying"),
+        price: z.string().min(1).describe("Price of 1 of the first token in the second: the least to sell at, or the most to buy at"),
         days: z.number().int().min(1).max(366).optional().describe("How long the order stays open, default 7"),
       },
       annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    async ({ side, amount, price, days }) => {
+    async ({ pair, side, amount, price, days }) => {
       try {
-        const tokenIn = side === "sell XLM" ? "XLM" : "USDC";
+        const [base, quote] = pairTokens(pair);
+        const [tokenIn, tokenOut] = side === "sell" ? [base, quote] : [quote, base];
         const stroops = parseAmount(amount);
         const p = parseAmount(price);
-        const minOut = orderMinOut(tokenIn, stroops, p);
-        await checkSpend([[tokenIn, stroops]], (await info()).swap ?? null, { perPayment: true });
+        const minOut = orderMinOut(side, stroops, p);
+        const { pool } = await poolFor(pair);
+        await checkSpend([[tokenIn, stroops]], pool, { perPayment: true });
         const expiresAt = Math.floor(Date.now() / 1000) + (days ?? 7) * 86_400;
         return await run(
-          { type: "placeOrder", account: key.vault, tokenIn, amountIn: stroops.toString(), minOut: minOut.toString(), expiresAt },
-          `order to ${side === "sell XLM" ? `sell ${money(stroops, "XLM")}` : `spend ${money(stroops, "USDC")} on XLM`} at ${fromStroops(p.toString())} USDC per XLM, open for ${days ?? 7} days.`,
+          { type: "placeOrder", account: key.vault, tokenIn, tokenOut, amountIn: stroops.toString(), minOut: minOut.toString(), expiresAt },
+          `order to ${side === "sell" ? `sell ${money(stroops, base)}` : `spend ${money(stroops, quote)} on ${base}`} at ${fromStroops(p.toString())} ${quote} per ${base}, open for ${days ?? 7} days.`,
         );
       } catch (e) {
         return notDone("The order was not placed", e);

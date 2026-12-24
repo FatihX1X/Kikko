@@ -1,4 +1,4 @@
-import { TOKEN_SYMBOLS, type Action, type LegacyVaultsResponse, type SwapToken, type TokenSymbol } from "@kikko/sdk";
+import { pairTokens, TOKEN_SYMBOLS, type Action, type LegacyVaultsResponse, type TokenSymbol } from "@kikko/sdk";
 import { SLIPPAGE_BPS } from "./swap";
 import { SentUnsure } from "./signing";
 
@@ -6,7 +6,9 @@ export type LegacyVault = LegacyVaultsResponse["vaults"][number];
 type Balances = Partial<Record<TokenSymbol, string>>;
 
 const LIMIT_ERROR = /daily limit/i;
-const POOL_TOKENS: readonly SwapToken[] = ["XLM", "USDC"];
+/** The only pool vaults from before an update could use. */
+const PAIR = "XLM/USDC";
+const POOL_TOKENS = pairTokens(PAIR);
 const amount = (b: Balances, t: TokenSymbol) => BigInt(b[t] ?? "0");
 /** The least accepted after a price move of at most 1%. */
 const floor = (v: bigint) => ((v * BigInt(10_000 - SLIPPAGE_BPS)) / 10_000n).toString();
@@ -49,7 +51,7 @@ export interface MoveSteps {
   run(action: Action, signer: string): Promise<{ hash: string }>;
   /** What an address holds now. */
   balances(address: string): Promise<Balances>;
-  /** Pool shares for a deposit of these stroops. */
+  /** Shares of the XLM/USDC pool for a deposit of these stroops. */
   shares(xlm: string, usdc: string): Promise<string>;
   wait(ms: number): Promise<void>;
   /** A vault's daily limit. */
@@ -75,27 +77,28 @@ export async function moveLegacyVault(v: LegacyVault, to: string, s: MoveSteps):
   if (limited) await liftLimit(v.address, limit, to, s);
 
   let held: Balances = v.balances;
-  const pooled: Record<SwapToken, bigint> = { XLM: 0n, USDC: 0n };
+  const pooled: [bigint, bigint] = [0n, 0n];
 
   if (v.earn && earns(v)) {
     await s.run(
       {
         type: "removeLiquidity",
         account: v.address,
+        pair: PAIR,
         shares: v.earn.shares,
-        minXlm: floor(BigInt(v.earn.XLM)),
-        minUsdc: floor(BigInt(v.earn.USDC)),
+        minA: floor(BigInt(v.earn.withdraw[0])),
+        minB: floor(BigInt(v.earn.withdraw[1])),
       },
       v.address,
     );
     // The node asked next may be a ledger behind: wait until the payout shows.
     for (let i = 0; ; i++) {
       const now = await s.balances(v.address);
-      for (const t of POOL_TOKENS) {
+      POOL_TOKENS.forEach((t, k) => {
         const gained = amount(now, t) - amount(v.balances, t);
-        pooled[t] = gained > 0n ? gained : 0n;
-      }
-      if (POOL_TOKENS.some((t) => pooled[t] > 0n)) {
+        pooled[k] = gained > 0n ? gained : 0n;
+      });
+      if (pooled.some((p) => p > 0n)) {
         held = now;
         break;
       }
@@ -122,19 +125,20 @@ export async function moveLegacyVault(v: LegacyVault, to: string, s: MoveSteps):
     }
   }
 
-  if (pooled.XLM === 0n && pooled.USDC === 0n) return "done";
+  if (pooled.every((p) => p === 0n)) return "done";
   // The new vault's own limit counts what it puts in the pool.
   const now = limited ? limit : await s.limit(to);
-  if (now.limits.some((l) => l.token !== "EURC" && pooled[l.token] > BigInt(l.amount))) return "overLimit";
+  if (now.limits.some((l) => POOL_TOKENS.includes(l.token) && pooled[POOL_TOKENS.indexOf(l.token)] > BigInt(l.amount))) return "overLimit";
   for (let i = 0; i < 3; i++) {
     try {
-      const shares = BigInt(await s.shares(pooled.XLM.toString(), pooled.USDC.toString()));
+      const shares = BigInt(await s.shares(pooled[0].toString(), pooled[1].toString()));
       await s.run(
         {
           type: "addLiquidity",
           account: to,
-          amountXlm: pooled.XLM.toString(),
-          amountUsdc: pooled.USDC.toString(),
+          pair: PAIR,
+          amountA: pooled[0].toString(),
+          amountB: pooled[1].toString(),
           minShares: floor(shares),
         },
         to,

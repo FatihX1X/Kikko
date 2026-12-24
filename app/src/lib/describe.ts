@@ -111,9 +111,9 @@ export function describeAction(action: Action): string {
     case "rotate":
       return "Rotate the owner key";
     case "addLiquidity":
-      return "Add liquidity to the swap pool";
+      return `Add liquidity to the ${action.pair} pool`;
     case "removeLiquidity":
-      return "Take liquidity out of the swap pool";
+      return `Take liquidity out of the ${action.pair} pool`;
     case "setGuard":
       return action.limits.length === 0 ? "Turn off the waiting period" : "Set the daily limit and waiting period";
     case "cancelGuardChange":
@@ -144,7 +144,7 @@ export function describeAction(action: Action): string {
       return "Let your earlier vault move to your new one";
     case "swap":
       try {
-        return `Swap ${displayAmount(action.amountIn)} ${action.tokenIn} for ${action.tokenIn === "XLM" ? "USDC" : "XLM"}`;
+        return `Swap ${displayAmount(action.amountIn)} ${action.tokenIn} for ${action.tokenOut}`;
       } catch {
         return `Swap ${action.tokenIn}`;
       }
@@ -158,7 +158,7 @@ export function describeAction(action: Action): string {
       return "Stop a repeating payment";
     case "placeOrder":
       try {
-        return `Swap ${displayAmount(action.amountIn)} ${action.tokenIn} when you get at least ${displayAmount(action.minOut)} ${action.tokenIn === "XLM" ? "USDC" : "XLM"}`;
+        return `Swap ${displayAmount(action.amountIn)} ${action.tokenIn} when you get at least ${displayAmount(action.minOut)} ${action.tokenOut}`;
       } catch {
         return `Place a price order for ${action.tokenIn}`;
       }

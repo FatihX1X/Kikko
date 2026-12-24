@@ -14,6 +14,7 @@ import {
   toStroops,
   type Action,
 } from "@kikko/sdk";
+import { keeperUntil } from "./keeper-until.js";
 
 const RELAYER = process.env.RELAYER_URL ?? "http://localhost:8787";
 const client = new RelayerClient(RELAYER);
@@ -67,13 +68,11 @@ async function main() {
   const run = (action: Action) => client.execute(action, vault, owner, info.networkPassphrase);
   const xlmOf = async (a: string) => BigInt((await client.account(a)).balances.XLM);
 
-  step("repeating payment: 1 XLM a minute, twice, starting now");
-  await run({ type: "addRecurring", account: vault, token: "XLM", to: payee, amount: toStroops("1"), interval: 60, firstAt: 0, count: 2 });
+  step("repeating payment: 1 XLM an hour, twice, starting now");
+  await run({ type: "addRecurring", account: vault, token: "XLM", to: payee, amount: toStroops("1"), interval: 3600, firstAt: 0, count: 2 });
   let plans = await client.plans(vault);
   check(plans.supported && plans.recurring.length === 1, "the vault lists the repeating payment");
-  const kept = await client.runKeeper();
-  console.log(`  keeper: ${JSON.stringify(kept)}`);
-  check((await xlmOf(payee)) === BigInt(toStroops("1")), "the keeper made the first payment, without a signature");
+  check(await keeperUntil(client, async () => (await xlmOf(payee)) === BigInt(toStroops("1"))), "the keeper made the first payment, without a signature");
   plans = await client.plans(vault);
   check(plans.recurring[0]?.remaining === 1, "one payment left");
   await expectRefused(
@@ -83,13 +82,14 @@ async function main() {
 
   if (info.features.swap) {
     step("limit orders: one at the current price, one far above it");
-    const quote = await client.swapQuote("XLM", toStroops("5"));
+    const quote = await client.swapQuote("XLM", "USDC", toStroops("5"));
     console.log(`  5 XLM gets ${fromStroops(quote.amountOut)} USDC now`);
     const expiresAt = Math.floor(Date.now() / 1000) + 3600;
     await run({
       type: "placeOrder",
       account: vault,
       tokenIn: "XLM",
+      tokenOut: "USDC",
       amountIn: toStroops("5"),
       minOut: ((BigInt(quote.amountOut) * 98n) / 100n).toString(),
       expiresAt,
@@ -98,6 +98,7 @@ async function main() {
       type: "placeOrder",
       account: vault,
       tokenIn: "XLM",
+      tokenOut: "USDC",
       amountIn: toStroops("5"),
       minOut: (BigInt(quote.amountOut) * 3n).toString(),
       expiresAt,
@@ -126,7 +127,7 @@ async function main() {
     {
       rpcUrl: info.rpcUrl,
       networkPassphrase: info.networkPassphrase,
-      ctx: { tokens: info.tokens, swap: info.swap, records: info.records },
+      ctx: { tokens: info.tokens, pools: info.pools, records: info.records },
       keypair: owner,
       feePayer: classic.publicKey(),
       signTransaction: async (xdrB64) => {

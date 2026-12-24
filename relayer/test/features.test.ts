@@ -31,6 +31,8 @@ const TREASURY = StrKey.encodeContract(Buffer.alloc(32, 9));
 const VAULT = StrKey.encodeContract(Buffer.alloc(32, 8));
 const XLM = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const POOL = StrKey.encodeContract(Buffer.alloc(32, 4));
+const EURC_XLM = StrKey.encodeContract(Buffer.alloc(32, 15));
+const POOLS = { "XLM/USDC": POOL, "EURC/USDC": StrKey.encodeContract(Buffer.alloc(32, 14)), "EURC/XLM": EURC_XLM };
 
 function deployment(features = true): Deployment {
   return {
@@ -41,13 +43,13 @@ function deployment(features = true): Deployment {
     relayer: "",
     factory: StrKey.encodeContract(Buffer.alloc(32, 7)),
     accountWasmHash: "00".repeat(32),
-    tokens: { XLM, USDC: StrKey.encodeContract(Buffer.alloc(32, 6)), EURC: StrKey.encodeContract(Buffer.alloc(32, 4)) },
+    tokens: { XLM, USDC: StrKey.encodeContract(Buffer.alloc(32, 6)), EURC: StrKey.encodeContract(Buffer.alloc(32, 3)) },
     usdcIssuer: "",
     ...(features
       ? {
           treasuryWasmHash: "11".repeat(32),
           records: StrKey.encodeContract(Buffer.alloc(32, 5)),
-          swap: POOL,
+          pools: POOLS,
           features: { agents: true, treasury: true, records: true, swap: true, plans: true },
         }
       : {}),
@@ -84,7 +86,8 @@ function entryFor(address: string): xdr.SorobanAuthorizationEntry {
 /** Name and arguments of a contract call. */
 function callOf(func: xdr.HostFunction) {
   if (func.type !== "hostFunctionTypeInvokeContract") throw new Error(func.type);
-  return { fn: func.invokeContract.functionName.toString(), args: func.invokeContract.args };
+  const { contractAddress, functionName, args } = func.invokeContract;
+  return { contract: Address.fromScAddress(contractAddress).toString(), fn: functionName.toString(), args };
 }
 
 const bytesHex = (v: xdr.ScVal) => {
@@ -503,7 +506,7 @@ describe("vault security", () => {
 });
 
 describe("repeating payments and limit orders", () => {
-  const EURC = StrKey.encodeContract(Buffer.alloc(32, 4));
+  const EURC = StrKey.encodeContract(Buffer.alloc(32, 3));
   function plansRelayer() {
     const r = new Relayer(deployment(), Keypair.random(), { payers: 1, friendbotUrl: null });
     r.isKikkoAccount = async (a: string) => a === VAULT;
@@ -521,10 +524,12 @@ describe("repeating payments and limit orders", () => {
     expect(callOf(add.func).fn).toBe("add_recurring");
     expect(callOf(add.func).args.map((a) => scValToNative(a))).toEqual([EURC, to, 50n, 2_592_000n, 0n, 12]);
     const expires = later();
-    const order = await hostFunction({ type: "placeOrder", account: VAULT, tokenIn: "USDC", amountIn: "100", minOut: "300", expiresAt: expires });
+    const order = await hostFunction({ type: "placeOrder", account: VAULT, tokenIn: "USDC", tokenOut: "XLM", amountIn: "100", minOut: "300", expiresAt: expires });
     expect(callOf(order.func).fn).toBe("place_order");
     expect(scValToNative(callOf(order.func).args[0])).toBe(POOL);
     expect(scValToNative(callOf(order.func).args[4])).toBe(BigInt(expires));
+    const euro = await hostFunction({ type: "placeOrder", account: VAULT, tokenIn: "XLM", tokenOut: "EURC", amountIn: "100", minOut: "10", expiresAt: expires });
+    expect(callOf(euro.func).args.slice(0, 2).map((a) => scValToNative(a))).toEqual([EURC_XLM, XLM]);
     expect(callOf((await hostFunction({ type: "cancelOrder", account: VAULT, id: "3" })).func).fn).toBe("cancel_order");
     expect(callOf((await hostFunction({ type: "cancelRecurring", account: VAULT, id: "1" })).func).fn).toBe("cancel_recurring");
   });
@@ -533,7 +538,7 @@ describe("repeating payments and limit orders", () => {
     const { hostFunction } = plansRelayer();
     const to = Keypair.random().publicKey();
     const ok = { type: "addRecurring", account: VAULT, token: "XLM", to, amount: "50", interval: 3600, firstAt: 0, count: 0 };
-    const order = { type: "placeOrder", account: VAULT, tokenIn: "XLM", amountIn: "10", minOut: "5", expiresAt: later() };
+    const order = { type: "placeOrder", account: VAULT, tokenIn: "XLM", tokenOut: "USDC", amountIn: "10", minOut: "5", expiresAt: later() };
     const bad = [
       { ...ok, interval: 59 },
       { ...ok, interval: 400 * 86_400 },
@@ -542,7 +547,8 @@ describe("repeating payments and limit orders", () => {
       { ...ok, amount: "0" },
       { ...ok, count: -1 },
       { ...ok, account: TREASURY },
-      { ...order, tokenIn: "EURC" },
+      { ...order, tokenIn: "USDC" },
+      { ...order, tokenOut: "BTC" },
       { ...order, minOut: "0" },
       { ...order, expiresAt: 5 },
       { ...order, expiresAt: later() + 400 * 86_400 },
@@ -571,6 +577,7 @@ describe("repeating payments and limit orders", () => {
           { id: 7n, pool: POOL, token_in: XLM, amount_in: 100n, min_out: 30n, expires_at: BigInt(now + 999) },
           { id: 8n, pool: POOL, token_in: XLM, amount_in: 100n, min_out: 90n, expires_at: BigInt(now + 999) },
           { id: 9n, pool: POOL, token_in: XLM, amount_in: 100n, min_out: 90n, expires_at: BigInt(now - 5) },
+          { id: 11n, pool: EURC_XLM, token_in: XLM, amount_in: 100n, min_out: 30n, expires_at: BigInt(now + 999) },
           // Reached, but at someone else's pool.
           { id: 10n, pool: TREASURY, token_in: XLM, amount_in: 100n, min_out: 30n, expires_at: BigInt(now + 999) },
         ];
@@ -581,6 +588,8 @@ describe("repeating payments and limit orders", () => {
     expect(plans.supported).toBe(true);
     expect(plans.recurring[0]).toMatchObject({ id: "1", token: "EURC", amount: "5", interval: 60, remaining: 0 });
     expect(plans.orders[0]).toMatchObject({ id: "7", tokenIn: "XLM", tokenOut: "USDC", quote: "50" });
+    expect(plans.orders.find((o) => o.id === "11")).toMatchObject({ tokenIn: "XLM", tokenOut: "EURC" });
+    expect(plans.orders.find((o) => o.id === "10")).toMatchObject({ tokenOut: null });
 
     const ran: string[] = [];
     r.runOpen = async (call) => {
@@ -588,9 +597,9 @@ describe("repeating payments and limit orders", () => {
       return { hash: "ab".repeat(32), ledger: 1 };
     };
     // Asking again while a round is going waits for that same round and starts no second one.
-    const round = { checked: 1, ran: 3 };
+    const round = { checked: 1, ran: 4 };
     expect(await Promise.all([r.runKeeper(), r.runKeeper()])).toEqual([round, round]);
-    expect(ran).toEqual(["pay_recurring:1", "fill_order:7", "fill_order:9"]);
+    expect(ran).toEqual(["pay_recurring:1", "fill_order:7", "fill_order:9", "fill_order:11"]);
   });
 
   it("says so for vaults on older code, and runs only the open calls it knows", async () => {
@@ -636,7 +645,7 @@ describe("vaults from before an update", () => {
     });
     await expect(r.legacyVaults("nope")).rejects.toBeInstanceOf(BadRequest);
     const inPool = await relayer(50n).r.legacyVaults("ab".repeat(32));
-    expect(inPool.vaults[0].earn).toEqual({ shares: "50", XLM: "100", USDC: "9" });
+    expect(inPool.vaults[0].earn).toEqual({ pair: "XLM/USDC", shares: "50", withdraw: ["100", "9"] });
   });
 
   it("sponsors moving their funds into a current vault, and nothing else", async () => {
@@ -645,18 +654,18 @@ describe("vaults from before an update", () => {
     expect((await hostFunction(move)).signer).toBe(OLD);
     await expect(hostFunction({ ...move, to: Keypair.random().publicKey() })).rejects.toThrow(/current vault/);
     // Its pool share can come out (to the old vault itself), but nothing new goes in.
-    const out = await hostFunction({ type: "removeLiquidity", account: OLD, shares: "50", minXlm: "1", minUsdc: "1" });
+    const out = await hostFunction({ type: "removeLiquidity", account: OLD, pair: "XLM/USDC", shares: "50", minA: "1", minB: "1" });
     expect(out.signer).toBe(OLD);
     expect(callOf(out.func).fn).toBe("withdraw");
     await expect(
-      hostFunction({ type: "addLiquidity", account: OLD, amountXlm: "10", amountUsdc: "0", minShares: "1" }),
+      hostFunction({ type: "addLiquidity", account: OLD, pair: "XLM/USDC", amountA: "10", amountB: "0", minShares: "1" }),
     ).rejects.toBeInstanceOf(BadRequest);
     await expect(hostFunction({ type: "upgradeLegacyVault", account: OLD })).rejects.toBeInstanceOf(BadRequest);
     r.deployment.legacyVaultCode = "ab".repeat(32);
     const code = await hostFunction({ type: "upgradeLegacyVault", account: OLD });
     expect([code.signer, callOf(code.func).fn, callOf(code.func).args]).toEqual([OLD, "upgrade", []]);
     await expect(hostFunction({ type: "upgradeLegacyVault", account: VAULT })).rejects.toBeInstanceOf(BadRequest);
-    await expect(hostFunction({ type: "swap", account: OLD, tokenIn: "XLM", amountIn: "10", minOut: "1" })).rejects.toBeInstanceOf(BadRequest);
+    await expect(hostFunction({ type: "swap", account: OLD, tokenIn: "XLM", tokenOut: "USDC", amountIn: "10", minOut: "1" })).rejects.toBeInstanceOf(BadRequest);
   });
 });
 
@@ -726,9 +735,9 @@ describe("treasury membership index", () => {
 });
 
 describe("swaps", () => {
-  const swap = { type: "swap" as const, account: VAULT, tokenIn: "XLM" as const, amountIn: "1000", minOut: "900" };
+  const swap = { type: "swap" as const, account: VAULT, tokenIn: "XLM" as const, tokenOut: "USDC" as const, amountIn: "1000", minOut: "900" };
 
-  it("builds the pool call for a vault and lists the pool in info", async () => {
+  it("builds the pool call for a vault and lists the pools in info", async () => {
     const r = new Relayer(deployment(), Keypair.random(), { payers: 1, friendbotUrl: null });
     r.isKikkoAccount = async (a: string) => a === VAULT;
     const hostFunction = (r as unknown as { hostFunction(a: unknown): Promise<{ func: xdr.HostFunction; signer: string }> })
@@ -738,7 +747,10 @@ describe("swaps", () => {
     const { fn, args } = callOf(func);
     expect(fn).toBe("swap");
     expect(args.map((a) => scValToNative(a))).toEqual([VAULT, XLM, 1000n, 900n]);
-    expect(r.info().swap).toBe(POOL);
+    expect(r.info().pools).toEqual(POOLS);
+    // The other direction and the other pairs go to their own pool.
+    const euro = callOf((await hostFunction({ ...swap, tokenIn: "EURC", tokenOut: "XLM" })).func);
+    expect([euro.contract, scValToNative(euro.args[1])]).toEqual([EURC_XLM, deployment().tokens.EURC]);
     expect(r.info().features.swap).toBe(true);
 
     for (const bad of [
@@ -746,12 +758,16 @@ describe("swaps", () => {
       { ...swap, minOut: undefined },
       { ...swap, amountIn: "-1" },
       { ...swap, tokenIn: "BTC" },
+      { ...swap, tokenOut: "XLM" },
       { ...swap, account: TREASURY },
     ]) {
       await expect(hostFunction(bad), JSON.stringify(bad)).rejects.toBeInstanceOf(BadRequest);
     }
-    await expect(r.swapQuote("BTC", "10")).rejects.toBeInstanceOf(BadRequest);
-    await expect(r.swapQuote("XLM", "0")).rejects.toBeInstanceOf(BadRequest);
+    // A page from before there was more than one pool names no other token.
+    await expect(hostFunction({ ...swap, tokenOut: undefined })).rejects.toThrow(/out of date/);
+    await expect(r.swapQuote("BTC", "XLM", "10")).rejects.toBeInstanceOf(BadRequest);
+    await expect(r.swapQuote("XLM", "XLM", "10")).rejects.toBeInstanceOf(BadRequest);
+    await expect(r.swapQuote("XLM", "EURC", "0")).rejects.toBeInstanceOf(BadRequest);
   });
 
   it("builds deposits and withdrawals for a vault", async () => {
@@ -759,47 +775,63 @@ describe("swaps", () => {
     r.isKikkoAccount = async (a: string) => a === VAULT;
     const hostFunction = (r as unknown as { hostFunction(a: unknown): Promise<{ func: xdr.HostFunction; signer: string }> })
       .hostFunction.bind(r);
-    const add = { type: "addLiquidity" as const, account: VAULT, amountXlm: "0", amountUsdc: "500", minShares: "10" };
+    const add = { type: "addLiquidity" as const, account: VAULT, pair: "XLM/USDC" as const, amountA: "0", amountB: "500", minShares: "10" };
     const dep = await hostFunction(add);
     expect(dep.signer).toBe(VAULT);
     expect(callOf(dep.func).fn).toBe("deposit");
     expect(callOf(dep.func).args.map((a) => scValToNative(a))).toEqual([VAULT, 0n, 500n, 10n]);
-    const remove = { type: "removeLiquidity" as const, account: VAULT, shares: "7", minXlm: "0", minUsdc: "3" };
+    const remove = { type: "removeLiquidity" as const, account: VAULT, pair: "XLM/USDC" as const, shares: "7", minA: "0", minB: "3" };
     const wd = await hostFunction(remove);
     expect(callOf(wd.func).fn).toBe("withdraw");
     expect(callOf(wd.func).args.map((a) => scValToNative(a))).toEqual([VAULT, 7n, 0n, 3n]);
 
     for (const bad of [
-      { ...add, amountXlm: "0", amountUsdc: "0" },
+      { ...add, amountA: "0", amountB: "0" },
+      { ...add, pair: "XLM/EURC" },
+      { ...add, pair: undefined },
       { ...add, minShares: "0" },
-      { ...add, amountUsdc: "-5" },
+      { ...add, amountB: "-5" },
       { ...add, account: TREASURY },
       { ...remove, shares: "0" },
-      { ...remove, minXlm: "x" },
+      { ...remove, minA: "x" },
       { ...remove, account: TREASURY },
     ]) {
       await expect(hostFunction(bad), JSON.stringify(bad)).rejects.toBeInstanceOf(BadRequest);
     }
-    await expect(r.depositQuote("0", "0")).rejects.toBeInstanceOf(BadRequest);
-    await expect(r.swapPool("nope")).rejects.toBeInstanceOf(BadRequest);
+    await expect(r.depositQuote("XLM/USDC", "0", "0")).rejects.toBeInstanceOf(BadRequest);
+    await expect(r.swapPool("XLM/USDC", "nope")).rejects.toBeInstanceOf(BadRequest);
   });
 
   it("is off without a pool", async () => {
     const r = new Relayer(deployment(false), Keypair.random(), { payers: 1, friendbotUrl: null });
     r.isKikkoAccount = async () => true;
-    expect(r.info().swap).toBeUndefined();
+    expect(r.info().pools).toBeUndefined();
     expect(r.info().features.swap).toBe(false);
-    await expect(r.swapQuote("XLM", "10")).rejects.toThrow(/not available/);
-    await expect(r.swapPool(undefined)).rejects.toThrow(/not available/);
+    await expect(r.swapQuote("XLM", "USDC", "10")).rejects.toThrow(/not available/);
+    await expect(r.swapPool("XLM/USDC", undefined)).rejects.toThrow(/not available/);
     await expect(
       (r as unknown as { hostFunction(a: unknown): Promise<unknown> }).hostFunction({
         type: "addLiquidity",
         account: VAULT,
-        amountXlm: "1",
-        amountUsdc: "0",
+        pair: "XLM/USDC",
+        amountA: "1",
+        amountB: "0",
         minShares: "1",
       }),
     ).rejects.toThrow(/not available/);
+  });
+
+  it("lists a vault's shares of every pool, leaving out the empty ones", async () => {
+    const r = new Relayer(deployment(), Keypair.random(), { payers: 1, friendbotUrl: null });
+    const f = r as unknown as Record<string, unknown>;
+    f.view = async (func: xdr.HostFunction) => {
+      const { fn, contract } = callOf(func);
+      if (fn === "shares_of") return contract === EURC_XLM ? 40n : 0n;
+      if (fn === "preview_withdraw") return [3n, 18n];
+      throw new Error(fn);
+    };
+    expect(await r.poolShares(VAULT)).toEqual({ shares: [{ pair: "EURC/XLM", shares: "40", withdraw: ["3", "18"] }] });
+    await expect(r.poolShares("nope")).rejects.toBeInstanceOf(BadRequest);
   });
 
   it("explains pool errors", () => {

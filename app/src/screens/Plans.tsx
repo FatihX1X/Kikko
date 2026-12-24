@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { StrKey } from "@stellar/stellar-sdk";
-import { fromStroops, toStroops, type Action, type PlansResponse, type SwapToken, type TokenSymbol } from "@kikko/sdk";
+import { fromStroops, pairOf, pairTokens, toStroops, type Action, type PlansResponse, type SwapPair, type TokenSymbol } from "@kikko/sdk";
 import { useApp } from "../state";
 import { Alert, BackLink, BusyPanel, Button, ExplorerLink, Field, Icon, Page, Spinner } from "../components/ui";
 import { CoinLogo } from "../components/CoinLogo";
@@ -10,7 +10,8 @@ import { relayer } from "../lib/config";
 import { everyText } from "../lib/describe";
 import { displayAmount, errorMessage, normalizeAmount, shortAddress } from "../lib/format";
 import { useContacts } from "../lib/contacts";
-import { ORDER_LIFETIMES, REPEAT_CHOICES, minOutFor, parsePrice, priceOf, untilText } from "../lib/plans";
+import { ORDER_LIFETIMES, REPEAT_CHOICES, minOutFor, parsePrice, priceOf, untilText, type OrderSide } from "../lib/plans";
+import { pairsOf } from "../lib/swap";
 import { tokensOf } from "../lib/tokens";
 import { useAccount } from "../lib/useAccount";
 import { useMounted } from "../lib/useMounted";
@@ -69,6 +70,7 @@ export function Plans() {
     if (res && mounted.current) {
       setNotice({ text: done, hash: res.hash });
       setAdding(null);
+      setPlans(null); // the list from before this change
       await load();
     }
   }
@@ -99,7 +101,7 @@ export function Plans() {
   }
 
   const blocked = offline;
-  const canSwap = info?.features?.swap === true && !!info.swap;
+  const pairs = pairsOf(info);
 
   return (
     <Page>
@@ -196,29 +198,32 @@ export function Plans() {
           </section>
         )}
 
-        {plans?.supported && canSwap && (
+        {plans?.supported && pairs.length > 0 && (
           <section className="panel stack">
             <div className="panel-head">
               <h3>Price orders</h3>
-              <p className="muted">Swap XLM and USDC only once the pool gives you the price you want.</p>
+              <p className="muted">Swap XLM, USDC or EURC only once the pool gives you the price you want.</p>
             </div>
             {plans.orders.length === 0 && adding !== "order" && <p className="muted small">No open price orders.</p>}
             {plans.orders.length > 0 && (
               <ul className="plain-list">
                 {plans.orders.map((o) => {
-                  const tin = o.tokenIn ?? "XLM";
-                  const want = priceOf(tin, BigInt(o.amountIn), BigInt(o.minOut));
-                  const nowPrice = o.quote ? priceOf(tin, BigInt(o.amountIn), BigInt(o.quote)) : 0;
+                  // Prices are always the pair's first token in the second. An order at a pool that is not ours has no pair.
+                  const pair = o.tokenIn && o.tokenOut && pairOf(o.tokenIn, o.tokenOut);
+                  const [base, quoted] = pair ? pairTokens(pair) : [];
+                  const side: OrderSide = o.tokenIn === base ? "sell" : "buy";
+                  const want = priceOf(side, BigInt(o.amountIn), BigInt(o.minOut));
+                  const nowPrice = o.quote ? priceOf(side, BigInt(o.amountIn), BigInt(o.quote)) : 0;
                   const ready = !!o.quote && BigInt(o.quote) >= BigInt(o.minOut);
                   return (
                     <li key={o.id} className="scheduled-item">
                       <div>
                         <strong>
-                          {tin === "XLM" ? "Sell" : "Spend"} {displayAmount(o.amountIn)} {tin}
+                          {side === "sell" ? "Sell" : "Spend"} {displayAmount(o.amountIn)} {o.tokenIn ?? ""}
                         </strong>{" "}
                         for at least {displayAmount(o.minOut)} {o.tokenOut ?? ""}
                         <div className="muted small">
-                          Wants {priceFmt(want)} USDC per XLM · now {priceFmt(nowPrice)} · ends {untilText(o.expiresAt, now)}
+                          {pair && `Wants ${priceFmt(want)} ${quoted} per ${base} · now ${priceFmt(nowPrice)} · `}ends {untilText(o.expiresAt, now)}
                         </div>
                       </div>
                       <div className="row">
@@ -237,7 +242,7 @@ export function Plans() {
               </ul>
             )}
             {adding === "order" ? (
-              <OrderForm address={address} disabled={blocked} onCancel={() => setAdding(null)} onSubmit={(a) => void sign(a, "Your price order is placed.")} />
+              <OrderForm address={address} pairs={pairs} disabled={blocked} onCancel={() => setAdding(null)} onSubmit={(a) => void sign(a, "Your price order is placed.")} />
             ) : (
               <div>
                 <Button variant="ghost" disabled={blocked || plans.orders.length >= 10} onClick={() => setAdding("order")}>
@@ -362,33 +367,38 @@ function RecurringForm({
 
 function OrderForm({
   address,
+  pairs,
   disabled,
   onCancel,
   onSubmit,
 }: {
   address: string;
+  pairs: SwapPair[];
   disabled: boolean;
   onCancel: () => void;
   onSubmit: (a: Action) => void;
 }) {
   const { data } = useAccount(address);
-  const [tokenIn, setTokenIn] = useState<SwapToken>("XLM");
+  const [pair, setPair] = useState<SwapPair>(pairs[0]);
+  const [side, setSide] = useState<OrderSide>("sell");
+  const [base, quoted] = pairTokens(pair);
+  const [tokenIn, tokenOut] = side === "sell" ? [base, quoted] : [quoted, base];
   const [amount, setAmount] = useState("");
   const [price, setPrice] = useState("");
   const [life, setLife] = useState(7 * 86_400);
   const [market, setMarket] = useState<number | null>(null);
-  const tokenOut: SwapToken = tokenIn === "XLM" ? "USDC" : "XLM";
 
   useEffect(() => {
     let off = false;
+    setMarket(null);
     relayer
-      .swapQuote("XLM", "10000000")
-      .then((q) => !off && setMarket(priceOf("XLM", BigInt(q.amountIn), BigInt(q.amountOut))))
+      .swapQuote(base, quoted, "10000000")
+      .then((q) => !off && setMarket(priceOf("sell", BigInt(q.amountIn), BigInt(q.amountOut))))
       .catch(() => undefined);
     return () => {
       off = true;
     };
-  }, []);
+  }, [base, quoted]);
 
   const balance = data?.balances[tokenIn];
   const calc = useMemo(() => {
@@ -397,12 +407,12 @@ function OrderForm({
       const amountIn = BigInt(toStroops(normalizeAmount(amount)));
       if (amountIn <= 0n) return { amountIn: null, minOut: null, error: "Amount must be greater than zero" };
       if (balance !== undefined && amountIn > BigInt(balance)) return { amountIn: null, minOut: null, error: "More than your balance" };
-      const minOut = minOutFor(tokenIn, amountIn, parsePrice(price));
+      const minOut = minOutFor(side, amountIn, parsePrice(price));
       return { amountIn, minOut, error: null };
     } catch (e) {
       return { amountIn: null, minOut: null, error: errorMessage(e) };
     }
-  }, [amount, price, tokenIn, balance]);
+  }, [amount, price, side, balance]);
 
   return (
     <form
@@ -414,23 +424,47 @@ function OrderForm({
           type: "placeOrder",
           account: address,
           tokenIn,
+          tokenOut,
           amountIn: calc.amountIn.toString(),
           minOut: calc.minOut.toString(),
           expiresAt: Math.floor(Date.now() / 1000) + life,
         });
       }}
     >
+      {pairs.length > 1 && (
+        <div className="field">
+          <span className="field-label">Pair</span>
+          <div className="segmented" role="radiogroup" aria-label="Pair">
+            {pairs.map((p) => (
+              <button
+                key={p}
+                type="button"
+                role="radio"
+                aria-checked={pair === p}
+                className={pair === p ? "on" : ""}
+                onClick={() => {
+                  setPair(p);
+                  setAmount("");
+                  setPrice("");
+                }}
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="field">
         <span className="field-label">I want to</span>
         <div className="segmented" role="radiogroup" aria-label="Direction">
-          {(["XLM", "USDC"] as SwapToken[]).map((t) => (
-            <button key={t} type="button" role="radio" aria-checked={tokenIn === t} className={tokenIn === t ? "on" : ""} onClick={() => setTokenIn(t)}>
-              {t === "XLM" ? "Sell XLM" : "Buy XLM"}
+          {(["sell", "buy"] as OrderSide[]).map((s) => (
+            <button key={s} type="button" role="radio" aria-checked={side === s} className={side === s ? "on" : ""} onClick={() => setSide(s)}>
+              {s === "sell" ? `Sell ${base}` : `Buy ${base}`}
             </button>
           ))}
         </div>
         <span className="field-hint">
-          Pool price now: {market === null ? "…" : `${priceFmt(market)} USDC per XLM`} · In your vault:{" "}
+          Pool price now: {market === null ? "…" : `${priceFmt(market)} ${quoted} per ${base}`} · In your vault:{" "}
           {balance === undefined ? "…" : `${displayAmount(balance)} ${tokenIn}`}
         </span>
       </div>
@@ -438,7 +472,7 @@ function OrderForm({
         <Field label={`Amount of ${tokenIn} to spend`}>
           <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.0" autoComplete="off" />
         </Field>
-        <Field label={tokenIn === "XLM" ? "Sell when 1 XLM is at least (USDC)" : "Buy when 1 XLM is at most (USDC)"}>
+        <Field label={side === "sell" ? `Sell when 1 ${base} is at least (${quoted})` : `Buy when 1 ${base} is at most (${quoted})`}>
           <input
             inputMode="decimal"
             value={price}

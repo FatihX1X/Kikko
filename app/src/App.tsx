@@ -20,6 +20,7 @@ import { Claude } from "./screens/Claude";
 import { WebPay } from "./screens/WebPay";
 import { Connect } from "./screens/Connect";
 import { Swap } from "./screens/Swap";
+import { pairsOf } from "./lib/swap";
 import { PayRequestScreen } from "./screens/PayRequest";
 import { Direct } from "./screens/Direct";
 import { Plans } from "./screens/Plans";
@@ -268,7 +269,7 @@ function Screens() {
     case "records":
       return info.features?.records === true && info.records ? <Records /> : <Dashboard />;
     case "swap":
-      return info.features?.swap === true && info.swap ? <Swap /> : <Dashboard />;
+      return pairsOf(info).length > 0 ? <Swap /> : <Dashboard />;
     default:
       return <Dashboard />;
   }

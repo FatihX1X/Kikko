@@ -1,4 +1,4 @@
-import { keyHash, toHex, type ActivityItem, type PoolShare, type RelayerInfo, type SecurityResponse, type TokenSymbol } from "@kikko/sdk";
+import { keyHash, pairTokens, toHex, TOKEN_SYMBOLS, type ActivityItem, type PoolShare, type RelayerInfo, type SecurityResponse, type TokenSymbol } from "@kikko/sdk";
 import { useContacts } from "../lib/contacts";
 import { CoinLogo } from "../components/CoinLogo";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -17,7 +17,7 @@ import {
 import { relayer } from "../lib/config";
 import { LegacyFunds } from "../components/LegacyFunds";
 import { readEarn } from "../lib/earn";
-import { poolMove } from "../lib/swap";
+import { pairsOf, poolMove, poolsOf } from "../lib/swap";
 import { displayAmount, errorMessage, relativeTime, shortAddress } from "../lib/format";
 import { useMounted } from "../lib/useMounted";
 import { useAccount } from "../lib/useAccount";
@@ -35,7 +35,7 @@ function Action({ icon, label, to, disabled }: { icon: IconName; label: string; 
   );
 }
 
-function activityText(a: ActivityItem, all: ActivityItem[], pool?: string, nameOf?: (a: string) => string | null): string {
+function activityText(a: ActivityItem, all: ActivityItem[], pools: readonly string[], nameOf?: (a: string) => string | null): string {
   let amount = "";
   try {
     if (a.amount !== null && a.token) amount = `${displayAmount(a.amount)} ${a.token}`;
@@ -43,14 +43,14 @@ function activityText(a: ActivityItem, all: ActivityItem[], pool?: string, nameO
     amount = a.token ?? "";
   }
   const other = a.counterparty ? (nameOf?.(a.counterparty) ?? shortAddress(a.counterparty, 6, 4)) : "";
-  // Transfers with the swap pool are swaps or liquidity moves, told apart by the other legs.
-  switch (poolMove(a, all, pool)) {
+  // Transfers with a swap pool are swaps or liquidity moves, told apart by the other legs.
+  switch (poolMove(a, all, pools)) {
     case "swap":
       return a.kind === "out" ? `Swapped ${amount}`.trim() : `Got ${amount} from a swap`.trim();
     case "add":
-      return `Added ${amount} to the swap pool`.trim();
+      return `Added ${amount} to a swap pool`.trim();
     case "remove":
-      return `Took ${amount} out of the swap pool`.trim();
+      return `Took ${amount} out of a swap pool`.trim();
   }
   switch (a.kind) {
     case "in":
@@ -133,7 +133,7 @@ function ActivityList({ items, info }: { items: ActivityItem[]; info: RelayerInf
             <Icon name={activityIcon(a.kind)} size={15} />
           </span>
           <div className="activity-main">
-            <span className="activity-text" title={a.counterparty ?? undefined}>{activityText(a, items, info?.swap, contacts.nameOf)}</span>
+            <span className="activity-text" title={a.counterparty ?? undefined}>{activityText(a, items, poolsOf(info), contacts.nameOf)}</span>
             <span className="muted small">{relativeTime(a.time)}</span>
           </div>
           <ExplorerLink href={`${info.explorer}/tx/${a.hash}`}>View</ExplorerLink>
@@ -195,12 +195,11 @@ type Prices = Partial<Record<TokenSymbol, number>>;
 
 /**
  * Market USD prices from the Chainlink price feed (the same prices the swap
- * pool trades at). Never from the pool's reserves: those shift with every
+ * pools trade at). Never from the pools' reserves: those shift with every
  * swap and would make a big swap look like a gain. Null until known.
  */
-function usePrices(info: RelayerInfo | null): Prices | null {
+function usePrices(): Prices | null {
   const [prices, setPrices] = useState<Prices | null>(null);
-  const hasPool = info?.features?.swap === true && !!info.swap;
   useEffect(() => {
     let cancelled = false;
     const toUsd = (raw: Partial<Record<string, string>>): Prices => {
@@ -212,14 +211,8 @@ function usePrices(info: RelayerInfo | null): Prices | null {
       return out;
     };
     const load = async () => {
-      try {
-        const p = toUsd((await relayer.prices()).prices);
-        if (Object.keys(p).length > 0) return p;
-      } catch {
-        /* older relayer: fall back to the pool's feed prices */
-      }
-      if (!hasPool) return null;
-      return toUsd((await relayer.swapQuote("XLM", "10000000")).prices);
+      const p = toUsd((await relayer.prices()).prices);
+      return Object.keys(p).length > 0 ? p : null;
     };
     load()
       .then((p) => !cancelled && setPrices(p))
@@ -235,7 +228,7 @@ function usePrices(info: RelayerInfo | null): Prices | null {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [hasPool]);
+  }, []);
   return prices;
 }
 
@@ -297,8 +290,16 @@ function TokenRow({
   );
 }
 
-/** What the vault has in the swap pool, where it earns part of every swap's fee. */
-function EarnRow({ share, value, index }: { share: PoolShare; value: number | null; index: number }) {
+/** What the vault's pool shares would take out now, added up per token, in stroops. */
+function pooledTokens(shares: PoolShare[]): [TokenSymbol, bigint][] {
+  return TOKEN_SYMBOLS.map((t): [TokenSymbol, bigint] => [
+    t,
+    shares.reduce((sum, s) => sum + BigInt(s.withdraw[pairTokens(s.pair).indexOf(t)] ?? "0"), 0n),
+  ]).filter(([, v]) => v > 0n);
+}
+
+/** What the vault has in the swap pools, where it earns part of every swap's fee. */
+function EarnRow({ shares, value, index }: { shares: PoolShare[]; value: number | null; index: number }) {
   return (
     <div className="asset-row" style={{ animationDelay: `${index * 60}ms` }}>
       <div className="asset-coin">
@@ -307,13 +308,16 @@ function EarnRow({ share, value, index }: { share: PoolShare; value: number | nu
         </span>
         <div className="token-name">
           <strong>Earn</strong>
-          <span>In the swap pool</span>
+          <span>{shares.length > 1 ? "In the swap pools" : `In the ${shares[0].pair} pool`}</span>
         </div>
       </div>
       <span className="asset-price">–</span>
       <span className="asset-amount asset-pair">
-        <span>{displayAmount(share.XLM, 2)} XLM</span>
-        <span>{displayAmount(share.USDC, 2)} USDC</span>
+        {pooledTokens(shares).map(([t, v]) => (
+          <span key={t}>
+            {displayAmount(v, 2)} {t}
+          </span>
+        ))}
       </span>
       <span className="asset-value">{value !== null ? usd.format(value) : "–"}</span>
     </div>
@@ -321,11 +325,11 @@ function EarnRow({ share, value, index }: { share: PoolShare; value: number | nu
 }
 
 /**
- * The vault's part of the swap pool, read again whenever `key` changes and
+ * The vault's part of the swap pools, read again whenever `key` changes and
  * every minute. Undefined while loading, null when it could not be read.
  */
-function useEarn(info: RelayerInfo | null, address: string, key: string): PoolShare | null | undefined {
-  const [share, setShare] = useState<PoolShare | null | undefined>(undefined);
+function useEarn(info: RelayerInfo | null, address: string, key: string): PoolShare[] | null | undefined {
+  const [share, setShare] = useState<PoolShare[] | null | undefined>(undefined);
   useEffect(() => {
     if (!info) return;
     let cancelled = false;
@@ -344,7 +348,7 @@ function useEarn(info: RelayerInfo | null, address: string, key: string): PoolSh
   return share;
 }
 
-/** How the total splits between the coins and what earns in the pool, as one bar. */
+/** How the total splits between the coins and what earns in the pools, as one bar. */
 function Allocation({ values }: { values: [string, number][] }) {
   const parts = values.filter(([, v]) => v > 0);
   const sum = parts.reduce((a, [, v]) => a + v, 0);
@@ -437,7 +441,7 @@ export function Dashboard() {
   }, [address]);
   const recoveryUnderway = !!security && (!!security.recovery || security.votes.length > 0);
   const waitingSends = security?.scheduled.length ?? 0;
-  const prices = usePrices(info);
+  const prices = usePrices();
   const priceOf = (t: TokenSymbol): number | null => prices?.[t] ?? null;
 
   const keyMismatch = !!data?.keyHash && data.keyHash !== localHash;
@@ -446,13 +450,13 @@ export function Dashboard() {
 
   const [moved, setMoved] = useState(0);
   const earn = useEarn(info, address, `${moved}:${data ? Object.values(data.balances).join() : ""}`);
-  const earning = !!earn && BigInt(earn.shares) > 0n;
+  const earning = !!earn && earn.length > 0;
 
   const shownTokens: TokenSymbol[] = info?.tokens.EURC ? ["XLM", "USDC", "EURC"] : ["XLM", "USDC"];
   const values: [TokenSymbol, number][] =
     data && prices ? shownTokens.map((t) => [t, units(data.balances[t]) * (priceOf(t) ?? 0)]) : [];
   const priced = priceOf("XLM") !== null && priceOf("USDC") !== null;
-  const earnValue = earning && priced ? units(earn.XLM) * priceOf("XLM")! + units(earn.USDC) * priceOf("USDC")! : null;
+  const earnValue = earning && priced ? pooledTokens(earn).reduce((sum, [t, v]) => sum + units(v.toString()) * (priceOf(t) ?? 0), 0) : null;
   // Shown once XLM and USDC are priced and the pool share is known; a token without a price adds nothing.
   const total = data && priced && earn !== undefined ? values.reduce((a, [, v]) => a + v, 0) + (earnValue ?? 0) : null;
   const shownTotal = useCountUp(total);
@@ -550,7 +554,7 @@ export function Dashboard() {
             <Action icon="send" label="Send" to="send" disabled={offline || vaultGone} />
             <Action icon="receive" label="Receive" to="receive" />
             <Action icon="deposit" label="Deposit" to="deposit" />
-            {info?.features?.swap === true && !!info.swap && <Action icon="swap" label="Swap" to="swap" disabled={offline || vaultGone} />}
+            {pairsOf(info).length > 0 && <Action icon="swap" label="Swap" to="swap" disabled={offline || vaultGone} />}
             {info?.features?.plans === true ? (
               <Action icon="clock" label="Plans" to="plans" disabled={vaultGone} />
             ) : (
@@ -593,7 +597,7 @@ export function Dashboard() {
                   {info?.tokens.EURC && (
                     <TokenRow index={2} symbol="EURC" name="Euro Coin" amount={data ? (data.balances.EURC ?? "0") : undefined} price={priceOf("EURC")} />
                   )}
-                  {earning && <EarnRow index={3} share={earn} value={earnValue} />}
+                  {earning && <EarnRow index={3} shares={earn} value={earnValue} />}
                 </div>
               </>
             )}

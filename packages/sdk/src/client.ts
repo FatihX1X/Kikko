@@ -19,7 +19,8 @@ import type {
   SecurityResponse,
   SubmitResponse,
   SwapQuoteResponse,
-  SwapToken,
+  PoolSharesResponse,
+  SwapPair,
   SwapPoolResponse,
   PricesResponse,
   DepositQuoteResponse,
@@ -122,8 +123,8 @@ export class RelayerClient {
       this.known = undefined;
       throw e;
     });
-    const { tokens, records, swap } = await this.known;
-    return { tokens, records, swap };
+    const { tokens, records, pools } = await this.known;
+    return { tokens, records, pools };
   }
 
   /**
@@ -212,20 +213,29 @@ export class RelayerClient {
     return this.request<PricesResponse>("/api/prices");
   }
 
-  /** What `amountIn` stroops of `tokenIn` would get from the swap pool right now. */
-  swapQuote(tokenIn: SwapToken, amountIn: string) {
-    return this.request<SwapQuoteResponse>(`/api/swap/quote?tokenIn=${tokenIn}&amountIn=${encodeURIComponent(amountIn)}`);
+  /** What `amountIn` stroops of `tokenIn` would get in `tokenOut` from their pair's pool right now. */
+  swapQuote(tokenIn: TokenSymbol, tokenOut: TokenSymbol, amountIn: string) {
+    return this.request<SwapQuoteResponse>(
+      `/api/swap/quote?tokenIn=${tokenIn}&tokenOut=${tokenOut}&amountIn=${encodeURIComponent(amountIn)}`,
+    );
   }
 
-  /** The swap pool, with `account`'s shares when given. */
-  swapPool(account?: string) {
-    return this.request<SwapPoolResponse>(`/api/swap/pool${account ? `?account=${encodeURIComponent(account)}` : ""}`);
+  /** A pair's swap pool, with `account`'s shares when given. */
+  swapPool(pair: SwapPair, account?: string) {
+    return this.request<SwapPoolResponse>(
+      `/api/swap/pool?pair=${encodeURIComponent(pair)}${account ? `&account=${encodeURIComponent(account)}` : ""}`,
+    );
   }
 
-  /** Pool shares a deposit of these stroops would get right now. */
-  depositQuote(amountXlm: string, amountUsdc: string) {
+  /** `account`'s part of every swap pool it has one in. */
+  poolShares(account: string) {
+    return this.request<PoolSharesResponse>(`/api/swap/shares?account=${encodeURIComponent(account)}`);
+  }
+
+  /** Pool shares a deposit of these stroops (the pair's first and second token) would get right now. */
+  depositQuote(pair: SwapPair, amountA: string, amountB: string) {
     return this.request<DepositQuoteResponse>(
-      `/api/swap/deposit-quote?xlm=${encodeURIComponent(amountXlm)}&usdc=${encodeURIComponent(amountUsdc)}`,
+      `/api/swap/deposit-quote?pair=${encodeURIComponent(pair)}&a=${encodeURIComponent(amountA)}&b=${encodeURIComponent(amountB)}`,
     );
   }
 

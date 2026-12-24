@@ -1929,6 +1929,27 @@ input[type="file"] {
   color: var(--ink-2);
   white-space: nowrap;
 }
+.token-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 10px;
+  color: var(--ink-2);
+  flex: none;
+}
+.token-pick select {
+  width: auto;
+  min-height: 0;
+  padding: 6px 4px 6px 0;
+  border: 0;
+  background: none;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.swap-out .token-pick {
+  padding-left: 0;
+}
 .swap-available {
   margin-top: -10px;
 }
@@ -2518,6 +2539,13 @@ input[type="file"] {
   color: var(--muted);
   font-size: 0.88rem;
 }
+.asset-head .asset-price {
+  color: inherit;
+  font-size: inherit;
+}
+.scheduled-item .btn {
+  white-space: nowrap;
+}
 .asset-amount {
   font-family: var(--serif);
   font-size: 1.25rem;
@@ -2687,13 +2715,22 @@ input[type="file"] {
     padding: 18px;
   }
   .asset-row {
-    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto 74px;
+    gap: 8px;
+  }
+  .asset-coin {
+    gap: 8px;
+  }
+  .asset-coin .token-badge {
+    width: 30px;
+    height: 30px;
   }
   .asset-row > .asset-price {
     display: none;
   }
-  .asset-amount {
-    font-size: 1.1rem;
+  .asset-row > .asset-amount:not(.asset-pair) {
+    font-size: 1rem;
+    overflow-wrap: normal;
   }
   .net-menu {
     left: auto;

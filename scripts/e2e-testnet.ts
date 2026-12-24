@@ -35,6 +35,7 @@ import {
   type Action,
   type PqKeypair,
   type RelayerInfo,
+  type TokenSymbol,
 } from "@kikko/sdk";
 
 const RELAYER = process.env.RELAYER_URL ?? "http://localhost:8787";
@@ -415,53 +416,53 @@ async function newFeatures(info: RelayerInfo, vault: string, owner: PqKeypair, r
     console.log(`${recs.attestations.length} record(s); vault's withdrawn at ledger ${withdrawn.revokedLedger}`);
   }
 
-  if (features.swap && info.swap) {
-    const pool = info.swap;
+  const pool = info.pools?.["XLM/USDC"];
+  if (features.swap && pool) {
     const balances = async () => (await client.account(vault)).balances;
 
     step("swap: 10 XLM for USDC inside the vault, gasless");
     const before = await balances();
-    const quote = await client.swapQuote("XLM", toStroops("10"));
+    const quote = await client.swapQuote("XLM", "USDC", toStroops("10"));
     const minOut = ((BigInt(quote.amountOut) * 99n) / 100n).toString();
-    const swapped = await own({ type: "swap", account: vault, tokenIn: "XLM", amountIn: toStroops("10"), minOut });
+    const swapped = await own({ type: "swap", account: vault, tokenIn: "XLM", tokenOut: "USDC", amountIn: toStroops("10"), minOut });
     const after = await balances();
     const gotUsdc = BigInt(after.USDC) - BigInt(before.USDC);
     if (BigInt(before.XLM) - BigInt(after.XLM) !== BigInt(toStroops("10"))) throw new Error("vault did not pay exactly 10 XLM");
     if (gotUsdc < BigInt(minOut)) throw new Error(`got ${gotUsdc} USDC stroops, less than ${minOut}`);
     console.log(`tx ${swapped.hash}; 10 XLM -> ${fromStroops(gotUsdc)} USDC (quoted ${fromStroops(quote.amountOut)})`);
     // The pool pays the feed's market price less 0.3%, not a price of its own.
-    const market = (BigInt(toStroops("10")) * BigInt(quote.prices.XLM)) / BigInt(quote.prices.USDC);
+    const market = (BigInt(toStroops("10")) * BigInt(quote.prices[0])) / BigInt(quote.prices[1]);
     const fair = (market * 997n) / 1000n;
     if (gotUsdc > fair || gotUsdc < (fair * 99n) / 100n) throw new Error(`swap paid ${gotUsdc}, market less fee is ${fair}`);
-    console.log(`market price: 1 XLM = ${fromStroops(BigInt(quote.prices.XLM) / 100_000_000_000n)} USD`);
+    console.log(`market price: 1 XLM = ${fromStroops(BigInt(quote.prices[0]) / 100_000_000_000n)} USD`);
 
     step("a swap that asks for more than the pool pays is refused, nothing moves");
-    const greedy = await client.swapQuote("XLM", toStroops("1"));
+    const greedy = await client.swapQuote("XLM", "USDC", toStroops("1"));
     await expectFailure(() =>
-      own({ type: "swap", account: vault, tokenIn: "XLM", amountIn: toStroops("1"), minOut: (BigInt(greedy.amountOut) * 2n).toString() }),
+      own({ type: "swap", account: vault, tokenIn: "XLM", tokenOut: "USDC", amountIn: toStroops("1"), minOut: (BigInt(greedy.amountOut) * 2n).toString() }),
     );
     const unchanged = await balances();
     if (unchanged.XLM !== after.XLM || unchanged.USDC !== after.USDC) throw new Error("a refused swap moved funds");
 
     step("swap the USDC back to XLM");
-    const back = await client.swapQuote("USDC", gotUsdc.toString());
-    await own({ type: "swap", account: vault, tokenIn: "USDC", amountIn: gotUsdc.toString(), minOut: ((BigInt(back.amountOut) * 99n) / 100n).toString() });
+    const back = await client.swapQuote("USDC", "XLM", gotUsdc.toString());
+    await own({ type: "swap", account: vault, tokenIn: "USDC", tokenOut: "XLM", amountIn: gotUsdc.toString(), minOut: ((BigInt(back.amountOut) * 99n) / 100n).toString() });
     const end = await balances();
     if (end.USDC !== before.USDC) throw new Error("USDC did not go back");
     console.log(`back to ${fromStroops(end.XLM)} XLM (the pool keeps a 0.3% fee each way)`);
 
     step("liquidity: the vault adds 20 XLM to the pool and takes it out again");
     const lpBefore = await balances();
-    const preview = await client.depositQuote(toStroops("20"), "0");
-    await own({ type: "addLiquidity", account: vault, amountXlm: toStroops("20"), amountUsdc: "0", minShares: ((BigInt(preview.shares) * 99n) / 100n).toString() });
-    let mine = (await client.swapPool(vault)).account;
+    const preview = await client.depositQuote("XLM/USDC", toStroops("20"), "0");
+    await own({ type: "addLiquidity", account: vault, pair: "XLM/USDC", amountA: toStroops("20"), amountB: "0", minShares: ((BigInt(preview.shares) * 99n) / 100n).toString() });
+    let mine = (await client.swapPool("XLM/USDC", vault)).account;
     if (!mine || BigInt(mine.shares) <= 0n) throw new Error("no pool shares after adding liquidity");
-    console.log(`got ${mine.shares} shares, worth ${fromStroops(mine.withdraw.XLM)} XLM + ${fromStroops(mine.withdraw.USDC)} USDC`);
+    console.log(`got ${mine.shares} shares, worth ${fromStroops(mine.withdraw[0])} XLM + ${fromStroops(mine.withdraw[1])} USDC`);
     await expectFailure(() =>
-      own({ type: "removeLiquidity", account: vault, shares: (BigInt(mine!.shares) + 1n).toString(), minXlm: "0", minUsdc: "0" }),
+      own({ type: "removeLiquidity", account: vault, pair: "XLM/USDC", shares: (BigInt(mine!.shares) + 1n).toString(), minA: "0", minB: "0" }),
     );
-    await own({ type: "removeLiquidity", account: vault, shares: mine.shares, minXlm: "0", minUsdc: "0" });
-    mine = (await client.swapPool(vault)).account;
+    await own({ type: "removeLiquidity", account: vault, pair: "XLM/USDC", shares: mine.shares, minA: "0", minB: "0" });
+    mine = (await client.swapPool("XLM/USDC", vault)).account;
     if (mine?.shares !== "0") throw new Error("shares left after taking everything out");
     const lpAfter = await balances();
     console.log(
@@ -474,6 +475,36 @@ async function newFeatures(info: RelayerInfo, vault: string, owner: PqKeypair, r
       throw new Error("swap legs missing from activity");
     }
     console.log(`${items.length} swap leg(s) in activity`);
+  }
+
+  if (features.swap && info.pools?.["EURC/XLM"] && info.pools["EURC/USDC"]) {
+    const balance = async (t: TokenSymbol) => BigInt((await client.account(vault)).balances[t] ?? "0");
+    const swap = async (tokenIn: TokenSymbol, tokenOut: TokenSymbol, amountIn: bigint) => {
+      const quote = await client.swapQuote(tokenIn, tokenOut, amountIn.toString());
+      const [a, b] = quote.pair.split("/")[0] === tokenIn ? [0, 1] : [1, 0];
+      const fair = (((amountIn * BigInt(quote.prices[a])) / BigInt(quote.prices[b])) * 997n) / 1000n;
+      const before = await balance(tokenOut);
+      await own({ type: "swap", account: vault, tokenIn, tokenOut, amountIn: amountIn.toString(), minOut: ((BigInt(quote.amountOut) * 99n) / 100n).toString() });
+      const got = (await balance(tokenOut)) - before;
+      if (got > fair || got < (fair * 99n) / 100n) throw new Error(`swap paid ${got}, market less fee is ${fair}`);
+      console.log(`${fromStroops(amountIn)} ${tokenIn} -> ${fromStroops(got)} ${tokenOut} (${quote.pair} pool)`);
+      return got;
+    };
+
+    step("EURC: XLM to EURC, EURC to USDC and USDC back to XLM, each at the Chainlink price");
+    const eurc = await swap("XLM", "EURC", BigInt(toStroops("5")));
+    const usdc = await swap("EURC", "USDC", eurc);
+    await swap("USDC", "XLM", usdc);
+    if ((await balance("EURC")) !== 0n) throw new Error("EURC left over");
+
+    step("EURC: the vault adds 5 XLM to the EURC/XLM pool and takes both coins out");
+    const preview = await client.depositQuote("EURC/XLM", "0", toStroops("5"));
+    await own({ type: "addLiquidity", account: vault, pair: "EURC/XLM", amountA: "0", amountB: toStroops("5"), minShares: ((BigInt(preview.shares) * 99n) / 100n).toString() });
+    const { shares } = await client.poolShares(vault);
+    if (shares.length !== 1 || shares[0].pair !== "EURC/XLM") throw new Error("the vault's pool shares are not listed by pair");
+    await own({ type: "removeLiquidity", account: vault, pair: "EURC/XLM", shares: shares[0].shares, minA: "0", minB: "0" });
+    if ((await client.poolShares(vault)).shares.length !== 0) throw new Error("shares left after taking everything out");
+    console.log(`took out ${fromStroops(shares[0].withdraw[0])} EURC and ${fromStroops(shares[0].withdraw[1])} XLM`);
   }
 }
 

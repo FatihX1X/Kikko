@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Keypair } from "@stellar/stellar-sdk";
-import type { RelayerFeatures, TokenSymbol } from "@kikko/sdk";
+import type { RelayerFeatures, SwapPair, TokenSymbol } from "@kikko/sdk";
 
 /** Public contract ids written by `npm run deploy:testnet`. */
 export interface Deployment {
@@ -31,13 +31,13 @@ export interface Deployment {
   treasuryWasmHash?: string;
   /** The signed-records registry, when deployed. */
   records?: string;
-  /** The XLM/USDC swap pool (token A is XLM, token B is USDC), when deployed. */
-  swap?: string;
+  /** The swap pool of each pair (the pair's first token is the pool's token A), when deployed. */
+  pools?: Partial<Record<SwapPair, string>>;
   /**
-   * The Chainlink price feed the swap pool trades at, and its ids for the USD
-   * prices of XLM and USDC (hex), plus EURC when the feed has it.
+   * The Chainlink price feed the swap pools trade at, and its ids for the USD
+   * price of each token (hex).
    */
-  priceFeed?: { contract: string; XLM: string; USDC: string; EURC?: string };
+  priceFeed?: { contract: string } & Record<TokenSymbol, string>;
   /** Optional contract features of this deployment; all off when missing. */
   features?: Partial<RelayerFeatures>;
   /** The vault the relayer's x402 demo resource is paid to. */
@@ -49,7 +49,7 @@ export function featuresOf(d: Deployment): RelayerFeatures {
     agents: d.features?.agents === true,
     treasury: d.features?.treasury === true && !!d.treasuryWasmHash,
     records: d.features?.records === true && !!d.records,
-    swap: d.features?.swap === true && !!d.swap,
+    swap: d.features?.swap === true && Object.keys(d.pools ?? {}).length > 0,
     plans: d.features?.plans === true,
   };
 }

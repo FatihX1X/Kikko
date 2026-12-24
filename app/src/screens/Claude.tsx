@@ -35,8 +35,8 @@ export function claudeDesktopConfig(key: string, folder: string): string {
 const CAN: [IconName, string][] = [
   ["eye", "Check balances, prices and what your vault is worth"],
   ["send", "Pay an address or a saved contact"],
-  ["swap", "Swap XLM and USDC at the Chainlink market price"],
-  ["deposit", "Add liquidity to the pool or take it out"],
+  ["swap", "Swap XLM, USDC and EURC at the Chainlink market price"],
+  ["deposit", "Add liquidity to the pools or take it out"],
   ["clock", "Set up repeating payments and price orders, and stop its own"],
   ["link", "Make a payment link others can pay you with"],
 ];
@@ -51,7 +51,7 @@ const CANNOT = [
 const PROMPTS = [
   "How much is my Kikko vault worth right now?",
   "Pay Mom 20 USDC for groceries.",
-  "Swap 50 XLM to USDC if the price is fair.",
+  "Swap 50 XLM to EURC if the price is fair.",
   "Send Ali 10 USDC every week, four times.",
   "Sell 100 XLM when one XLM is worth 0.15 USDC.",
   "What went out of my vault this week?",

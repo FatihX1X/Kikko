@@ -208,7 +208,7 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
             device with it.
           </Feature>
           <Feature icon="swap" title="Swap at the market price">
-            Trade XLM and USDC inside your vault at Chainlink's market price, or add to the pool and earn its fees.
+            Trade XLM, USDC and EURC inside your vault at Chainlink's market price, or add to a pool and earn its fees.
             Your balance is valued at the same prices.
           </Feature>
           <Feature icon="wallet" title="Withdraw without Kikko">
@@ -301,7 +301,7 @@ const TOC = [
   ["agents", "Agent keys"],
   ["claude", "Claude (MCP)"],
   ["x402", "x402 payments"],
-  ["swap", "Prices and the swap pool"],
+  ["swap", "Prices and the swap pools"],
   ["plans", "Repeating payments and orders"],
   ["treasury", "N-of-M treasury"],
   ["records", "Signed records"],
@@ -509,8 +509,8 @@ function Detailed() {
           Your signature covers the whole contract call, so the relayer is a fee payer and a courier, not a
           custodian. Its keys are only used for an allowlist of Kikko wallet actions, and it spreads load over
           several funded payer accounts. Whoever stole those keys would get the XLM set aside for fees, and nothing else:
-          no contract gives them a right. It also keeps the shared contracts alive on chain and follows factory
-          events to show activity.
+          no contract gives them a right. It also keeps the shared contracts alive on chain and reads the factory&apos;s
+          and the vault&apos;s events to show activity.
         </p>
       </Section>
 
@@ -545,9 +545,9 @@ function Detailed() {
         </p>
         <ul className="hiw-list">
           <li>Allowed tokens (up to 4), each with a spending limit per period; the period resets on its own.</li>
-          <li>An optional list of allowed recipients (up to 10). Adding the swap pool lets it swap and add or remove liquidity.</li>
+          <li>An optional list of allowed recipients (up to 10). Adding the swap pools lets it swap and add or remove liquidity.</li>
           <li>
-            It may call <code>transfer</code>, the pool's <code>swap</code>, <code>deposit</code> and{" "}
+            It may call <code>transfer</code>, a pool's <code>swap</code>, <code>deposit</code> and{" "}
             <code>withdraw</code>, and set up its own repeating payments and price orders. Every token that leaves is
             charged to its limit, also each time one of its plans pays out.
           </li>
@@ -631,15 +631,15 @@ function Detailed() {
         </div>
       </Section>
 
-      <Section id="swap" n="10" title="Prices and the swap pool">
+      <Section id="swap" n="10" title="Prices and the swap pools">
         <ul className="hiw-list">
           <li>
-            <code>pq-swap</code> is an XLM/USDC pool that trades at the <b>Chainlink</b> price on Stellar, not at the
-            ratio of its reserves, with a 0.3% fee that goes to liquidity providers. A stale or missing price stops
-            trading instead of guessing.
+            <code>pq-swap</code> is a pool for one pair of tokens; Kikko runs three: XLM/USDC, EURC/USDC and EURC/XLM. It
+            trades at the <b>Chainlink</b> price on Stellar, not at the ratio of its reserves, with a 0.3% fee that goes to
+            liquidity providers. A stale or missing price stops trading instead of guessing.
           </li>
           <li>
-            Anyone can add both tokens and receive pool shares; withdrawing returns their part of the reserves,
+            Anyone can add one or both of a pair's tokens and receive pool shares; withdrawing returns their part of the reserves,
             fees included.
           </li>
           <li>
@@ -657,7 +657,7 @@ function Detailed() {
             what was signed, and the daily limit still applies.
           </li>
           <li>
-            <b>Price orders</b> sell a fixed amount on the pool once it returns at least the minimum you set.{" "}
+            <b>Price orders</b> sell a fixed amount at one of the pools once it returns at least the minimum you set.{" "}
             <code>fill_order</code> is also open to anyone, and the vault checks the swap's result itself.
           </li>
           <li>

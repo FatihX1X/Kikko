@@ -14,6 +14,7 @@ import { displayAmount, errorMessage, shortAddress } from "../lib/format";
 import { formatId } from "../lib/describe";
 import { offeredVaultCode } from "../lib/chainRead";
 import { relayer } from "../lib/config";
+import { poolName, poolsOf } from "../lib/swap";
 import { useMounted } from "../lib/useMounted";
 import { useOwnerAction } from "../lib/useOwnerAction";
 import { ClaudeSetup } from "./Claude";
@@ -126,7 +127,7 @@ export function AgentKeys({ onBack }: { onBack?: () => void } = {}) {
                   <span className="break right">
                     {a.recipients.length === 0
                       ? "Anyone"
-                      : a.recipients.map((r) => (r === info?.swap ? "Swap pool" : shortAddress(r, 6, 6))).join(", ")}
+                      : a.recipients.map((r) => poolName(info, r) ?? shortAddress(r, 6, 6)).join(", ")}
                   </span>
                 </div>
                 {confirmId === a.id ? (
@@ -218,14 +219,13 @@ function NewAgentKey({
 
   const limits = parseLimits(limitText);
   const parsed = parseRecipients(recipientText);
-  const pool = info?.features?.swap && info.swap ? info.swap : null;
-  // With a recipient list, swaps and pool liquidity need the pool on it.
+  const pools = poolsOf(info);
+  // With a recipient list, swaps and pool liquidity need the pools on it.
+  const missing = allowPool && parsed.recipients.length > 0 ? pools.filter((p) => !parsed.recipients.includes(p)) : [];
   const recips =
-    pool && allowPool && parsed.recipients.length > 0 && !parsed.recipients.includes(pool)
-      ? parsed.recipients.length >= MAX_RECIPIENTS
-        ? { ...parsed, error: parsed.error ?? `At most ${MAX_RECIPIENTS - 1} addresses when the pool is allowed too` }
-        : { ...parsed, recipients: [...parsed.recipients, pool] }
-      : parsed;
+    parsed.recipients.length + missing.length > MAX_RECIPIENTS
+      ? { ...parsed, error: parsed.error ?? `At most ${MAX_RECIPIENTS - pools.length} addresses when the swap pools are allowed too` }
+      : { ...parsed, recipients: [...parsed.recipients, ...missing] };
 
   async function submit() {
     setFormError(null);
@@ -380,10 +380,10 @@ function NewAgentKey({
             autoCapitalize="characters"
           />
         </Field>
-        {pool && parsed.recipients.length > 0 && (
+        {pools.length > 0 && parsed.recipients.length > 0 && (
           <label className="check-row">
             <input type="checkbox" checked={allowPool} onChange={(e) => setAllowPool(e.target.checked)} />
-            <span>Also let it swap and use the pool (adds the swap pool to this list)</span>
+            <span>Also let it swap and use the pools (adds the swap pools to this list)</span>
           </label>
         )}
 
@@ -427,7 +427,7 @@ export function VaultUpdateNote() {
   return (
     <Alert kind="info" title="Update your vault">
       <span className="stack-sm">
-        <span>Agent keys can only send on older vault code. Update it so they can also swap, use the pool and set up plans.</span>
+        <span>Agent keys can only send on older vault code. Update it so they can also swap, use the pools and set up plans.</span>
         <span>
           <Button
             variant="ghost"

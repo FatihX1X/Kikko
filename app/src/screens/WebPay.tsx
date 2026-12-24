@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fromStroops, SIGNATURE_LEN, type PricesResponse, type SwapPoolResponse, type TokenSymbol } from "@kikko/sdk";
+import { fromStroops, pairTokens, SIGNATURE_LEN, type PricesResponse, type SwapPoolResponse, type TokenSymbol } from "@kikko/sdk";
 import { rememberReturn, useApp } from "../state";
 import { Alert, BackLink, Button, CopyButton, ExplorerLink, Field, Icon, Page, Spinner } from "../components/ui";
 import { CoinLogo } from "../components/CoinLogo";
@@ -322,7 +322,7 @@ interface Snapshot {
   snapshot: "kikko-market";
   at: string;
   prices: PricesResponse | null;
-  pool: SwapPoolResponse | null;
+  pools: SwapPoolResponse[];
 }
 
 const isSnapshot = (v: unknown): v is Snapshot => !!v && typeof v === "object" && (v as Snapshot).snapshot === "kikko-market";
@@ -337,7 +337,10 @@ function Content({ content }: { content: PageContent }) {
     return <pre className="webpay-raw">{text}</pre>;
   }
   const s = content.json;
-  const reserves = s.pool?.reserves;
+  const holds = (s.pools ?? []).map((p) => {
+    const [a, b] = pairTokens(p.pair);
+    return `${displayAmount(p.reserves[0], 0)} ${a} and ${displayAmount(p.reserves[1], 0)} ${b}`;
+  });
   return (
     <article className="webpay-report">
       <span className="eyebrow">Market report</span>
@@ -351,10 +354,9 @@ function Content({ content }: { content: PageContent }) {
           </div>
         ))}
       </div>
-      {reserves && (
+      {holds.length > 0 && (
         <p className="muted">
-          The swap pool holds {displayAmount(reserves.XLM, 0)} XLM and {displayAmount(reserves.USDC, 0)} USDC right now. Prices
-          come from the Chainlink feed.
+          The swap pools hold {holds.join("; ")} right now. Prices come from the Chainlink feed.
         </p>
       )}
     </article>

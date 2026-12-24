@@ -1,4 +1,4 @@
-import { RelayerClient, type RelayerInfo, type TokenSymbol } from "@kikko/sdk";
+import { RelayerClient, type RelayerInfo, type SwapPair, type TokenSymbol } from "@kikko/sdk";
 import deployment from "../../../deployments/testnet.json";
 
 // `import.meta.env` only exists under Vite; keep this module importable from Node scripts.
@@ -39,8 +39,8 @@ export const PINNED = {
   explorer: deployment.explorer,
   /** The signed-records registry, when this deployment has one. */
   records: (deployment as { records?: string }).records,
-  /** The XLM/USDC swap pool, when this deployment has one. */
-  swap: (deployment as { swap?: string }).swap,
+  /** The swap pool of each pair, when this deployment has them. */
+  pools: (deployment as { pools?: Partial<Record<SwapPair, string>> }).pools,
   /** The fee payer's address. Only used as the source account of read-only simulations. */
   relayer: deployment.relayer,
 } as const;
@@ -56,9 +56,9 @@ export function pinInfo(i: RelayerInfo): RelayerInfo {
     usdcIssuer: PINNED.usdcIssuer,
     issuers: { ...PINNED.issuers },
     explorer: PINNED.explorer,
-    // The pool receives what you swap, and the registry is what you sign for:
+    // The pools receive what you swap, and the registry is what you sign for:
     // never take their addresses from the relayer.
-    swap: PINNED.swap,
+    pools: PINNED.pools,
     records: PINNED.records,
   };
 }
@@ -87,7 +87,7 @@ export function offlineInfo(): RelayerInfo {
     issuers: { ...PINNED.issuers },
     explorer: PINNED.explorer,
     records: PINNED.records,
-    swap: PINNED.swap,
+    pools: PINNED.pools,
     features: {
       agents: d.features?.agents === true,
       treasury: d.features?.treasury === true,

@@ -101,11 +101,12 @@ async function main() {
   const sent = await server.sendTransaction(tx);
   for (let i = 0; i < 60 && (await server.getTransaction(sent.hash)).status !== "SUCCESS"; i++) await sleep(1000);
   const asOwner = (action: Action) => client.execute(action, vault, owner, info.networkPassphrase);
-  const quote = await client.swapQuote("XLM", toStroops("10"));
+  const quote = await client.swapQuote("XLM", "USDC", toStroops("10"));
   await asOwner({
     type: "swap",
     account: vault,
     tokenIn: "XLM",
+    tokenOut: "USDC",
     amountIn: toStroops("10"),
     minOut: ((BigInt(quote.amountOut) * 97n) / 100n).toString(),
   });

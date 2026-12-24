@@ -3,8 +3,11 @@ import {
   formatPrice,
   formatUsd,
   minimumOut,
+  pairsOf,
   percentOf,
   poolMove,
+  poolName,
+  poolsOf,
   rateText,
   sharePercent,
   SLIPPAGE_BPS,
@@ -32,8 +35,8 @@ describe("swap helpers", () => {
 
   it("describes a swap in one line", () => {
     const vault = "C".padEnd(56, "A");
-    expect(describeAction({ type: "swap", account: vault, tokenIn: "XLM", amountIn: "50000000", minOut: "1" })).toBe(
-      "Swap 5 XLM for USDC",
+    expect(describeAction({ type: "swap", account: vault, tokenIn: "XLM", tokenOut: "EURC", amountIn: "50000000", minOut: "1" })).toBe(
+      "Swap 5 XLM for EURC",
     );
   });
 });
@@ -59,6 +62,7 @@ describe("pool helpers", () => {
 
   it("tells swaps from liquidity moves by the other legs of the transaction", () => {
     const pool = "CPOOL";
+    const pools = ["COTHER", pool];
     const legs = [
       { hash: "a", kind: "out", counterparty: pool },
       { hash: "a", kind: "in", counterparty: pool },
@@ -67,11 +71,28 @@ describe("pool helpers", () => {
       { hash: "c", kind: "in", counterparty: pool },
       { hash: "d", kind: "out", counterparty: "GSOMEONE" },
     ];
-    expect(poolMove(legs[0], legs, pool)).toBe("swap");
-    expect(poolMove(legs[1], legs, pool)).toBe("swap");
-    expect(poolMove(legs[2], legs, pool)).toBe("add");
-    expect(poolMove(legs[4], legs, pool)).toBe("remove");
-    expect(poolMove(legs[5], legs, pool)).toBeNull();
-    expect(poolMove(legs[0], legs, undefined)).toBeNull();
+    expect(poolMove(legs[0], legs, pools)).toBe("swap");
+    expect(poolMove(legs[1], legs, pools)).toBe("swap");
+    expect(poolMove(legs[2], legs, pools)).toBe("add");
+    expect(poolMove(legs[4], legs, pools)).toBe("remove");
+    expect(poolMove(legs[5], legs, pools)).toBeNull();
+    expect(poolMove(legs[0], legs, [])).toBeNull();
+    // Moves with two different pools in one transaction do not make a swap at either.
+    const two = [
+      { hash: "e", kind: "out", counterparty: pool },
+      { hash: "e", kind: "in", counterparty: "COTHER" },
+    ];
+    expect(poolMove(two[0], two, pools)).toBe("add");
+    expect(poolMove(two[1], two, pools)).toBe("remove");
+  });
+
+  it("offers only the pairs that have a pool", () => {
+    const info = { features: { swap: true }, pools: { "EURC/XLM": "C2", "XLM/USDC": "C1" } } as never;
+    expect(pairsOf(info)).toEqual(["XLM/USDC", "EURC/XLM"]);
+    expect(poolsOf(info)).toEqual(["C1", "C2"]);
+    expect(poolName(info, "C2")).toBe("EURC/XLM pool");
+    expect(poolName(info, "C9")).toBeNull();
+    expect(pairsOf({ features: { swap: false }, pools: { "XLM/USDC": "C1" } } as never)).toEqual([]);
+    expect(pairsOf(null)).toEqual([]);
   });
 });

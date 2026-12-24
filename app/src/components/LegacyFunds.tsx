@@ -83,7 +83,7 @@ export function LegacyFunds({ onMoved }: { onMoved: () => void }) {
             return res;
           },
           balances: async (address) => (await relayer.account(address)).balances,
-          shares: async (xlm, usdc) => (await relayer.depositQuote(xlm, usdc)).shares,
+          shares: async (xlm, usdc) => (await relayer.depositQuote("XLM/USDC", xlm, usdc)).shares,
           limit: (address) => readLimit(info, address),
           movesFreely: (vault, to) => movesFreely(info, vault, to),
           checkCode: (vault) => checkLegacyCode(info, vault),
@@ -109,7 +109,7 @@ export function LegacyFunds({ onMoved }: { onMoved: () => void }) {
       {vaults
         .flatMap((v) => [
           ...TOKEN_SYMBOLS.filter((t) => BigInt(v.balances[t] ?? "0") > 0n).map((t) => `${displayAmount(v.balances[t])} ${t}`),
-          ...(v.earn && earns(v) ? [`${displayAmount(v.earn.XLM)} XLM + ${displayAmount(v.earn.USDC)} USDC in the swap pool`] : []),
+          ...(v.earn && earns(v) ? [`${displayAmount(v.earn.withdraw[0])} XLM + ${displayAmount(v.earn.withdraw[1])} USDC in the swap pool`] : []),
         ])
         .join(", ")}
       . Only your key can move it; one tap signs each step and brings it all here.

@@ -1,13 +1,24 @@
 // Puts what Kikko itself owns on testnet behind a post-quantum key: one Kikko
-// vault that the x402 demo is paid to and that holds the swap pool's first
-// liquidity. With SWAP_ADMIN_SECRET set, moves that liquidity over from the
-// classic account that bought it. Its recovery phrase is kept in
+// vault that the x402 demo is paid to and that holds the swap pools' first
+// liquidity. With SWAP_ADMIN_SECRET set, moves that liquidity, and any EURC,
+// over from the classic account that bought it, and puts the EURC in the two
+// EURC pools. Its recovery phrase is kept in
 // relayer/.env.merchant (X402_MERCHANT_MNEMONIC), which git ignores.
 // Needs a relayer running (RELAYER_URL). Run it again after a redeploy.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Keypair, nativeToScVal } from "@stellar/stellar-sdk";
-import { fromStroops, generateMnemonic, keypairFromMnemonic, RelayerClient, type Action } from "@kikko/sdk";
+import {
+  fromStroops,
+  generateMnemonic,
+  keypairFromMnemonic,
+  pairTokens,
+  RelayerClient,
+  SWAP_PAIRS,
+  type Action,
+  type SwapPair,
+  type TokenSymbol,
+} from "@kikko/sdk";
 import { DEPLOYMENT_FILE, type Deployment } from "../relayer/src/config.js";
 import { Chain, invokeContract } from "../relayer/src/stellar.js";
 
@@ -15,6 +26,11 @@ const ENV_FILE = fileURLToPath(new URL("../relayer/.env.merchant", import.meta.u
 const client = new RelayerClient(process.env.RELAYER_URL ?? "http://localhost:8787");
 const addr = (a: string) => nativeToScVal(a, { type: "address" });
 const i128 = (n: bigint) => nativeToScVal(n, { type: "i128" });
+const units = (n: number) => BigInt(n) * 10_000_000n;
+/** What goes in next to the EURC, so that EURC can also be sold there. */
+const BESIDE_EURC = { USDC: units(200), XLM: units(2_000) };
+/** Stays in the vault. */
+const SPARE_XLM = units(50);
 /** One part in a hundred less, for a price that moves meanwhile. */
 const least = (n: bigint) => (n * 99n) / 100n;
 
@@ -35,42 +51,72 @@ async function main() {
   const { address: vault, created } = await client.deploy(owner.publicKey);
   console.log(`house vault ${vault}${created ? " (new)" : ""}`);
 
+  const run = (action: Action) => client.execute(action, vault, owner, d.networkPassphrase);
+  const holds = async () => {
+    const { balances } = await client.account(vault);
+    return (t: TokenSymbol) => BigInt(balances[t] ?? "0");
+  };
+  const add = async (pair: SwapPair, a: bigint, b: bigint) => {
+    const quote = await client.depositQuote(pair, a.toString(), b.toString());
+    await run({ type: "addLiquidity", account: vault, pair, amountA: a.toString(), amountB: b.toString(), minShares: least(BigInt(quote.shares)).toString() });
+    const [ta, tb] = pairTokens(pair);
+    console.log(`the vault put ${fromStroops(a)} ${ta} and ${fromStroops(b)} ${tb} into the ${pair} pool, signed with ML-DSA-65`);
+  };
+
   const secret = process.env.SWAP_ADMIN_SECRET;
-  if (secret && d.swap) {
+  if (secret && d.pools) {
     const chain = new Chain(d.rpcUrl, d.networkPassphrase);
     const classic = Keypair.fromSecret(secret);
     const me = classic.publicKey();
-    const shares = BigInt(await chain.view<bigint>(me, invokeContract(d.swap, "shares_of", [addr(me)])));
-    if (shares > 0n) {
-      const [xlm, usdc] = (await chain.view<[bigint, bigint]>(me, invokeContract(d.swap, "preview_withdraw", [i128(shares)]))).map(BigInt);
-      console.log(`taking ${fromStroops(xlm)} XLM and ${fromStroops(usdc)} USDC out of the pool`);
+    const move = async (token: TokenSymbol, amount: bigint) => {
+      if (amount <= 0n) return;
+      await chain.submit(chain.invokeOp(invokeContract(d.tokens[token], "transfer", [addr(me), addr(vault), i128(amount)])), classic);
+      console.log(`moved ${fromStroops(amount)} ${token} into the house vault`);
+    };
+    for (const pair of SWAP_PAIRS) {
+      const pool = d.pools[pair];
+      const shares = pool ? BigInt(await chain.view<bigint>(me, invokeContract(pool, "shares_of", [addr(me)]))) : 0n;
+      if (!pool || shares <= 0n) continue;
+      const [a, b] = (await chain.view<[bigint, bigint]>(me, invokeContract(pool, "preview_withdraw", [i128(shares)]))).map(BigInt);
       const out = await chain.submit(
-        chain.invokeOp(invokeContract(d.swap, "withdraw", [addr(me), i128(shares), i128(least(xlm)), i128(least(usdc))])),
+        chain.invokeOp(invokeContract(pool, "withdraw", [addr(me), i128(shares), i128(least(a)), i128(least(b))])),
         classic,
       );
-      const [gotXlm, gotUsdc] = (out.returnValue as [bigint, bigint]).map(BigInt);
-      console.log("moving it into the house vault");
-      for (const [token, amount] of [[d.tokens.XLM, gotXlm], [d.tokens.USDC, gotUsdc]] as const) {
-        if (amount > 0n) await chain.submit(chain.invokeOp(invokeContract(token, "transfer", [addr(me), addr(vault), i128(amount)])), classic);
+      const got = (out.returnValue as [bigint, bigint]).map(BigInt);
+      for (const [k, token] of pairTokens(pair).entries()) await move(token, got[k]);
+    }
+    await move("EURC", BigInt((await client.account(me)).balances.EURC ?? "0"));
+
+    // Also finishes a move that stopped halfway: it only looks at what the vault holds.
+    let has = await holds();
+    const eurc = has("EURC");
+    if (eurc > 1n && d.pools["XLM/USDC"] && d.pools["EURC/USDC"] && d.pools["EURC/XLM"]) {
+      const { account } = await client.swapPool("XLM/USDC", vault);
+      const [inXlm, inUsdc] = (account?.withdraw ?? ["0", "0"]).map(BigInt);
+      const lackXlm = BESIDE_EURC.XLM + SPARE_XLM - has("XLM");
+      const lackUsdc = BESIDE_EURC.USDC - has("USDC");
+      // The part of its XLM/USDC share that covers what is missing, in thousandths.
+      const part = (lack: bigint, held: bigint) => (lack <= 0n ? 0n : held > 0n ? (lack * 1000n) / held + 2n : 1001n);
+      const take = [part(lackXlm, inXlm), part(lackUsdc, inUsdc)].reduce((x, y) => (x > y ? x : y));
+      if (take > 1000n) throw new Error("The vault has too little XLM and USDC to put beside its EURC");
+      if (take > 0n) {
+        const of = (n: bigint) => (n * take) / 1000n;
+        await run({
+          type: "removeLiquidity",
+          account: vault,
+          pair: "XLM/USDC",
+          shares: of(BigInt(account!.shares)).toString(),
+          minA: least(of(inXlm)).toString(),
+          minB: least(of(inUsdc)).toString(),
+        });
+        console.log(`took ${Number(take) / 10}% of its share out of the XLM/USDC pool`);
       }
+      await add("EURC/USDC", eurc / 2n, BESIDE_EURC.USDC);
+      await add("EURC/XLM", eurc - eurc / 2n, BESIDE_EURC.XLM);
+      has = await holds();
     }
-    // Also finishes a move that stopped halfway: whatever the vault holds beyond some spare XLM goes in.
-    const { balances } = await client.account(vault);
-    const spare = 50n * 10_000_000n;
-    const xlm = BigInt(balances.XLM) > spare ? BigInt(balances.XLM) - spare : 0n;
-    const usdc = BigInt(balances.USDC);
-    if (xlm > 0n && usdc > 0n) {
-      const quote = await client.depositQuote(xlm.toString(), usdc.toString());
-      const action: Action = {
-        type: "addLiquidity",
-        account: vault,
-        amountXlm: xlm.toString(),
-        amountUsdc: usdc.toString(),
-        minShares: least(BigInt(quote.shares)).toString(),
-      };
-      await client.execute(action, vault, owner, d.networkPassphrase);
-      console.log(`the vault put ${fromStroops(xlm)} XLM and ${fromStroops(usdc)} USDC into the pool, signed with ML-DSA-65`);
-    }
+    const xlm = has("XLM") - SPARE_XLM;
+    if (xlm > 0n && has("USDC") > 0n) await add("XLM/USDC", xlm, has("USDC"));
   }
 
   if (d.x402?.payTo !== vault) {

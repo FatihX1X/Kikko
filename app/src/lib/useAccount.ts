@@ -22,11 +22,9 @@ export function useAccount(address: string, opts: { intervalMs?: number; activit
   const [readOnly, setReadOnly] = useState(false);
   const alive = useRef(true);
   const seq = useRef(0);
-  const inflight = useRef(false);
+  const running = useRef<Promise<void> | null>(null);
 
-  const refresh = useCallback(async () => {
-    if (inflight.current) return;
-    inflight.current = true;
+  const load = useCallback(async () => {
     const mine = ++seq.current;
     setLoading(true);
 
@@ -68,16 +66,26 @@ export function useAccount(address: string, opts: { intervalMs?: number; activit
     try {
       await Promise.all([loadBalances(), loadActivity()]);
     } finally {
-      inflight.current = false;
       if (alive.current) setLoading(false);
     }
   }, [address, info, wantActivity]);
+
+  /** Reads everything again. A read already under way may be older than what the caller just did, so it goes after it. */
+  const refresh = useCallback(async () => {
+    while (running.current) await running.current;
+    if (!alive.current) return;
+    const run = load().finally(() => {
+      running.current = null;
+    });
+    running.current = run;
+    await run;
+  }, [load]);
 
   useEffect(() => {
     alive.current = true;
     void refresh();
     const id = window.setInterval(() => {
-      if (document.visibilityState === "visible") void refresh();
+      if (document.visibilityState === "visible" && !running.current) void refresh();
     }, intervalMs);
     return () => {
       alive.current = false;

@@ -25,6 +25,7 @@ const MOM = Keypair.random().publicKey();
 const STRANGER = Keypair.random().publicKey();
 const X = (n: number) => BigInt(Math.round(n * 1e7)).toString();
 const POOL = "CCD5WRXTCU3EIZG42ST65LCA6BHAECQO7V7F5M77G6VLF2CVYWHWUEME";
+const EURC_XLM = "CBDPZ6IEVTY26ZGJNCEOWEHW5DLKN477FSNIQ565ADH62MRH42UXVFU4";
 const TOKENS = {
   XLM: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
   USDC: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
@@ -59,7 +60,7 @@ function fakeApi(over: Partial<AgentsResponse["agents"][number]> = {}) {
         networkPassphrase: "Test SDF Network ; September 2015",
         explorer: "https://explorer",
         tokens: TOKENS,
-        swap: POOL,
+        pools: { "XLM/USDC": POOL, "EURC/XLM": EURC_XLM },
         features: { swap: true, plans: true },
       }) as never,
     account: async () => ({ address: VAULT, isKikko: true, balances: { XLM: X(100), USDC: X(40), EURC: "0" } }),
@@ -67,11 +68,12 @@ function fakeApi(over: Partial<AgentsResponse["agents"][number]> = {}) {
     agents: async () => agents,
     plans: async () => ({ vault: VAULT, now: 0, supported: true, recurring: [], orders: [] }),
     swapQuote: async () => ({ tokenIn: "XLM", tokenOut: "USDC", amountIn: X(10), amountOut: X(4), feePerMille: 3 }) as never,
-    swapPool: async () =>
+    swapPool: async (pair) =>
       ({
-        reserves: { XLM: X(1000), USDC: X(100) },
+        pair,
+        reserves: [X(1000), X(100)],
         totalShares: "1000",
-        account: { address: VAULT, shares: "200", withdraw: { XLM: X(20), USDC: X(2) } },
+        account: { address: VAULT, shares: pair === "XLM/USDC" ? "200" : "0", withdraw: [X(20), X(2)] },
       }) as never,
     depositQuote: async () => ({ shares: "100" }),
     prices: async () => ({ prices: { XLM: "120000000000000000", USDC: "1000000000000000000" }, updated: { XLM: 1, USDC: 1 } }),
@@ -192,25 +194,36 @@ describe("Kikko MCP server", () => {
   it("swaps within the limit with a floor on what comes back", async () => {
     const f = fakeApi();
     const { call } = await connect(f.api);
-    const r = await call("kikko_swap", { tokenIn: "XLM", amount: "10" });
+    const r = await call("kikko_swap", { tokenIn: "XLM", tokenOut: "USDC", amount: "10" });
     expect(r.isError).toBe(false);
-    expect(f.sent).toEqual([{ type: "swap", account: VAULT, tokenIn: "XLM", amountIn: X(10), minOut: X(3.96) }]);
-    expect((await call("kikko_swap", { tokenIn: "XLM", amount: "61" })).text).toMatch(/Over the limit/);
-    // With a recipient list, the pool must be on it.
-    const g = fakeApi({ recipients: [MOM] });
-    expect((await (await connect(g.api)).call("kikko_swap", { tokenIn: "XLM", amount: "1" })).text).toMatch(/swap pool is not one of them/);
+    expect(f.sent).toEqual([{ type: "swap", account: VAULT, tokenIn: "XLM", tokenOut: "USDC", amountIn: X(10), minOut: X(3.96) }]);
+    expect((await call("kikko_swap", { tokenIn: "XLM", tokenOut: "EURC", amount: "61" })).text).toMatch(/Over the limit/);
+    // No such pair, and a pair this service has no pool for.
+    expect((await call("kikko_swap", { tokenIn: "XLM", tokenOut: "XLM", amount: "1" })).text).toMatch(/no swap pool for that pair/);
+    expect((await call("kikko_swap", { tokenIn: "USDC", tokenOut: "EURC", amount: "1" })).text).toMatch(/no swap pool for that pair/);
+    expect(f.sent).toHaveLength(1);
+    // With a recipient list, the pool must be on it: that very pool.
+    const g = fakeApi({ recipients: [MOM, POOL] });
+    expect((await (await connect(g.api)).call("kikko_swap", { tokenIn: "XLM", tokenOut: "EURC", amount: "1" })).text).toMatch(/swap pool is not one of them/);
     expect(g.sent).toHaveLength(0);
   });
 
   it("adds and takes out liquidity", async () => {
     const f = fakeApi();
     const { call } = await connect(f.api);
-    expect((await call("kikko_add_liquidity", { xlm: "5", usdc: "1" })).isError).toBe(false);
-    expect((await call("kikko_remove_liquidity", { percent: 50 })).isError).toBe(false);
+    expect((await call("kikko_add_liquidity", { pair: "XLM/USDC", first: "5", second: "1" })).isError).toBe(false);
+    expect((await call("kikko_remove_liquidity", { pair: "XLM/USDC", percent: 50 })).isError).toBe(false);
     expect(f.sent).toEqual([
-      { type: "addLiquidity", account: VAULT, amountXlm: X(5), amountUsdc: X(1), minShares: "99" },
-      { type: "removeLiquidity", account: VAULT, shares: "100", minXlm: X(9.9), minUsdc: X(0.99) },
+      { type: "addLiquidity", account: VAULT, pair: "XLM/USDC", amountA: X(5), amountB: X(1), minShares: "99" },
+      { type: "removeLiquidity", account: VAULT, pair: "XLM/USDC", shares: "100", minA: X(9.9), minB: X(0.99) },
     ]);
+  });
+
+  it("shows every pool and the vault's part of it", async () => {
+    const r = await (await connect(fakeApi().api)).call("kikko_pool");
+    expect(r.text).toContain("XLM/USDC: holds 1000 XLM and 100 USDC. The vault has 200 of 1000 shares, worth 20 XLM and 2 USDC");
+    expect(r.text).toContain("EURC/XLM: holds 1000 EURC and 100 XLM. The vault has no liquidity in it.");
+    expect(r.text).not.toContain("EURC/USDC");
   });
 
   it("sets up repeating payments and price orders within the limit, and stops them", async () => {
@@ -221,11 +234,14 @@ describe("Kikko MCP server", () => {
     expect(f.sent[0]).toMatchObject({ type: "addRecurring", account: VAULT, token: "USDC", to: MOM, amount: X(10), interval: 604800, count: 4 });
     // One payment may not be bigger than the whole limit.
     expect((await call("kikko_add_recurring", { to: "Mom", token: "USDC", amount: "51", every: "day" })).text).toMatch(/at most 50 USDC/);
-    expect((await call("kikko_place_order", { side: "sell XLM", amount: "20", price: "0.15" })).isError).toBe(false);
-    expect(f.sent[1]).toMatchObject({ type: "placeOrder", account: VAULT, tokenIn: "XLM", amountIn: X(20), minOut: X(3) });
+    expect((await call("kikko_place_order", { pair: "XLM/USDC", side: "sell", amount: "20", price: "0.15" })).isError).toBe(false);
+    expect(f.sent[1]).toMatchObject({ type: "placeOrder", account: VAULT, tokenIn: "XLM", tokenOut: "USDC", amountIn: X(20), minOut: X(3) });
+    // Buying EURC with 12 XLM at most 6 XLM each: at least 2 EURC.
+    expect((await call("kikko_place_order", { pair: "EURC/XLM", side: "buy", amount: "12", price: "6" })).isError).toBe(false);
+    expect(f.sent[2]).toMatchObject({ type: "placeOrder", tokenIn: "XLM", tokenOut: "EURC", amountIn: X(12), minOut: X(2) });
     await call("kikko_cancel_recurring", { id: "3" });
     await call("kikko_cancel_order", { id: "4" });
-    expect(f.sent.slice(2)).toEqual([
+    expect(f.sent.slice(3)).toEqual([
       { type: "cancelRecurring", account: VAULT, id: "3" },
       { type: "cancelOrder", account: VAULT, id: "4" },
     ]);
@@ -233,7 +249,7 @@ describe("Kikko MCP server", () => {
 
   it("computes order floors and intervals", () => {
     // Buying XLM with 15 USDC at most 0.15 USDC each: at least 100 XLM.
-    expect(orderMinOut("USDC", BigInt(X(15)), BigInt(X(0.15)))).toBe(BigInt(X(100)));
+    expect(orderMinOut("buy", BigInt(X(15)), BigInt(X(0.15)))).toBe(BigInt(X(100)));
     expect(everyText(86_400)).toBe("day");
     expect(everyText(7 * 86_400)).toBe("7 days");
     expect(everyText(3_600)).toBe("hour");

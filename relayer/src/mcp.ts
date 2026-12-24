@@ -114,15 +114,15 @@ function relayerApi(relayer: Relayer): KikkoApi {
     activity: async (a, limit) => relayer.activity(a, limit ?? 25),
     agents: (v) => relayer.agents(v),
     plans: (v) => relayer.plans(v),
-    swapQuote: (t, a) => relayer.swapQuote(t, a),
-    swapPool: (a) => relayer.swapPool(a),
-    depositQuote: (x, u) => relayer.depositQuote(x, u),
+    swapQuote: (tokenIn, tokenOut, amountIn) => relayer.swapQuote(tokenIn, tokenOut, amountIn),
+    swapPool: (pair, account) => relayer.swapPool(pair, account),
+    depositQuote: (pair, a, b) => relayer.depositQuote(pair, a, b),
     prices: () => relayer.prices(),
     prepare: (a) => relayer.prepare(a),
     async executeAsAgent(action: Action, vault: string, agent: PqKeypair, passphrase: string) {
       const prep = await relayer.prepare(action);
-      const { tokens, records, swap } = relayer.info();
-      assertEntriesMatch(prep.authEntries, action, { tokens, records, swap });
+      const { tokens, records, pools } = relayer.info();
+      assertEntriesMatch(prep.authEntries, action, { tokens, records, pools });
       const signed = await prepareAgentSignatures(prep, vault, agent, passphrase);
       return relayer.submit(action, signed);
     },

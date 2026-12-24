@@ -1,5 +1,5 @@
 import { Address, nativeToScVal, xdr } from "@stellar/stellar-sdk";
-import type { Action, OpenCall, TokenSymbol } from "./api.js";
+import { pairOf, pairTokens, type Action, type OpenCall, type SwapPair, type TokenSymbol } from "./api.js";
 import { decodeAuthEntry, entrySigner, scStruct } from "./auth.js";
 import { fromBase64, fromHex } from "./keys.js";
 
@@ -9,8 +9,8 @@ export interface ActionContext {
   tokens: Partial<Record<TokenSymbol, string>>;
   /** The signed-records registry, for document actions. */
   records?: string;
-  /** The swap pool, for swaps. */
-  swap?: string;
+  /** The swap pool of each pair, for swaps. */
+  pools?: Partial<Record<SwapPair, string>>;
 }
 
 /** The contract call an action makes. */
@@ -28,6 +28,13 @@ const address = (a: string) => nativeToScVal(a, { type: "address" });
 export function tokenContract(ctx: ActionContext, symbol: TokenSymbol): string {
   const id = ctx.tokens[symbol];
   if (!id) throw new Error("Unsupported token");
+  return id;
+}
+
+/** The contract id of a pair's swap pool, or an error when the deployment has none. */
+export function poolContract(ctx: Pick<ActionContext, "pools">, pair: SwapPair | null): string {
+  const id = pair && ctx.pools?.[pair];
+  if (!id) throw new Error("No swap pool for this pair on this deployment");
   return id;
 }
 const i128 = (v: string) => nativeToScVal(BigInt(v), { type: "i128" });
@@ -134,10 +141,10 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
     case "setThreshold":
       return { contract: action.treasury, fn: "set_threshold", args: [xdr.ScVal.scvU32(action.threshold)] };
     case "swap": {
-      if (!ctx.swap) throw new Error("No swap pool on this deployment");
+      const pool = poolContract(ctx, pairOf(action.tokenIn, action.tokenOut));
       const tokenIn = tokenContract(ctx, action.tokenIn);
       return {
-        contract: ctx.swap,
+        contract: pool,
         fn: "swap",
         args: [address(action.account), address(tokenIn), i128(action.amountIn), i128(action.minOut)],
         // The pool takes what the vault pays in, which the vault approves under the swap.
@@ -145,23 +152,23 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
           {
             contract: tokenIn,
             fn: "transfer",
-            args: [address(action.account), address(ctx.swap), i128(action.amountIn)],
+            args: [address(action.account), address(pool), i128(action.amountIn)],
           },
         ],
       };
     }
     case "addLiquidity": {
-      if (!ctx.swap) throw new Error("No swap pool on this deployment");
-      const pool = ctx.swap;
-      // The pool takes each token it is given, in pool order (XLM, then USDC), under the deposit.
+      const pool = poolContract(ctx, action.pair);
+      const [a, b] = pairTokens(action.pair);
+      // The pool takes each token it is given, in pool order, under the deposit.
       const legs: [string, string][] = [
-        [tokenContract(ctx, "XLM"), action.amountXlm],
-        [tokenContract(ctx, "USDC"), action.amountUsdc],
+        [tokenContract(ctx, a), action.amountA],
+        [tokenContract(ctx, b), action.amountB],
       ];
       return {
         contract: pool,
         fn: "deposit",
-        args: [address(action.account), i128(action.amountXlm), i128(action.amountUsdc), i128(action.minShares)],
+        args: [address(action.account), i128(action.amountA), i128(action.amountB), i128(action.minShares)],
         sub: legs
           .filter(([, amount]) => BigInt(amount) > 0n)
           .map(([token, amount]) => ({
@@ -172,12 +179,11 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
       };
     }
     case "removeLiquidity":
-      if (!ctx.swap) throw new Error("No swap pool on this deployment");
       // The pool pays out on its own authority: the vault approves nothing under it.
       return {
-        contract: ctx.swap,
+        contract: poolContract(ctx, action.pair),
         fn: "withdraw",
-        args: [address(action.account), i128(action.shares), i128(action.minXlm), i128(action.minUsdc)],
+        args: [address(action.account), i128(action.shares), i128(action.minA), i128(action.minB)],
       };
     case "setGuard":
       return {
@@ -246,12 +252,12 @@ export function actionCall(action: Action, ctx: ActionContext): ActionCall {
     case "cancelRecurring":
       return { contract: action.account, fn: "cancel_recurring", args: [u64(action.id)] };
     case "placeOrder": {
-      if (!ctx.swap) throw new Error("No swap pool on this deployment");
+      const pool = poolContract(ctx, pairOf(action.tokenIn, action.tokenOut));
       const tokenIn = tokenContract(ctx, action.tokenIn);
       return {
         contract: action.account,
         fn: "place_order",
-        args: [address(ctx.swap), address(tokenIn), i128(action.amountIn), i128(action.minOut), u64(action.expiresAt)],
+        args: [address(pool), address(tokenIn), i128(action.amountIn), i128(action.minOut), u64(action.expiresAt)],
       };
     }
     case "cancelOrder":

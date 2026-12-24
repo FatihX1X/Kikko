@@ -1,11 +1,12 @@
-// Creates the XLM/USDC swap pool and gives it its first liquidity.
+// Creates the swap pools, one per pair, and gives the XLM/USDC one its first liquidity.
 //
-// The pool trades at the USD prices of Chainlink's on-chain price feed, so its first
-// liquidity can be any mix of XLM and USDC. It comes from a separate testnet
-// account (the "seed provider"), which holds pool shares like anyone else and
-// can take them out again. Its secret is kept in relayer/.env
+// A pool trades at the USD prices of Chainlink's on-chain price feed, so its first
+// liquidity can be any mix of its two tokens. For XLM/USDC it comes from a separate
+// testnet account (the "seed provider"), which holds pool shares like anyone else
+// and can take them out again. Its secret is kept in relayer/.env
 // (SWAP_ADMIN_SECRET). The provider tops up its XLM from friendbot and buys
-// some USDC on the Stellar DEX the first time.
+// some USDC on the Stellar DEX the first time. `npm run house:vault` then moves
+// this behind a post-quantum key and fills the EURC pools.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
@@ -19,7 +20,7 @@ import {
   TransactionBuilder,
   xdr,
 } from "@stellar/stellar-sdk";
-import type { TokenSymbol } from "@kikko/sdk";
+import { pairTokens, SWAP_PAIRS, type SwapPair, type TokenSymbol } from "@kikko/sdk";
 import { Chain, invokeContract } from "../relayer/src/stellar.js";
 import { KEEP_ALIVE_LEDGERS } from "../relayer/src/relayer.js";
 
@@ -28,15 +29,8 @@ const root = (p: string) => fileURLToPath(new URL(`../${p}`, import.meta.url));
 const ENV_FILE = root("relayer/.env");
 const WASM_FILE = root("contracts/target/wasm32v1-none/release/pq_swap.wasm");
 
-export interface PriceFeed {
-  /** The feed's contract. */
-  contract: string;
-  /** Hex ids of the USD price of each token on it. */
-  XLM: string;
-  USDC: string;
-  /** Not traded by the pool; the wallet shows its value. */
-  EURC?: string;
-}
+/** The feed's contract, and the hex id of each token's USD price on it. */
+export type PriceFeed = { contract: string } & Record<TokenSymbol, string>;
 
 /** The Chainlink price feed on testnet: one contract, one id per price. */
 export const TESTNET_PRICE_FEED: PriceFeed = {
@@ -102,13 +96,14 @@ async function seedProvider(): Promise<Keypair> {
   return kp;
 }
 
-/** Uploads the pool code and creates a pool reading `feed`. Returns its contract id. */
-async function createPool(chain: Chain, deployer: Keypair, tokens: Record<TokenSymbol, string>, feed: PriceFeed) {
+/** Uploads the pool code (once is enough) and creates the pool of a pair, reading `feed`. Returns its contract id. */
+async function createPool(chain: Chain, deployer: Keypair, pair: SwapPair, tokens: Record<TokenSymbol, string>, feed: PriceFeed) {
+  const [a, b] = pairTokens(pair);
   const wasm = readFileSync(WASM_FILE);
   const wasmHash = Uint8Array.from(hash(wasm));
   console.log(`uploading pq_swap.wasm (${wasm.length} bytes)`);
   await chain.submit(Operation.uploadContractWasm({ wasm }), deployer);
-  console.log("creating swap pool");
+  console.log(`creating the ${pair} pool`);
   const created = await chain.submit(
     Operation.createCustomContract({
       address: Address.fromString(deployer.publicKey()),
@@ -116,10 +111,10 @@ async function createPool(chain: Chain, deployer: Keypair, tokens: Record<TokenS
       salt: Buffer.from(Keypair.random().rawPublicKey()),
       constructorArgs: [
         nativeToScVal(feed.contract, { type: "address" }),
-        nativeToScVal(tokens.XLM, { type: "address" }),
-        nativeToScVal(tokens.USDC, { type: "address" }),
-        xdr.ScVal.scvBytes(Buffer.from(feed.XLM, "hex")),
-        xdr.ScVal.scvBytes(Buffer.from(feed.USDC, "hex")),
+        nativeToScVal(tokens[a], { type: "address" }),
+        nativeToScVal(tokens[b], { type: "address" }),
+        xdr.ScVal.scvBytes(Buffer.from(feed[a], "hex")),
+        xdr.ScVal.scvBytes(Buffer.from(feed[b], "hex")),
       ],
     }),
     deployer,
@@ -133,39 +128,30 @@ async function createPool(chain: Chain, deployer: Keypair, tokens: Record<TokenS
 }
 
 /**
- * Creates the pool (token A is XLM, token B is USDC) and deposits the seed
- * provider's liquidity. With `oldPool`, first takes everything out of the
- * previous pool, which the seed provider ran. Returns the new pool's id.
+ * Creates the pools of the pairs that `have` lacks. A new XLM/USDC pool also
+ * gets the seed provider's liquidity. Returns all pools.
  */
-export async function setupSwapPool(opts: {
+export async function setupSwapPools(opts: {
   chain: Chain;
   deployer: Keypair;
   tokens: Record<TokenSymbol, string>;
   usdcIssuer: string;
   feed: PriceFeed;
-  oldPool?: string;
-}): Promise<string> {
-  const { chain, deployer, tokens, usdcIssuer } = opts;
-  const pool = await createPool(chain, deployer, tokens, opts.feed);
+  have?: Partial<Record<SwapPair, string>>;
+}): Promise<Record<SwapPair, string>> {
+  const pools: Partial<Record<SwapPair, string>> = { ...opts.have };
+  for (const pair of SWAP_PAIRS) {
+    if (pools[pair]) continue;
+    const pool = (pools[pair] = await createPool(opts.chain, opts.deployer, pair, opts.tokens, opts.feed));
+    if (pair === "XLM/USDC") await seedPool(opts.chain, pool, opts.usdcIssuer);
+  }
+  return pools as Record<SwapPair, string>;
+}
+
+/** Deposits the seed provider's XLM and USDC into the XLM/USDC pool. */
+async function seedPool(chain: Chain, pool: string, usdcIssuer: string) {
   const provider = await seedProvider();
   const me = provider.publicKey();
-
-  if (opts.oldPool) {
-    const [a, b] = await chain.view<[bigint, bigint]>(me, invokeContract(opts.oldPool, "reserves", []));
-    if (BigInt(a) > 0n || BigInt(b) > 0n) {
-      console.log(`taking ${a} XLM and ${b} USDC stroops out of the old pool`);
-      await chain.submit(
-        chain.invokeOp(
-          invokeContract(opts.oldPool, "withdraw", [
-            nativeToScVal(BigInt(a), { type: "i128" }),
-            nativeToScVal(BigInt(b), { type: "i128" }),
-            nativeToScVal(me, { type: "address" }),
-          ]),
-        ),
-        provider,
-      );
-    }
-  }
 
   console.log(`topping up the seed provider with ${XLM_TOP_UPS} friendbot accounts`);
   for (let i = 0; i < XLM_TOP_UPS; i++) {
@@ -204,5 +190,4 @@ export async function setupSwapPool(opts: {
     ),
     provider,
   );
-  return pool;
 }

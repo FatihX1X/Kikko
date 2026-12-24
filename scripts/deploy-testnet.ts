@@ -21,7 +21,7 @@ import { Chain, invokeContract } from "../relayer/src/stellar.js";
 import { DEPLOYMENT_FILE, type Deployment } from "../relayer/src/config.js";
 import { KEEP_ALIVE_LEDGERS } from "../relayer/src/relayer.js";
 import { ADMIN_THRESHOLD, createAdminKeys, KEY_DIR } from "./admin.js";
-import { setupSwapPool, TESTNET_PRICE_FEED } from "./swap-pool.js";
+import { setupSwapPools, TESTNET_PRICE_FEED } from "./swap-pool.js";
 
 const RPC_URL = "https://soroban-testnet.stellar.org";
 const PASSPHRASE = "Test SDF Network ; September 2015";
@@ -140,12 +140,11 @@ async function main() {
     USDC: await ensureAssetContract(kp, new Asset("USDC", USDC_ISSUER)),
     EURC: await ensureAssetContract(kp, new Asset("EURC", EURC_ISSUER)),
   };
-  // --keep-swap keeps the current swap pool (it does not depend on the factory) and its liquidity.
+  // --keep-swap keeps the current swap pools (they do not depend on the factory) and their liquidity.
   const previous = loadCurrentDeployment();
   const current = process.argv.includes("--keep-swap") ? previous : null;
-  const swap =
-    current?.swap ??
-    (await setupSwapPool({ chain, deployer: kp, tokens, usdcIssuer: USDC_ISSUER, feed: TESTNET_PRICE_FEED }));
+  const priceFeed = current?.priceFeed ?? TESTNET_PRICE_FEED;
+  const pools = await setupSwapPools({ chain, deployer: kp, tokens, usdcIssuer: USDC_ISSUER, feed: priceFeed, have: current?.pools });
 
   const deployment: Deployment = {
     network: "testnet",
@@ -165,8 +164,8 @@ async function main() {
     issuers: { USDC: USDC_ISSUER, EURC: EURC_ISSUER },
     treasuryWasmHash: Buffer.from(treasuryWasmHash).toString("hex"),
     records,
-    swap,
-    priceFeed: current?.priceFeed ?? TESTNET_PRICE_FEED,
+    pools,
+    priceFeed,
     features: { agents: true, treasury: true, records: true, swap: true, plans: true },
     // Until `npm run house:vault` makes its vault in this factory.
     ...(previous?.x402 ? { x402: previous.x402 } : {}),

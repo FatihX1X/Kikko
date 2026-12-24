@@ -1,4 +1,4 @@
-import { toStroops, type SwapToken } from "@kikko/sdk";
+import { toStroops } from "@kikko/sdk";
 import { normalizeAmount } from "./format";
 
 const ONE = 10_000_000n;
@@ -17,7 +17,10 @@ export const ORDER_LIFETIMES: { seconds: number; label: string }[] = [
   { seconds: 90 * 86_400, label: "90 days" },
 ];
 
-/** Parses a price in USDC per XLM into stroops (7 decimals); throws on bad input. */
+/** Selling a pair's first token for the second, or buying the first with the second. */
+export type OrderSide = "sell" | "buy";
+
+/** Parses a price (the pair's first token in the second) into stroops (7 decimals); throws on bad input. */
 export function parsePrice(text: string): bigint {
   const p = BigInt(toStroops(normalizeAmount(text)));
   if (p <= 0n) throw new Error("Price must be greater than zero");
@@ -27,19 +30,19 @@ export function parsePrice(text: string): bigint {
 const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
 
 /**
- * The least the order must get back, from a price in USDC per XLM.
- * Selling XLM: amount × price USDC. Buying XLM with USDC: amount ÷ price XLM.
+ * The least the order must get back, from the price of the pair's first token
+ * in the second. Selling the first gets amount × price, buying it amount ÷ price.
  * Rounded up, so the order never fills below the price asked.
  */
-export function minOutFor(tokenIn: SwapToken, amountIn: bigint, price: bigint): bigint {
+export function minOutFor(side: OrderSide, amountIn: bigint, price: bigint): bigint {
   if (amountIn <= 0n || price <= 0n) throw new Error("Amount and price must be greater than zero");
-  return tokenIn === "XLM" ? ceilDiv(amountIn * price, ONE) : ceilDiv(amountIn * ONE, price);
+  return side === "sell" ? ceilDiv(amountIn * price, ONE) : ceilDiv(amountIn * ONE, price);
 }
 
-/** The price in USDC per XLM a trade works out to. */
-export function priceOf(tokenIn: SwapToken, amountIn: bigint, amountOut: bigint): number {
+/** The price of the pair's first token in the second that a trade works out to. */
+export function priceOf(side: OrderSide, amountIn: bigint, amountOut: bigint): number {
   if (amountIn <= 0n || amountOut <= 0n) return 0;
-  return tokenIn === "XLM" ? Number(amountOut) / Number(amountIn) : Number(amountIn) / Number(amountOut);
+  return side === "sell" ? Number(amountOut) / Number(amountIn) : Number(amountIn) / Number(amountOut);
 }
 
 /** "in 3 h", "in 2 days", "now" for a moment in Unix seconds. */

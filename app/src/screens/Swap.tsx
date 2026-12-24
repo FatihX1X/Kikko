@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { fromStroops, toStroops, type SwapQuoteResponse, type SwapToken } from "@kikko/sdk";
-import { CoinLogo } from "../components/CoinLogo";
+import { fromStroops, pairOf, pairTokens, TOKEN_SYMBOLS, toStroops, type SwapQuoteResponse, type TokenSymbol } from "@kikko/sdk";
+import { TokenPick } from "../components/TokenPick";
 import { useApp } from "../state";
 import { Alert, BackLink, BusyPanel, Button, ExplorerLink, Field, Icon, Page, Spinner } from "../components/ui";
 import { relayer } from "../lib/config";
 import { displayAmount, errorMessage, normalizeAmount, relativeTime } from "../lib/format";
-import { formatPrice, minimumOut, rateText, SLIPPAGE_BPS } from "../lib/swap";
+import { formatPrice, minimumOut, pairsOf, rateText, SLIPPAGE_BPS } from "../lib/swap";
 import { Liquidity, PoolTabs } from "./Liquidity";
 import { useAccount } from "../lib/useAccount";
+import { useMounted } from "../lib/useMounted";
 import { useOwnerAction } from "../lib/useOwnerAction";
 
 /** A quote older than this is fetched again before signing. */
@@ -24,14 +25,20 @@ export function Swap() {
   const owner = useOwnerAction();
   const [tab, setTab] = useState<"swap" | "pool">("swap");
 
-  const [tokenIn, setTokenIn] = useState<SwapToken>("XLM");
-  const tokenOut: SwapToken = tokenIn === "XLM" ? "USDC" : "XLM";
+  const pairs = pairsOf(info);
+  const trades = (a: TokenSymbol, b: TokenSymbol) => pairs.some((p) => p === pairOf(a, b));
+  const tradable = TOKEN_SYMBOLS.filter((t) => TOKEN_SYMBOLS.some((o) => trades(t, o)));
+  const [tokenIn, setTokenIn] = useState<TokenSymbol>("XLM");
+  const [tokenOut, setTokenOut] = useState<TokenSymbol>("USDC");
   const [amount, setAmount] = useState("");
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [quoting, setQuoting] = useState(false);
   const [review, setReview] = useState(false);
   const [done, setDone] = useState<{ hash: string; pending: boolean; paid: string; min: string } | null>(null);
+  /** The balances on screen were read after the swap. */
+  const [settled, setSettled] = useState(false);
+  const mounted = useMounted();
 
   const balance = data?.balances[tokenIn];
 
@@ -49,8 +56,8 @@ export function Swap() {
     }
   }, [amount, balance]);
 
-  async function fetchQuote(stroops: string, token: SwapToken): Promise<Quote> {
-    const q = await relayer.swapQuote(token, stroops);
+  async function fetchQuote(stroops: string): Promise<Quote> {
+    const q = await relayer.swapQuote(tokenIn, tokenOut, stroops);
     return { ...q, at: Date.now() };
   }
 
@@ -62,7 +69,7 @@ export function Swap() {
     let cancelled = false;
     setQuoting(true);
     const id = window.setTimeout(() => {
-      fetchQuote(parsed.stroops!, tokenIn)
+      fetchQuote(parsed.stroops!)
         .then((q) => !cancelled && setQuote(q))
         .catch((e) => !cancelled && setQuoteError(errorMessage(e)))
         .finally(() => !cancelled && setQuoting(false));
@@ -72,24 +79,31 @@ export function Swap() {
       window.clearTimeout(id);
       setQuoting(false);
     };
-  }, [parsed.stroops, tokenIn, offline]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parsed.stroops, tokenIn, tokenOut, offline]);
 
   const min = quote ? minimumOut(quote.amountOut) : null;
   const canReview = !!quote && !!min && !quoting && !offline && !networkMismatch && !owner.busy;
 
-  function flip() {
-    setTokenIn(tokenOut);
-    setAmount("");
+  /** Changes what is paid or received; picking the token on the other side turns the swap around. */
+  function choose(paid: TokenSymbol, got: TokenSymbol) {
+    if (paid !== tokenIn) setAmount("");
+    setTokenIn(paid);
+    setTokenOut(got);
     setReview(false);
     owner.reset();
   }
+
+  const flip = () => choose(tokenOut, tokenIn);
+  const pay = (t: TokenSymbol) =>
+    choose(t, t === tokenOut ? tokenIn : trades(t, tokenOut) ? tokenOut : tradable.find((o) => trades(t, o))!);
 
   async function confirm() {
     if (!quote || !parsed.stroops) return;
     let q = quote;
     if (Date.now() - q.at > QUOTE_FRESH_MS) {
       try {
-        q = await fetchQuote(parsed.stroops, tokenIn);
+        q = await fetchQuote(parsed.stroops);
         setQuote(q);
       } catch (e) {
         setQuoteError(errorMessage(e));
@@ -98,10 +112,11 @@ export function Swap() {
     }
     const floor = minimumOut(q.amountOut);
     if (!floor) return;
-    const res = await owner.run({ type: "swap", account: address, tokenIn, amountIn: parsed.stroops, minOut: floor });
+    const res = await owner.run({ type: "swap", account: address, tokenIn, tokenOut, amountIn: parsed.stroops, minOut: floor });
     if (res) {
       setDone({ ...res, paid: parsed.stroops, min: floor });
-      void refresh();
+      setSettled(false);
+      void refresh().then(() => mounted.current && setSettled(true));
     }
   }
 
@@ -160,9 +175,9 @@ export function Swap() {
                 explorer or in your activity list.
               </Alert>
             )}
-            {data && (
+            {data && settled && (
               <p className="muted small">
-                Now: {displayAmount(data.balances.XLM)} XLM · {displayAmount(data.balances.USDC)} USDC
+                Now: {displayAmount(data.balances[tokenIn])} {tokenIn} · {displayAmount(data.balances[tokenOut])} {tokenOut}
               </p>
             )}
             <ExplorerLink href={`${info.explorer}/tx/${done.hash}`}>View transaction</ExplorerLink>
@@ -181,7 +196,7 @@ export function Swap() {
             <div className="panel-head">
               <h2>Swap</h2>
               <p className="muted">
-                Trade XLM and USDC inside your vault at the market price. Gasless, with one post-quantum signature.
+                Trade XLM, USDC and EURC inside your vault at the market price. Gasless, with one post-quantum signature.
               </p>
             </div>
             <form
@@ -193,9 +208,7 @@ export function Swap() {
             >
               <Field label={`You pay`} error={parsed.error}>
                 <div className="input-with-btn">
-                  <span className="input-token">
-                    <CoinLogo symbol={tokenIn} size={20} decorative /> {tokenIn}
-                  </span>
+                  <TokenPick value={tokenIn} options={tradable} onChange={pay} label="Token to pay with" />
                   <input
                     inputMode="decimal"
                     value={amount}
@@ -219,7 +232,7 @@ export function Swap() {
               </span>
 
               <div className="swap-flip">
-                <button type="button" className="icon-btn" onClick={flip} aria-label={`Pay with ${tokenOut} instead`}>
+                <button type="button" className="icon-btn" onClick={flip} aria-label={`Swap ${tokenOut} for ${tokenIn} instead`}>
                   <Icon name="swap" size={18} />
                 </button>
               </div>
@@ -227,15 +240,18 @@ export function Swap() {
               <div className="swap-out" aria-live="polite">
                 <span className="field-label">You get about</span>
                 <div className="swap-out-amount">
-                  <CoinLogo symbol={tokenOut} size={22} decorative />
+                  <TokenPick
+                    value={tokenOut}
+                    options={tradable.filter((t) => trades(t, tokenIn))}
+                    onChange={(t) => choose(tokenIn, t)}
+                    label="Token to get"
+                  />
                   {quoting ? (
                     <Spinner size={16} />
                   ) : quote ? (
-                    <strong>
-                      {displayAmount(quote.amountOut)} {tokenOut}
-                    </strong>
+                    <strong>{displayAmount(quote.amountOut)}</strong>
                   ) : (
-                    <span className="muted">– {tokenOut}</span>
+                    <span className="muted">–</span>
                   )}
                 </div>
                 {quote && <span className="muted small">{rateText(quote)}</span>}
@@ -295,7 +311,9 @@ export function Swap() {
               <div className="kv">
                 <span>Market price</span>
                 <span>
-                  1 XLM = {formatPrice(quote.prices.XLM)} · 1 USDC = {formatPrice(quote.prices.USDC)}
+                  {pairTokens(quote.pair)
+                    .map((t, i) => `1 ${t} = ${formatPrice(quote.prices[i])}`)
+                    .join(" · ")}
                 </span>
               </div>
               <div className="kv">
@@ -330,12 +348,13 @@ export function Swap() {
 
 /** Where the price comes from, and how fresh it is. */
 function PriceSource({ quote }: { quote: SwapQuoteResponse }) {
-  const updated = relativeTime(new Date(quote.priceUpdated.XLM * 1000).toISOString());
+  const each = pairTokens(quote.pair).map(
+    (t, i) => `1 ${t} = ${formatPrice(quote.prices[i])} (${relativeTime(new Date(quote.priceUpdated[i] * 1000).toISOString())})`,
+  );
   return (
     <p className="muted small price-source">
-      <Icon name="spark" size={14} /> Market price from Chainlink's on-chain price feed: 1 XLM = {formatPrice(quote.prices.XLM)},
-      1 USDC = {formatPrice(quote.prices.USDC)}. The XLM price was updated {updated}; the feed updates whenever a
-      price moves 0.5%, and at least once a day.
+      <Icon name="spark" size={14} /> Market price from Chainlink's on-chain price feed: {each.join(", ")}. The feed updates
+      whenever a price moves 0.5%, and at least once a day.
     </p>
   );
 }

@@ -6,6 +6,8 @@ import {
   authorizedInvocation,
   entryMatchesAction,
   openCall,
+  pairOf,
+  pairTokens,
   toBase64 as toBase64Key,
   type Action,
   AGENT_CONTEXT,
@@ -187,8 +189,10 @@ describe("swap checks", () => {
   const XLM_ID = StrKey.encodeContract(Buffer.alloc(32, 2));
   const USDC_ID = StrKey.encodeContract(Buffer.alloc(32, 3));
   const POOL = StrKey.encodeContract(Buffer.alloc(32, 5));
-  const ctx = { tokens: { XLM: XLM_ID, USDC: USDC_ID }, swap: POOL };
-  const swap: Action = { type: "swap", account: VAULT, tokenIn: "USDC", amountIn: "500", minOut: "200" };
+  const EURC_ID = StrKey.encodeContract(Buffer.alloc(32, 4));
+  const EURC_POOL = StrKey.encodeContract(Buffer.alloc(32, 6));
+  const ctx = { tokens: { XLM: XLM_ID, USDC: USDC_ID, EURC: EURC_ID }, pools: { "XLM/USDC": POOL, "EURC/XLM": EURC_POOL } };
+  const swap: Action = { type: "swap", account: VAULT, tokenIn: "USDC", tokenOut: "XLM", amountIn: "500", minOut: "200" };
 
   function entry(root: xdr.SorobanAuthorizedInvocation, signer = VAULT) {
     return new xdr.SorobanAuthorizationEntry({
@@ -226,14 +230,41 @@ describe("swap checks", () => {
     expect(entryMatchesAction(entry(authorizedInvocation(call)), swap, { tokens: ctx.tokens })).toBe(false);
   });
 
+  it("each pair has its own pool, whichever way the swap goes", () => {
+    const buy: Action = { type: "swap", account: VAULT, tokenIn: "XLM", tokenOut: "EURC", amountIn: "500", minOut: "80" };
+    const sell: Action = { ...buy, tokenIn: "EURC", tokenOut: "XLM" };
+    for (const [a, paid] of [[buy, XLM_ID], [sell, EURC_ID]] as const) {
+      const call = actionCall(a, ctx);
+      expect(call.contract).toBe(EURC_POOL);
+      expect(call.sub![0].contract).toBe(paid);
+      expect(entryMatchesAction(entry(authorizedInvocation(call)), a, ctx)).toBe(true);
+    }
+    // A swap for EURC never matches one at the other pool: that would pay out USDC.
+    expect(entryMatchesAction(entry(authorizedInvocation(actionCall({ ...buy, tokenOut: "USDC" }, ctx))), buy, ctx)).toBe(false);
+    // An order names its pool too.
+    const order: Action = { type: "placeOrder", account: VAULT, tokenIn: "XLM", tokenOut: "EURC", amountIn: "5", minOut: "1", expiresAt: 9 };
+    expect(scValToNative(actionCall(order, ctx).args[0])).toBe(EURC_POOL);
+    // No pool for the pair, or no such pair: nothing to sign.
+    expect(() => actionCall({ ...buy, tokenIn: "USDC" }, ctx)).toThrow();
+    expect(() => actionCall({ ...buy, tokenOut: "XLM" }, ctx)).toThrow();
+  });
+
+  it("names a pair the same way round, whichever token comes first", () => {
+    expect(pairOf("USDC", "EURC")).toBe("EURC/USDC");
+    expect(pairOf("EURC", "USDC")).toBe("EURC/USDC");
+    expect(pairOf("XLM", "EURC")).toBe("EURC/XLM");
+    expect(pairOf("XLM", "XLM")).toBeNull();
+    expect(pairTokens("EURC/XLM")).toEqual(["EURC", "XLM"]);
+  });
+
   it("a deposit approves only the tokens it puts in, into the pool", () => {
-    const both: Action = { type: "addLiquidity", account: VAULT, amountXlm: "70", amountUsdc: "30", minShares: "5" };
+    const both: Action = { type: "addLiquidity", account: VAULT, pair: "XLM/USDC", amountA: "70", amountB: "30", minShares: "5" };
     const call = actionCall(both, ctx);
     expect(call.fn).toBe("deposit");
     expect(call.sub!.map((c) => c.contract)).toEqual([XLM_ID, USDC_ID]);
     expect(entryMatchesAction(entry(authorizedInvocation(call)), both, ctx)).toBe(true);
     // A deposit of one token approves only that one.
-    const usdcOnly: Action = { ...both, amountXlm: "0" } as Action;
+    const usdcOnly: Action = { ...both, amountA: "0" } as Action;
     expect(actionCall(usdcOnly, ctx).sub!.map((c) => c.contract)).toEqual([USDC_ID]);
     expect(entryMatchesAction(entry(authorizedInvocation(call)), usdcOnly, ctx)).toBe(false);
     // A payment to someone other than the pool is refused.
@@ -243,7 +274,7 @@ describe("swap checks", () => {
   });
 
   it("a withdrawal approves nothing under it", () => {
-    const out: Action = { type: "removeLiquidity", account: VAULT, shares: "9", minXlm: "1", minUsdc: "0" };
+    const out: Action = { type: "removeLiquidity", account: VAULT, pair: "XLM/USDC", shares: "9", minA: "1", minB: "0" };
     const call = actionCall(out, ctx);
     expect(call.fn).toBe("withdraw");
     expect(call.sub ?? []).toHaveLength(0);

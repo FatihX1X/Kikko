@@ -317,10 +317,10 @@ function Reveal({ as: Tag = "div", className = "", children, delay = 0 }: { as?:
 
 const FEATURES: { icon: IconName; title: string; text: string; tag?: string }[] = [
   { icon: "key", title: "Quick start with a passkey", text: "Your fingerprint or face opens the vault. The 24 words are sealed for you and kept on the vault itself." },
-  { icon: "swap", title: "Swap at the market price", text: "XLM and USDC at Chainlink's price, minus 0.3%. Your balance, EURC included, is valued at it too." },
-  { icon: "receive", title: "Earn from the pool", text: "Add XLM and USDC and collect the swap fees. Your share counts in your balance; take it out any time.", tag: "New" },
+  { icon: "swap", title: "Swap at the market price", text: "XLM, USDC and EURC, any one for another, at Chainlink's price minus 0.3%. Your balance is valued at it too.", tag: "New" },
+  { icon: "receive", title: "Earn from the pools", text: "Add your coins to one of three pools and collect the swap fees. Your share counts in your balance; take it out any time.", tag: "New" },
   { icon: "clock", title: "Repeating payments", text: "Rent, an allowance, a subscription: sign once and it pays on schedule, within your daily limit." },
-  { icon: "refresh", title: "Price orders", text: "Sell XLM when it reaches your price. The funds stay in your vault until it does." },
+  { icon: "refresh", title: "Price orders", text: "Sell XLM or EURC once it reaches your price. The funds stay in your vault until it does." },
   { icon: "link", title: "Get paid with a link", text: "Send a link or a QR code with the amount filled in. Save the people you pay by name." },
   { icon: "lock", title: "A daily limit that waits", text: "Choose how much can leave in a day. Anything bigger waits, for example 24 hours, and you can cancel it." },
   { icon: "users", title: "Team treasury", text: "A shared account where, say, any 2 of 3 people must approve. Each signs with their own Kikko key." },

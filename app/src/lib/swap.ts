@@ -1,4 +1,22 @@
-import type { SwapQuoteResponse } from "@kikko/sdk";
+import { SWAP_PAIRS, type RelayerInfo, type SwapPair, type SwapQuoteResponse } from "@kikko/sdk";
+
+type Pools = Pick<RelayerInfo, "features" | "pools"> | null | undefined;
+
+/** The pairs this Kikko service has a swap pool for. */
+export function pairsOf(info: Pools): SwapPair[] {
+  return info?.features?.swap === true ? SWAP_PAIRS.filter((p) => Boolean(info.pools?.[p])) : [];
+}
+
+/** The addresses of those pools. */
+export function poolsOf(info: Pools): string[] {
+  return pairsOf(info).map((p) => info!.pools![p]!);
+}
+
+/** "EURC/XLM pool" for the address of one of our pools, null for any other. */
+export function poolName(info: Pools, address: string): string | null {
+  const pair = pairsOf(info).find((p) => info!.pools![p] === address);
+  return pair ? `${pair} pool` : null;
+}
 
 /** How far the price may move against the user before a swap is refused: 1%. */
 export const SLIPPAGE_BPS = 100;
@@ -57,12 +75,13 @@ interface ActivityLeg {
 }
 
 /**
- * What a transfer to or from the swap pool was, from the other legs of the
+ * What a transfer to or from one of the swap pools was, from the other legs of the
  * same transaction: one in and one out is a swap; only outs add liquidity and
  * only ins take it out. Null for anything that is not a pool transfer.
  */
-export function poolMove(item: ActivityLeg, all: ActivityLeg[], pool?: string): "swap" | "add" | "remove" | null {
-  if (!pool || item.counterparty !== pool || (item.kind !== "in" && item.kind !== "out")) return null;
+export function poolMove(item: ActivityLeg, all: ActivityLeg[], pools: readonly string[]): "swap" | "add" | "remove" | null {
+  const pool = item.counterparty;
+  if (!pool || !pools.includes(pool) || (item.kind !== "in" && item.kind !== "out")) return null;
   const legs = all.filter((a) => a.hash === item.hash && a.counterparty === pool);
   const ins = legs.some((a) => a.kind === "in");
   const outs = legs.some((a) => a.kind === "out");

@@ -6,6 +6,7 @@ import { RELAYER_URL, relayer } from "../lib/config";
 import { errorMessage, shortAddress } from "../lib/format";
 import { buildAddAgentAction, MAX_RECIPIENTS, parseLimits, PERIODS } from "../lib/agents";
 import { useContacts } from "../lib/contacts";
+import { poolsOf } from "../lib/swap";
 import { useMounted } from "../lib/useMounted";
 import { useOwnerAction } from "../lib/useOwnerAction";
 import { VaultUpdateNote } from "./AgentKeys";
@@ -90,11 +91,12 @@ export function Connect() {
       .catch((e) => mounted.current && setLoadError(errorMessage(e)));
   }, [req, mounted]);
 
-  const pool = info?.features?.swap && info.swap ? info.swap : null;
+  const pools = poolsOf(info);
+  const allowed = allowPool ? pools : [];
   const limits = parseLimits(limitText);
   const contactAddrs = useMemo(() => [...new Set(contacts.map((c) => c.address))], [contacts]);
-  const recipientsFit = contactAddrs.length > 0 && contactAddrs.length + (allowPool && pool ? 1 : 0) <= MAX_RECIPIENTS;
-  const recipients = onlyContacts && recipientsFit ? [...contactAddrs, ...(allowPool && pool ? [pool] : [])] : [];
+  const recipientsFit = contactAddrs.length > 0 && contactAddrs.length + allowed.length <= MAX_RECIPIENTS;
+  const recipients = onlyContacts && recipientsFit ? [...contactAddrs, ...allowed] : [];
   const sharedContacts = shareContacts ? Object.fromEntries(contacts.map((c) => [c.name, c.address])) : {};
 
   async function finish(key: string) {
@@ -282,10 +284,10 @@ export function Connect() {
                 </div>
 
                 <div className="stack-sm">
-                  {pool && (
+                  {pools.length > 0 && (
                     <label className="check-row">
                       <input type="checkbox" checked={allowPool} onChange={(e) => setAllowPool(e.target.checked)} disabled={busy} />
-                      <span>Let it swap and add to or take from the pool</span>
+                      <span>Let it swap and add to or take from the pools</span>
                     </label>
                   )}
                   <label className="check-row">
@@ -300,7 +302,7 @@ export function Connect() {
                       {!recipientsFit && (
                         <small className="muted">
                           {" "}
-                          ({contactAddrs.length === 0 ? "your address book is empty" : `works with up to ${MAX_RECIPIENTS - (allowPool && pool ? 1 : 0)} people`})
+                          ({contactAddrs.length === 0 ? "your address book is empty" : `works with up to ${MAX_RECIPIENTS - allowed.length} people`})
                         </small>
                       )}
                     </span>

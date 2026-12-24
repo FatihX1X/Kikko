@@ -97,14 +97,15 @@ export function createApp(relayer: Relayer, opts: { mcp?: McpOptions } = {}) {
   app.get(
     "/api/swap/quote",
     readLimit,
-    handle((req) => relayer.swapQuote(req.query.tokenIn, req.query.amountIn)),
+    handle((req) => relayer.swapQuote(req.query.tokenIn, req.query.tokenOut, req.query.amountIn)),
   );
   app.get("/api/prices", readLimit, handle(() => relayer.prices()));
-  app.get("/api/swap/pool", readLimit, handle((req) => relayer.swapPool(req.query.account)));
+  app.get("/api/swap/pool", readLimit, handle((req) => relayer.swapPool(req.query.pair, req.query.account)));
+  app.get("/api/swap/shares", readLimit, handle((req) => relayer.poolShares(req.query.account)));
   app.get(
     "/api/swap/deposit-quote",
     readLimit,
-    handle((req) => relayer.depositQuote(req.query.xlm, req.query.usdc)),
+    handle((req) => relayer.depositQuote(req.query.pair, req.query.a, req.query.b)),
   );
   app.get("/api/records/:document", readLimit, handle((req) => relayer.documentRecords(String(req.params.document))));
   app.post("/api/prepare", readLimit, handle((req) => relayer.prepare(req.body?.action)));

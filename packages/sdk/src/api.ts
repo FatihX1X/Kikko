@@ -8,9 +8,19 @@
 export const TOKEN_SYMBOLS = ["XLM", "USDC", "EURC"] as const;
 export type TokenSymbol = (typeof TOKEN_SYMBOLS)[number];
 
-/** The tokens the swap pool trades (token A is XLM, token B is USDC). */
-export const SWAP_TOKENS = ["XLM", "USDC"] as const;
-export type SwapToken = (typeof SWAP_TOKENS)[number];
+/** The pairs the swap pools trade, one pool each. The first token is the pool's token A. */
+export const SWAP_PAIRS = ["XLM/USDC", "EURC/USDC", "EURC/XLM"] as const;
+export type SwapPair = (typeof SWAP_PAIRS)[number];
+
+/** A pair's two tokens, in pool order. */
+export function pairTokens(pair: SwapPair): [TokenSymbol, TokenSymbol] {
+  return pair.split("/") as [TokenSymbol, TokenSymbol];
+}
+
+/** The pair that trades these two tokens, whichever way round; null when none does. */
+export function pairOf(a: TokenSymbol, b: TokenSymbol): SwapPair | null {
+  return SWAP_PAIRS.find((p) => p === `${a}/${b}` || p === `${b}/${a}`) ?? null;
+}
 
 /** Classic Stellar assets behind the tokens: code and issuer, null for XLM. */
 export interface TokenAsset {
@@ -33,8 +43,8 @@ export interface RelayerInfo {
   explorer: string;
   /** The signed-records registry, when deployed. */
   records?: string;
-  /** The XLM/USDC swap pool, when deployed. */
-  swap?: string;
+  /** The swap pool of each pair, when deployed. */
+  pools?: Partial<Record<SwapPair, string>>;
   /** Which optional contract features this deployment has. */
   features: RelayerFeatures;
   /**
@@ -51,7 +61,7 @@ export interface RelayerFeatures {
   treasury: boolean;
   /** The signed-records registry is deployed. */
   records: boolean;
-  /** The XLM/USDC swap pool is deployed. Missing on older relayers. */
+  /** The swap pools are deployed. Missing on older relayers. */
   swap?: boolean;
   /** Vault code has repeating payments and limit orders. Missing on older relayers. */
   plans?: boolean;
@@ -109,34 +119,37 @@ export type Action =
   | { type: "replaceSigner"; treasury: string; signer: string; publicKey: string }
   | { type: "setThreshold"; treasury: string; threshold: number }
   | {
-      /** Swap one token for the other in the Kikko pool, from a vault. */
+      /** Swap one token for another in the Kikko pool of that pair, from a vault. */
       type: "swap";
       account: string;
-      tokenIn: SwapToken;
+      tokenIn: TokenSymbol;
+      tokenOut: TokenSymbol;
       /** Stroops paid in, integer string. */
       amountIn: string;
-      /** Fewest stroops of the other token to accept; the swap fails below it. */
+      /** Fewest stroops of `tokenOut` to accept; the swap fails below it. */
       minOut: string;
     }
   | {
-      /** Add liquidity to the swap pool from a vault: either token or both. */
+      /** Add liquidity to a pair's swap pool from a vault: either token or both. */
       type: "addLiquidity";
       account: string;
-      /** Stroops, integer strings; one of them may be "0". */
-      amountXlm: string;
-      amountUsdc: string;
+      pair: SwapPair;
+      /** Stroops of the pair's first and second token, integer strings; one of them may be "0". */
+      amountA: string;
+      amountB: string;
       /** Fewest pool shares to accept; the deposit fails below it. */
       minShares: string;
     }
   | {
-      /** Take liquidity out of the swap pool to a vault. */
+      /** Take liquidity out of a pair's swap pool to a vault. */
       type: "removeLiquidity";
       account: string;
+      pair: SwapPair;
       /** Pool shares to give back, integer string. */
       shares: string;
-      /** Fewest stroops of each token to accept; the withdrawal fails below them. */
-      minXlm: string;
-      minUsdc: string;
+      /** Fewest stroops of the pair's first and second token to accept; the withdrawal fails below them. */
+      minA: string;
+      minB: string;
     }
   | {
       /**
@@ -244,13 +257,14 @@ export type Action =
   | { type: "cancelRecurring"; account: string; /** Integer string. */ id: string }
   | {
       /**
-       * A limit order: swap `amountIn` of `tokenIn` in the pool as soon as
-       * that returns at least `minOut`, until `expiresAt`. The funds stay in
-       * the vault until it fills.
+       * A limit order: swap `amountIn` of `tokenIn` for `tokenOut` in the
+       * pair's pool as soon as that returns at least `minOut`, until
+       * `expiresAt`. The funds stay in the vault until it fills.
        */
       type: "placeOrder";
       account: string;
-      tokenIn: SwapToken;
+      tokenIn: TokenSymbol;
+      tokenOut: TokenSymbol;
       /** Stroops, integer strings. */
       amountIn: string;
       minOut: string;
@@ -317,16 +331,26 @@ export interface LookupResponse {
   address: string | null;
 }
 
-/** A vault's part of the swap pool: its shares and what they would take out now, in stroops. */
+/** A vault's part of a swap pool. */
 export interface PoolShare {
+  pair: SwapPair;
+  /** Pool shares held, integer string. */
   shares: string;
-  XLM: string;
-  USDC: string;
+  /** What those shares take out right now, in stroops, in pair order. */
+  withdraw: [string, string];
+}
+
+/** The swap pools a vault has a part of. */
+export interface PoolSharesResponse {
+  shares: PoolShare[];
 }
 
 /** Vaults this key owns from earlier deployments, with what they still hold. */
 export interface LegacyVaultsResponse {
-  /** `earn` is left out when the vault has nothing in the swap pool, or it could not be read. */
+  /**
+   * `earn` is the vault's part of the XLM/USDC pool, the only one earlier
+   * vaults could use. Left out when it has none, or it could not be read.
+   */
   vaults: { address: string; balances: Record<TokenSymbol, string>; earn?: PoolShare }[];
 }
 
@@ -493,19 +517,20 @@ export interface DocumentRecordsResponse {
 }
 
 export interface SwapQuoteResponse {
-  tokenIn: SwapToken;
-  tokenOut: SwapToken;
+  pair: SwapPair;
+  tokenIn: TokenSymbol;
+  tokenOut: TokenSymbol;
   /** Stroops, integer strings. */
   amountIn: string;
   amountOut: string;
-  /** What the pool holds right now, in stroops. */
-  reserves: Record<SwapToken, string>;
+  /** What the pool holds right now, in stroops, in pair order. */
+  reserves: [string, string];
   /** Fee kept by the pool, in thousandths of the amount paid in. */
   feePerMille: number;
-  /** The price feed's USD price per whole token, times 10^18 (integer strings). */
-  prices: Record<SwapToken, string>;
-  /** When the feed produced each price, Unix seconds. */
-  priceUpdated: Record<SwapToken, number>;
+  /** The price feed's USD price per whole token, times 10^18 (integer strings), in pair order. */
+  prices: [string, string];
+  /** When the feed produced each price, Unix seconds, in pair order. */
+  priceUpdated: [number, number];
 }
 
 /** Market prices from the Chainlink price feed, for the tokens it covers. */
@@ -516,27 +541,22 @@ export interface PricesResponse {
   updated: Partial<Record<TokenSymbol, number>>;
 }
 
-/** The swap pool, and an account's part of it when one was asked for. */
+/** One pair's swap pool, and an account's part of it when one was asked for. */
 export interface SwapPoolResponse {
-  /** What the pool holds, in stroops. */
-  reserves: Record<SwapToken, string>;
+  pair: SwapPair;
+  /** What the pool holds, in stroops, in pair order. */
+  reserves: [string, string];
   /** All pool shares out, integer string. */
   totalShares: string;
-  /** The price feed's USD price per whole token, times 10^18 (integer strings). */
-  prices: Record<SwapToken, string>;
-  /** When the feed produced each price, Unix seconds. */
-  priceUpdated: Record<SwapToken, number>;
+  /** The price feed's USD price per whole token, times 10^18 (integer strings), in pair order. */
+  prices: [string, string];
+  /** When the feed produced each price, Unix seconds, in pair order. */
+  priceUpdated: [number, number];
   /** The pool stops trading on a price older than this, in seconds. */
   maxPriceAge: number;
   /** Fee on swaps and deposits, in thousandths. */
   feePerMille: number;
-  account?: {
-    address: string;
-    /** Pool shares held, integer string. */
-    shares: string;
-    /** What those shares take out right now, in stroops. */
-    withdraw: Record<SwapToken, string>;
-  };
+  account?: PoolShare & { address: string };
 }
 
 export interface DepositQuoteResponse {
@@ -636,8 +656,8 @@ export interface OrderInfo {
   /** Integer string. */
   id: string;
   pool: string;
-  tokenIn: SwapToken | null;
-  tokenOut: SwapToken | null;
+  tokenIn: TokenSymbol | null;
+  tokenOut: TokenSymbol | null;
   /** Stroops. */
   amountIn: string;
   minOut: string;

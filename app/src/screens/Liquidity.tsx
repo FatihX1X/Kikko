@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { toStroops, type SwapPoolResponse, type TokenSymbol, type SwapToken } from "@kikko/sdk";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { pairTokens, toStroops, type SwapPair, type SwapPoolResponse, type TokenSymbol } from "@kikko/sdk";
 import { CoinLogo } from "../components/CoinLogo";
 import { useApp } from "../state";
 import { Alert, BackLink, BusyPanel, Button, ExplorerLink, Field, Icon, Page, Spinner } from "../components/ui";
 import { relayer } from "../lib/config";
 import { displayAmount, errorMessage, normalizeAmount } from "../lib/format";
-import { formatPrice, formatUsd, percentOf, sharePercent, SLIPPAGE_BPS, usdValue } from "../lib/swap";
+import { formatPrice, formatUsd, pairsOf, percentOf, sharePercent, SLIPPAGE_BPS, usdValue } from "../lib/swap";
 import { useAccount } from "../lib/useAccount";
 import { useMounted } from "../lib/useMounted";
 import { useOwnerAction } from "../lib/useOwnerAction";
@@ -52,7 +52,13 @@ function parseOptional(input: string, balance: string | undefined, symbol: Token
   }
 }
 
-/** Anyone can add XLM, USDC or both to the swap pool and earn its fees. */
+type Two<T> = [T, T];
+
+/** "12 EURC and 5 USDC", leaving out nothings. */
+const amounts = (tokens: Two<TokenSymbol>, values: Two<bigint>) =>
+  tokens.flatMap((t, i) => (values[i] > 0n ? [`${displayAmount(values[i])} ${t}`] : [])).join(" and ");
+
+/** Anyone can add one or both of a pair's tokens to its swap pool and earn the fees. */
 export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
   const { session, info, go, offline, networkMismatch } = useApp();
   const address = session!.address;
@@ -60,34 +66,51 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
   const owner = useOwnerAction();
   const mounted = useMounted();
 
-  const [pool, setPool] = useState<SwapPoolResponse | null>(null);
+  const pairs = pairsOf(info);
+  const [pair, setPair] = useState<SwapPair>(pairs[0]);
+  const tokens = pairTokens(pair);
+  const [loaded, setPool] = useState<SwapPoolResponse | null>(null);
+  // Never show one pool's numbers under another's name while the next one loads.
+  const pool = loaded?.pair === pair ? loaded : null;
   const [poolError, setPoolError] = useState<string | null>(null);
-  const [xlm, setXlm] = useState("");
-  const [usdc, setUsdc] = useState("");
+  const [text, setText] = useState<Two<string>>(["", ""]);
   const [preview, setPreview] = useState<bigint | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [percent, setPercent] = useState(100);
   const [done, setDone] = useState<{ hash: string; what: string } | null>(null);
 
+  const wanted = useRef(pair);
+  wanted.current = pair;
   const load = useCallback(async () => {
     try {
-      const p = await relayer.swapPool(address);
-      if (mounted.current) {
+      const p = await relayer.swapPool(pair, address);
+      if (mounted.current && wanted.current === pair) {
         setPool(p);
         setPoolError(null);
       }
     } catch (e) {
-      if (mounted.current) setPoolError(errorMessage(e));
+      if (mounted.current && wanted.current === pair) setPoolError(errorMessage(e));
     }
-  }, [address, mounted]);
+  }, [address, mounted, pair]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const inXlm = useMemo(() => parseOptional(xlm, data?.balances.XLM, "XLM"), [xlm, data]);
-  const inUsdc = useMemo(() => parseOptional(usdc, data?.balances.USDC, "USDC"), [usdc, data]);
-  const depositing = !inXlm.error && !inUsdc.error && (inXlm.value > 0n || inUsdc.value > 0n);
+  const [inA, inB] = useMemo(
+    () => pairTokens(pair).map((t, i) => parseOptional(text[i], data?.balances[t], t)),
+    [text, data, pair],
+  );
+  const adding: Two<bigint> = [inA.value, inB.value];
+  const depositing = !inA.error && !inB.error && (inA.value > 0n || inB.value > 0n);
+
+  function choose(p: SwapPair) {
+    setPair(p);
+    setText(["", ""]);
+    setPercent(100);
+    setPoolError(null);
+    owner.reset();
+  }
 
   // Shares for the amounts entered, shortly after they stop changing.
   useEffect(() => {
@@ -97,7 +120,7 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
     let cancelled = false;
     const id = window.setTimeout(() => {
       relayer
-        .depositQuote(inXlm.value.toString(), inUsdc.value.toString())
+        .depositQuote(pair, inA.value.toString(), inB.value.toString())
         .then((q) => !cancelled && setPreview(BigInt(q.shares)))
         .catch((e) => !cancelled && setPreviewError(errorMessage(e)));
     }, 350);
@@ -105,16 +128,14 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [depositing, inXlm.value, inUsdc.value, offline]);
+  }, [depositing, pair, inA.value, inB.value, offline]);
 
-  const value = (amounts: Record<SwapToken, string | bigint>) =>
-    pool ? usdValue(amounts.XLM, pool.prices.XLM) + usdValue(amounts.USDC, pool.prices.USDC) : 0n;
+  const value = (v: Two<string | bigint>) => (pool ? usdValue(v[0], pool.prices[0]) + usdValue(v[1], pool.prices[1]) : 0n);
 
   const mine = pool?.account;
   const held = mine ? BigInt(mine.shares) : 0n;
   const outShares = percentOf(held, percent);
-  const outXlm = mine ? percentOf(mine.withdraw.XLM, percent) : 0n;
-  const outUsdc = mine ? percentOf(mine.withdraw.USDC, percent) : 0n;
+  const out: Two<bigint> = mine ? [percentOf(mine.withdraw[0], percent), percentOf(mine.withdraw[1], percent)] : [0n, 0n];
   const blocked = offline || networkMismatch || owner.busy;
 
   async function add() {
@@ -122,18 +143,14 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
     const res = await owner.run({
       type: "addLiquidity",
       account: address,
-      amountXlm: inXlm.value.toString(),
-      amountUsdc: inUsdc.value.toString(),
+      pair,
+      amountA: inA.value.toString(),
+      amountB: inB.value.toString(),
       minShares: floor(preview).toString(),
     });
     if (res && mounted.current) {
-      const parts = [
-        inXlm.value > 0n ? `${displayAmount(inXlm.value)} XLM` : "",
-        inUsdc.value > 0n ? `${displayAmount(inUsdc.value)} USDC` : "",
-      ].filter(Boolean);
-      setDone({ hash: res.hash, what: `Added ${parts.join(" and ")} to the pool` });
-      setXlm("");
-      setUsdc("");
+      setDone({ hash: res.hash, what: `Added ${amounts(tokens, adding)} to the ${pair} pool` });
+      setText(["", ""]);
       void refresh();
       void load();
     }
@@ -144,14 +161,15 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
     const res = await owner.run({
       type: "removeLiquidity",
       account: address,
+      pair,
       shares: outShares.toString(),
-      minXlm: floor(outXlm).toString(),
-      minUsdc: floor(outUsdc).toString(),
+      minA: floor(out[0]).toString(),
+      minB: floor(out[1]).toString(),
     });
     if (res && mounted.current) {
       setDone({
         hash: res.hash,
-        what: `Took about ${displayAmount(outXlm)} XLM and ${displayAmount(outUsdc)} USDC out of the pool`,
+        what: `Took about ${amounts(tokens, out)} out of the ${pair} pool`,
       });
       void refresh();
       void load();
@@ -200,10 +218,20 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
             <div className="panel-head">
               <h2>Provide liquidity</h2>
               <p className="muted">
-                Put XLM, USDC or both into the swap pool. Every swap pays the pool a 0.3% fee, which grows your
-                share. Take it out whenever you like.
+                Put one or both of a pair's tokens into its swap pool. Every swap pays the pool a 0.3% fee, which grows
+                your share. Take it out whenever you like.
               </p>
             </div>
+
+            {pairs.length > 1 && (
+              <div className="segmented" role="radiogroup" aria-label="Pool">
+                {pairs.map((p) => (
+                  <button key={p} type="button" role="radio" aria-checked={pair === p} className={pair === p ? "on" : ""} onClick={() => choose(p)}>
+                    {p}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {poolError && <Alert kind="error">{poolError}</Alert>}
             {!pool && !poolError && (
@@ -217,7 +245,7 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
                 <div className="kv">
                   <span>The pool holds</span>
                   <span>
-                    {displayAmount(pool.reserves.XLM, 2)} XLM · {displayAmount(pool.reserves.USDC, 2)} USDC
+                    {tokens.map((t, i) => `${displayAmount(pool.reserves[i], 2)} ${t}`).join(" · ")}
                   </span>
                 </div>
                 <div className="kv">
@@ -227,7 +255,7 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
                 <div className="kv">
                   <span>Market price</span>
                   <span>
-                    1 XLM = {formatPrice(pool.prices.XLM)} · 1 USDC = {formatPrice(pool.prices.USDC)}
+                    {tokens.map((t, i) => `1 ${t} = ${formatPrice(pool.prices[i])}`).join(" · ")}
                   </span>
                 </div>
                 <div className="kv">
@@ -250,42 +278,37 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
                 }}
               >
                 <h3>Add</h3>
-                <Field label="XLM" error={inXlm.error} hint={`Available: ${data ? displayAmount(data.balances.XLM) : "…"} XLM`}>
-                  <div className="input-with-btn">
-                    <span className="input-token">
-                      <CoinLogo symbol="XLM" size={20} decorative />
-                    </span>
-                    <input
-                      inputMode="decimal"
-                      value={xlm}
-                      onChange={(e) => setXlm(e.target.value)}
-                      placeholder="0.0"
-                      autoComplete="off"
-                      aria-label="XLM to add"
-                    />
-                  </div>
-                </Field>
-                <Field label="USDC" error={inUsdc.error} hint={`Available: ${data ? displayAmount(data.balances.USDC) : "…"} USDC`}>
-                  <div className="input-with-btn">
-                    <span className="input-token">
-                      <CoinLogo symbol="USDC" size={20} decorative />
-                    </span>
-                    <input
-                      inputMode="decimal"
-                      value={usdc}
-                      onChange={(e) => setUsdc(e.target.value)}
-                      placeholder="0.0"
-                      autoComplete="off"
-                      aria-label="USDC to add"
-                    />
-                  </div>
-                </Field>
+                {tokens.map((t, i) => (
+                  <Field
+                    key={t}
+                    label={t}
+                    error={[inA, inB][i].error}
+                    hint={`Available: ${data ? displayAmount(data.balances[t] ?? "0") : "…"} ${t}`}
+                  >
+                    <div className="input-with-btn">
+                      <span className="input-token">
+                        <CoinLogo symbol={t} size={20} decorative />
+                      </span>
+                      <input
+                        inputMode="decimal"
+                        value={text[i]}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setText(([a, b]) => (i === 0 ? [v, b] : [a, v]));
+                        }}
+                        placeholder="0.0"
+                        autoComplete="off"
+                        aria-label={`${t} to add`}
+                      />
+                    </div>
+                  </Field>
+                ))}
                 {depositing && (
                   <p className="muted small">
                     {preview === null && !previewError
                       ? "Working out your share…"
                       : preview !== null
-                        ? `Worth ${formatUsd(value({ XLM: inXlm.value, USDC: inUsdc.value }))}. You get ${sharePercent(
+                        ? `Worth ${formatUsd(value(adding))}. You get ${sharePercent(
                             preview,
                             BigInt(pool.totalShares) + preview,
                           )} of the pool, less the 0.3% fee that goes to the pool.`
@@ -323,8 +346,7 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
                   ))}
                 </div>
                 <p className="muted small">
-                  You get about {displayAmount(outXlm)} XLM and {displayAmount(outUsdc)} USDC (
-                  {formatUsd(value({ XLM: outXlm, USDC: outUsdc }))}), your share of what the pool holds now.
+                  You get about {amounts(tokens, out)} ({formatUsd(value(out))}), your share of what the pool holds now.
                 </p>
                 <Button type="submit" variant="ghost" block disabled={outShares <= 0n || blocked}>
                   <Icon name="shield" size={16} /> Sign &amp; take out
@@ -334,8 +356,8 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
 
             {owner.error && <Alert kind="error">{owner.error}</Alert>}
             <Alert kind="info" title="Good to know">
-              The pool trades at the market price from Chainlink's price feed. When the market moves faster than the feed updates,
-              traders can buy from the pool a little below the market, and providers carry that. Gasless, like
+              The pools trade at the market price from Chainlink's price feed. When the market moves faster than the feed updates,
+              traders can buy from a pool a little below the market, and providers carry that. Gasless, like
               everything in your vault.
             </Alert>
           </>

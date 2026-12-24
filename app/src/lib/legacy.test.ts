@@ -9,7 +9,7 @@ const NONE: VaultLimit = { limits: [], delay: 0, changing: false };
 const vault = (over: Partial<LegacyVault> = {}): LegacyVault => ({
   address: OLD,
   balances: { XLM: "100", USDC: "0", EURC: "7" },
-  earn: { shares: "500", XLM: "1000", USDC: "2000" },
+  earn: { pair: "XLM/USDC", shares: "500", withdraw: ["1000", "2000"] },
   ...over,
 });
 
@@ -38,7 +38,7 @@ describe("moving a vault from before an update", () => {
   it("counts a vault whose funds are all in the pool", () => {
     const empty = { XLM: "0", USDC: "0", EURC: "0" };
     expect(holdsAnything(vault({ balances: empty }))).toBe(true);
-    expect(holdsAnything(vault({ balances: empty, earn: { shares: "0", XLM: "0", USDC: "0" } }))).toBe(false);
+    expect(holdsAnything(vault({ balances: empty, earn: { pair: "XLM/USDC", shares: "0", withdraw: ["0", "0"] } }))).toBe(false);
     expect(holdsAnything(vault({ balances: empty, earn: undefined }))).toBe(false);
   });
 
@@ -47,12 +47,12 @@ describe("moving a vault from before an update", () => {
     const { s, ran } = steps([vault().balances, { XLM: "1090", USDC: "1995", EURC: "7" }]);
     expect(await moveLegacyVault(vault(), NEW, s)).toBe("done");
     expect(ran).toEqual([
-      [OLD, { type: "removeLiquidity", account: OLD, shares: "500", minXlm: "990", minUsdc: "1980" }],
+      [OLD, { type: "removeLiquidity", account: OLD, pair: "XLM/USDC", shares: "500", minA: "990", minB: "1980" }],
       [OLD, { type: "transfer", token: "XLM", from: OLD, to: NEW, amount: "1090" }],
       [OLD, { type: "transfer", token: "USDC", from: OLD, to: NEW, amount: "1995" }],
       [OLD, { type: "transfer", token: "EURC", from: OLD, to: NEW, amount: "7" }],
       // Only what came out of the pool goes back, not the coins that were beside it.
-      [NEW, { type: "addLiquidity", account: NEW, amountXlm: "990", amountUsdc: "1995", minShares: "396" }],
+      [NEW, { type: "addLiquidity", account: NEW, pair: "XLM/USDC", amountA: "990", amountB: "1995", minShares: "396" }],
     ]);
   });
 
