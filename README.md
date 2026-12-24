@@ -228,7 +228,7 @@ Being honest about the edges:
 
 - **Testnet only.** Nothing has been audited. Contract IDs above can change after a testnet reset.
 - **Repeating payments and price orders run within about a minute of being due**, not to the second. The database wakes the relayer's keeper every minute; if Kikko is down they wait, and anyone may trigger a due plan.
-- **The pools' liquidity is small** and comes from Kikko's own vault, so large swaps fail on slippage. The two EURC pools started with about 16 EURC each. Prices come from the Chainlink feed on testnet and trading stops if it is older than 25 hours.
+- **The pools' liquidity is small** and comes from Kikko's own vault, so large swaps fail on slippage. **We could not find enough EURC liquidity on testnet:** test EURC is scarce there, so the two EURC pools started with only about 16 EURC each. When trying EURC swaps, keep to a few EURC at a time; XLM/USDC has far more room. Prices come from the Chainlink feed on testnet and trading stops if it is older than 25 hours.
 - **With the one-link connector the relayer signs with Claude's agent key** (it is sealed in Claude's token and never stored). The vault's limits still hold, but if you want the key to stay on your computer, use the local MCP server, which runs from a clone (`node mcp/kikko-mcp.mjs`) and is not published as a package yet.
 - **Not everything is post-quantum.** Stellar itself still needs an Ed25519 account to pay for each transaction, and Kikko relies on validators, issuers and a price feed that use classical keys. See [What is post-quantum, and what is not](#what-is-post-quantum-and-what-is-not).
 - **The three admin keys start on one computer**, the one that deploys. They only protect what they should once each is kept in a different place.
