@@ -329,3 +329,20 @@ export function entryMatchesAction(
     return false;
   }
 }
+
+/**
+ * Throws unless a relayer asks for exactly one signature, for exactly this
+ * action. Two entries for the same action would be two approvals, each good
+ * for running it once, so more than one is refused too.
+ */
+export function assertEntriesMatch(
+  entries: readonly (xdr.SorobanAuthorizationEntry | string)[],
+  action: Action,
+  ctx: ActionContext,
+): void {
+  if (!Array.isArray(entries) || entries.length === 0) throw new Error("The relayer returned nothing to sign");
+  if (entries.length > 1) throw new Error("The relayer asked for more than one signature. Nothing was signed.");
+  if (!entryMatchesAction(entries[0], action, ctx)) {
+    throw new Error("What the relayer asked you to sign does not match your request. Nothing was signed.");
+  }
+}

@@ -151,11 +151,9 @@ export async function submitDirect(action: Action, opts: DirectOptions): Promise
   const first = await simulate(s, opts, Operation.invokeHostFunction({ func, auth: [] }));
   const entries = first.sim.result?.auth ?? [];
   if (entries.length === 0) throw new Error("This action needs no signature from the vault");
-  for (const e of entries) {
-    // Never sign anything but this action, and never a source-account entry.
-    if (entrySigner(e) !== vault || !entryMatchesAction(e, action, opts.ctx)) {
-      throw new Error("The network asked for an approval this action does not need. Nothing was signed");
-    }
+  // Never sign anything but this action, once, and never a source-account entry.
+  if (entries.length > 1 || entrySigner(entries[0]) !== vault || !entryMatchesAction(entries[0], action, opts.ctx)) {
+    throw new Error("The network asked for an approval this action does not need. Nothing was signed");
   }
 
   opts.onStage?.("sign");

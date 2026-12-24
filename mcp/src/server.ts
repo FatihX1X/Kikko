@@ -6,6 +6,7 @@ import {
   createX402Payment,
   encodeX402,
   fromStroops,
+  LostReplyError,
   readPaymentRequired,
   readSettlement,
   toStroops,
@@ -115,6 +116,8 @@ function fail(value: string) {
   return { content: [{ type: "text" as const, text: value }], isError: true };
 }
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** Says why something did not happen, or that nobody knows whether it did. */
+const notDone = (what: string, e: unknown) => fail(e instanceof LostReplyError ? message(e) : `${what}: ${message(e)}`);
 
 /** How long, in words, for a number of ledgers. */
 export function ledgersText(ledgers: number): string {
@@ -318,7 +321,7 @@ export function createServer(o: ServerOptions): McpServer {
           `${res.pending ? "Sent, waiting for confirmation" : "Paid"}: ${money(stroops, token)} to ${recipient}.\n${i.explorer}/tx/${res.hash}`,
         );
       } catch (e) {
-        return fail(`The payment did not go through: ${message(e)}`);
+        return notDone("The payment did not go through", e);
       }
     },
   );
@@ -464,7 +467,7 @@ export function createServer(o: ServerOptions): McpServer {
           `swapped ${money(stroops, tokenIn)} for about ${money(q.amountOut, q.tokenOut)} (at least ${money(minOut, q.tokenOut)}).`,
         );
       } catch (e) {
-        return fail(`The swap did not go through: ${message(e)}`);
+        return notDone("The swap did not go through", e);
       }
     },
   );
@@ -521,7 +524,7 @@ export function createServer(o: ServerOptions): McpServer {
           `added ${[ax > 0n ? money(ax, "XLM") : "", au > 0n ? money(au, "USDC") : ""].filter(Boolean).join(" and ")} to the pool for about ${q.shares} shares.`,
         );
       } catch (e) {
-        return fail(`Adding liquidity did not go through: ${message(e)}`);
+        return notDone("Adding liquidity did not go through", e);
       }
     },
   );
@@ -556,7 +559,7 @@ export function createServer(o: ServerOptions): McpServer {
           `took out ${shares} shares for about ${money(outX, "XLM")} and ${money(outU, "USDC")}.`,
         );
       } catch (e) {
-        return fail(`Taking liquidity out did not go through: ${message(e)}`);
+        return notDone("Taking liquidity out did not go through", e);
       }
     },
   );
@@ -627,7 +630,7 @@ export function createServer(o: ServerOptions): McpServer {
           `${money(stroops, token)} to ${recipient} every ${everyText(interval)}${times ? `, ${times} times` : " until stopped"}, starting ${new Date(firstAt * 1000).toISOString()}.`,
         );
       } catch (e) {
-        return fail(`The repeating payment was not set up: ${message(e)}`);
+        return notDone("The repeating payment was not set up", e);
       }
     },
   );
@@ -644,7 +647,7 @@ export function createServer(o: ServerOptions): McpServer {
       try {
         return await run({ type: "cancelRecurring", account: key.vault, id }, `repeating payment #${id} stopped.`);
       } catch (e) {
-        return fail(`It was not stopped: ${message(e)}`);
+        return notDone("It was not stopped", e);
       }
     },
   );
@@ -677,7 +680,7 @@ export function createServer(o: ServerOptions): McpServer {
           `order to ${side === "sell XLM" ? `sell ${money(stroops, "XLM")}` : `spend ${money(stroops, "USDC")} on XLM`} at ${fromStroops(p.toString())} USDC per XLM, open for ${days ?? 7} days.`,
         );
       } catch (e) {
-        return fail(`The order was not placed: ${message(e)}`);
+        return notDone("The order was not placed", e);
       }
     },
   );
@@ -694,7 +697,7 @@ export function createServer(o: ServerOptions): McpServer {
       try {
         return await run({ type: "cancelOrder", account: key.vault, id }, `price order #${id} cancelled.`);
       } catch (e) {
-        return fail(`It was not cancelled: ${message(e)}`);
+        return notDone("It was not cancelled", e);
       }
     },
   );
@@ -817,20 +820,30 @@ export function createServer(o: ServerOptions): McpServer {
           tokens: i.tokens,
           prepare: (a) => api.prepare(a),
         });
-        const paid = await fetchResource(u, {
-          method: "GET",
-          headers: { accept: "application/json, text/*;q=0.9, */*;q=0.5", [X402_HEADERS.payment]: encodeX402(payment) },
-        });
-        const settlement = readSettlement(paid);
         const price = money(choice.requirement.amount, choice.token);
+        const before = "Use kikko_recent_activity to see whether it was paid before trying again.";
+        let paid: Response;
+        try {
+          paid = await fetchResource(u, {
+            method: "GET",
+            headers: { accept: "application/json, text/*;q=0.9, */*;q=0.5", [X402_HEADERS.payment]: encodeX402(payment) },
+          });
+        } catch (e) {
+          // The signed payment has left: the link may have settled it.
+          return fail(`The payment of ${price} was sent, but the link did not answer (${message(e)}), so it may have been paid. ${before}`);
+        }
+        const settlement = readSettlement(paid);
         const tx = settlement?.transaction ? `\n${i.explorer}/tx/${settlement.transaction}` : "";
-        const body = shown(await readBody(paid));
+        const body = await readBody(paid).then(shown, () => "(The link's answer broke off.)");
         if (paid.ok) return text(`Paid ${price} to ${choice.requirement.payTo}.${tx}\n\n${body}`);
+        if (settlement?.success) {
+          return fail(`Paid ${price}, but the link then failed (HTTP ${paid.status}). Do not pay again; contact the site.${tx}`);
+        }
         if (settlement?.errorReason === "settlement_pending") {
           return fail(`The payment of ${price} was sent but is not confirmed yet; check it before trying again.${tx}`);
         }
         const reason = settlement?.errorMessage ?? settlement?.errorReason ?? `HTTP ${paid.status}`;
-        return fail(`The link did not accept the payment, so nothing was paid: ${reason}`);
+        return fail(`The link did not take the payment of ${price}: ${reason}. ${before}`);
       } catch (e) {
         return fail(`Nothing was paid: ${message(e)}`);
       }

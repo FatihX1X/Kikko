@@ -28,10 +28,33 @@ import type {
   TreasuryDeployResponse,
   TreasuryResponse,
 } from "./api.js";
+import { assertEntriesMatch, type ActionContext } from "./actions.js";
 import { prepareAgentSignatures, prepareSignatures, type TreasuryApproval } from "./auth.js";
 import { keyHash, toBase64, toHex, type PqKeypair } from "./keys.js";
 
+/**
+ * True when a failed request may still have reached the network (connection
+ * lost, gateway error, timeout). Signing again could then do the same thing twice.
+ */
+export function isLostReply(e: unknown): boolean {
+  if (e instanceof LostReplyError || e instanceof TypeError) return true;
+  const m = e instanceof Error ? e.message : typeof e === "string" ? e : "";
+  return /failed to fetch|networkerror|load failed|network request failed|fetch failed|econnrefused|\b(502|503|504)\b|request failed \(5\d\d\)|unreadable answer|bad gateway|service unavailable|gateway time-?out|timed? ?out|timeout|aborted/i.test(
+    m,
+  );
+}
+
+/** The signature went out, but no answer came back: the action may or may not have run. */
+export class LostReplyError extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super("It was signed and sent, but no answer came back, so it may have gone through. Check the vault's activity before trying again.", options);
+    this.name = "LostReplyError";
+  }
+}
+
 export class RelayerClient {
+  private known?: Promise<RelayerInfo>;
+
   constructor(private readonly baseUrl: string) {}
 
   private async request<T>(path: string, body?: unknown): Promise<T> {
@@ -40,8 +63,10 @@ export class RelayerClient {
       headers: body === undefined ? undefined : { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    const data = await res.json().catch(() => ({ error: res.statusText }));
-    if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
+    const data = await res.json().catch(() => null);
+    // A gateway answers in HTML: name the status, so callers can tell a lost reply from a refusal.
+    if (!res.ok) throw new Error((typeof data?.error === "string" && data.error) || `Request failed (${res.status})`);
+    if (data === null) throw new Error(`The relayer sent an unreadable answer (${res.status})`);
     return data as T;
   }
 
@@ -82,20 +107,43 @@ export class RelayerClient {
     return this.request<SubmitResponse>("/api/submit", { action, authEntries });
   }
 
+  /** Submits, and names a lost reply as one instead of as a failure. */
+  private async submitOnce(action: Action, signed: string[]): Promise<SubmitResponse> {
+    try {
+      return await this.submit(action, signed);
+    } catch (e) {
+      throw isLostReply(e) ? new LostReplyError({ cause: e }) : e;
+    }
+  }
+
+  /** The contract ids this relayer names, asked for once. */
+  private async context(): Promise<ActionContext> {
+    this.known ??= this.info().catch((e) => {
+      this.known = undefined;
+      throw e;
+    });
+    const { tokens, records, swap } = await this.known;
+    return { tokens, records, swap };
+  }
+
   /**
    * The full gasless flow: the relayer simulates the action, the wallet signs
-   * the authorization entries for `signer` with its ML-DSA key, and the
-   * relayer submits and pays for the transaction.
+   * the one authorization entry for `signer` with its ML-DSA key, and the
+   * relayer submits and pays for the transaction. The entry is checked first:
+   * anything but this action is refused unsigned. Pass `ctx` with contract
+   * ids you trust to check against those instead of the relayer's own.
    */
   async execute(
     action: Action,
     signer: string,
     keypair: PqKeypair,
     networkPassphrase: string,
+    ctx?: ActionContext,
   ): Promise<SubmitResponse> {
     const prep = await this.prepare(action);
+    assertEntriesMatch(prep.authEntries, action, ctx ?? (await this.context()));
     const signed = await prepareSignatures(prep, signer, keypair, networkPassphrase);
-    return this.submit(action, signed);
+    return this.submitOnce(action, signed);
   }
 
   /** Same gasless flow, signed by an agent key acting for `vault`. */
@@ -104,10 +152,12 @@ export class RelayerClient {
     vault: string,
     agent: PqKeypair,
     networkPassphrase: string,
+    ctx?: ActionContext,
   ): Promise<SubmitResponse> {
     const prep = await this.prepare(action);
+    assertEntriesMatch(prep.authEntries, action, ctx ?? (await this.context()));
     const signed = await prepareAgentSignatures(prep, vault, agent, networkPassphrase);
-    return this.submit(action, signed);
+    return this.submitOnce(action, signed);
   }
 
   /** The vault's agent keys with their limits and current spending. */

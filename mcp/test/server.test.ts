@@ -15,6 +15,7 @@ import {
   type AgentsResponse,
   type PaymentPayload,
   type PaymentRequired,
+  LostReplyError,
 } from "@kikko/sdk";
 import { createServer, everyText, leftToSpend, orderMinOut, resolveRecipient, type KikkoApi, type ResourceFetch } from "../src/server.js";
 
@@ -167,6 +168,14 @@ describe("Kikko MCP server", () => {
     expect(g.sent).toHaveLength(0);
   });
 
+  it("says a payment may have gone through when the answer is lost", async () => {
+    const lost: KikkoApi = { ...fakeApi().api, executeAsAgent: () => Promise.reject(new LostReplyError()) };
+    const r = await (await connect(lost)).call("kikko_send", { to: MOM, amount: "5", token: "USDC" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/may have gone through/);
+    expect(r.text).not.toMatch(/did not go through/);
+  });
+
   it("makes a payment link", async () => {
     const { call } = await connect(fakeApi().api);
     const r = await call("kikko_payment_link", { token: "EURC", amount: "5.50", note: "lunch" });
@@ -297,6 +306,26 @@ describe("x402", () => {
       const g = fakeApi({ recipients: [MOM] });
       expect((await (await connect(g.api, s.fetch)).call("kikko_x402_pay", { url: "https://shop.example/report", maxAmount: "1" })).isError).toBe(true);
       expect(s.payments).toHaveLength(0);
+    });
+
+    it("never says nothing was paid once the signed payment has left", async () => {
+      const after = (reply: () => Promise<Response>): ResourceFetch => async (url, init) =>
+        new Headers(init.headers).has(X402_HEADERS.payment) ? reply() : shop().fetch(url, init);
+      const pay = async (reply: () => Promise<Response>) =>
+        (await connect(fakeApi().api, after(reply))).call("kikko_x402_pay", { url: "https://shop.example/report", maxAmount: "0.05" });
+      const settled = { success: true, transaction: "ef".repeat(32), network: "stellar:testnet", payer: VAULT };
+
+      const lost = await pay(async () => {
+        throw new Error("The operation was aborted due to timeout");
+      });
+      expect(lost.isError).toBe(true);
+      expect(lost.text).toMatch(/may have been paid/);
+      const broken = await pay(async () => new Response("oops", { status: 500, headers: { [X402_HEADERS.response]: encodeX402(settled) } }));
+      expect(broken.text).toMatch(/Do not pay again/);
+      expect(broken.text).toContain("ef".repeat(32));
+      const silent = await pay(async () => new Response("oops", { status: 500 }));
+      expect(silent.text).toMatch(/kikko_recent_activity/);
+      for (const r of [lost, broken, silent]) expect(r.text).not.toMatch(/nothing was paid/i);
     });
 
     it("pays nothing for links that are free or not web links", async () => {

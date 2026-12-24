@@ -268,6 +268,28 @@ export interface X402FetchResult {
   required?: PaymentRequired;
 }
 
+/** Most of a 402 body that is read: a price list is a few hundred bytes. */
+const MAX_REQUIRED_BYTES = 64_000;
+
+/** Reads at most `max` bytes of a copy of the body; null when there is more. */
+async function smallBody(res: Response, max: number): Promise<string | null> {
+  const reader = res.clone().body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.length;
+    if (size > max) {
+      void reader.cancel().catch(() => undefined);
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 /** Reads the 402 body or header into a `PaymentRequired`. */
 export async function readPaymentRequired(res: Response): Promise<PaymentRequired | null> {
   const header = res.headers.get(X402_HEADERS.required);
@@ -279,7 +301,9 @@ export async function readPaymentRequired(res: Response): Promise<PaymentRequire
     }
   }
   try {
-    const body = (await res.clone().json()) as PaymentRequired;
+    const text = await smallBody(res, MAX_REQUIRED_BYTES);
+    if (!text) return null;
+    const body = JSON.parse(text) as PaymentRequired;
     return Array.isArray(body?.accepts) ? body : null;
   } catch {
     return null;
