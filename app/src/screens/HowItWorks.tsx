@@ -661,7 +661,7 @@ function Detailed() {
             <code>fill_order</code> is also open to anyone, and the vault checks the swap's result itself.
           </li>
           <li>
-            The relayer runs a keeper that triggers due payments and fillable orders. Plans can be cancelled at any
+            Every minute the relayer's keeper triggers due payments and fillable orders. Plans can be cancelled at any
             time, and plans made by an agent end when the agent expires or is revoked.
           </li>
         </ul>

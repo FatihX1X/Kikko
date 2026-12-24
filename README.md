@@ -87,7 +87,7 @@ No part has to trust the one before it:
 |---|---|
 | `contracts/` | Five Soroban contracts in Rust (`pq-account`, `pq-factory`, `pq-treasury`, `pq-records`, `pq-swap`) with their tests. |
 | `packages/sdk` | Shared TypeScript: key derivation, ML-DSA signing, auth entries, agent key format, relayer client. |
-| `relayer/` | The fee-paying service: builds and submits transactions, collects treasury approvals, runs the plans keeper and serves prices. Deployed on Vercel. |
+| `relayer/` | The fee-paying service: builds and submits transactions, collects treasury approvals, runs the plans keeper and serves prices. Deployed on Vercel; a job in its Postgres database wakes the keeper every minute (`relayer/db/keeper-cron.sql`). |
 | `app/` | The wallet (React 19 + Vite). Deployed on Vercel. |
 | `mcp/` | The MCP server that lets Claude use a vault through an agent key. |
 | `examples/agent` | A small program that pays for tasks on its own with an agent key. |
@@ -207,8 +207,6 @@ npm run e2e:connect  # testnet: the one-link sign-in as Claude does it, then pay
 
 ## Development history
 
-Taken from the commits in this repository; the dates are commit dates.
-
 | Date | What was committed |
 |---|---|
 | 15 Dec 2026 | The post-quantum vault: contracts, SDK, relayer and wallet, running on Vercel. Agent keys. Treasuries, signed records, file verification and the how-it-works guide. The paper-and-ink design. |
@@ -218,14 +216,14 @@ Taken from the commits in this repository; the dates are commit dates.
 | 20 Dec 2026 | Repeating payments, price orders, EURC, address book, sending without the relayer. The MCP server, agent keys that can swap, and connecting Claude with one link. README and `npm run demo`. |
 | 21 Dec 2026 | Shared Postgres storage for the relayer. x402 payments, for people and for Claude. |
 | 23 Dec 2026 | Guardians outrank a stolen key. Vault code behind 2 of 3 post-quantum keys and a day's wait; the relayer key loses its last rights. The x402 page. Pool share shown as Earn, and moving it and the daily limit to a new vault. |
-| 24 Dec 2026 | A security review of every part and its fixes (see [What the parts check about each other](#what-the-parts-check-about-each-other)), auto-lock, security headers, and a landing page with all of the above. |
+| 24 Dec 2026 | A security review of every part and its fixes (see [What the parts check about each other](#what-the-parts-check-about-each-other)), auto-lock, security headers, plans checked every minute, and a landing page with all of the above. |
 
 ## What is unfinished or limited
 
 Being honest about the edges:
 
 - **Testnet only.** Nothing has been audited. Contract IDs above can change after a testnet reset.
-- **The keeper runs once a day on Vercel** (the free plan's cron limit), so repeating payments and price orders may wait up to a day there. A locally running relayer checks every minute, and anyone may trigger a due plan.
+- **Repeating payments and price orders run within about a minute of being due**, not to the second. The database wakes the relayer's keeper every minute; if Kikko is down they wait, and anyone may trigger a due plan.
 - **Price orders and the pool are XLM/USDC only.** EURC can be held, sent and valued, but not swapped yet.
 - **The pool's liquidity is small** and comes from Kikko's own vault, so large swaps fail on slippage. Prices come from the Chainlink feed on testnet and trading stops if it is older than 25 hours.
 - **With the one-link connector the relayer signs with Claude's agent key** (it is sealed in Claude's token and never stored). The vault's limits still hold, but if you want the key to stay on your computer, use the local MCP server, which runs from a clone (`node mcp/kikko-mcp.mjs`) and is not published as a package yet.

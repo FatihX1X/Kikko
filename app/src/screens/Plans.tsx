@@ -250,7 +250,7 @@ export function Plans() {
 
         {plans?.supported && (
           <p className="muted small center">
-            Kikko checks plans regularly and whenever you open this page. Anyone may carry out a plan that is due, so it
+            Kikko checks plans every minute and whenever you open this page. Anyone may carry out a plan that is due, so it
             still runs if Kikko is slow; it can only ever do exactly what you signed.
           </p>
         )}
