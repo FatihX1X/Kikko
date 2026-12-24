@@ -17,6 +17,7 @@ import {
   keypairFromMnemonic,
   openPhrase,
   sealPhrase,
+  assertEntriesMatch,
   prepareSignatures,
   toBase64,
   toHex,
@@ -26,11 +27,12 @@ import {
 } from "@kikko/sdk";
 import { infoDisagrees, offlineInfo, pinInfo, relayer } from "./lib/config";
 import { isCurrentVault, offeredVaultCode, readOnChainKeyHash, verifyVaultOnChain } from "./lib/chainRead";
-import { signOwnerAction } from "./lib/signing";
+import { actionContext, signOwnerAction } from "./lib/signing";
 import { parseVerifyHash, VERIFY_HASH } from "./lib/verify";
 import { parsePayHash, type PayRequest, type PayRoute } from "./lib/payment";
 import { parseRecoverHash, type RecoverRoute } from "./lib/security";
 import { createPasskey, passkeySecret, passwordFromSecret, PasskeyError, type PasskeyUnlock } from "./lib/passkey";
+import { watchIdle } from "./lib/idle";
 import { errorMessage, isAmbiguousSubmitError, isNetworkError, nextPaint, sleep, withRetry } from "./lib/format";
 import {
   clearVault,
@@ -564,6 +566,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setScreen("home");
   }, [setSession]);
 
+  // An unlocked vault left alone locks itself, except in the middle of a key change.
+  const unlocked = session !== null;
+  useEffect(() => {
+    if (!unlocked) return;
+    return watchIdle(() => {
+      if (!busyRef.current) lock();
+    });
+  }, [unlocked, lock]);
+
   const forget = useCallback(() => {
     clearVault();
     setVault(null);
@@ -774,6 +785,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         let signed: string[];
         try {
           const prep = await relayer.prepare(action);
+          // Never sign what a relayer hands over unread: it must be this key change and nothing else.
+          assertEntriesMatch(prep.authEntries, action, actionContext(info));
           signed = await prepareSignatures(prep, signer.address, signer.keypair, info.networkPassphrase);
         } catch (e) {
           dropPending(); // nothing was signed or sent yet

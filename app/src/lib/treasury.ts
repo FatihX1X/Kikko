@@ -141,10 +141,9 @@ export function assertProposalSafe(p: Proposal, c: ProposalCheck): void {
     throw new Error("The proposal is not what you asked for. Nothing was signed.");
   }
   if (!Array.isArray(p.authEntries) || p.authEntries.length === 0) throw new Error("The proposal has nothing to sign");
-  for (const e of p.authEntries) {
-    if (!entryMatchesAction(e, p.action, c.ctx)) {
-      throw new Error("What the relayer asked you to sign does not match this proposal. Nothing was signed.");
-    }
+  // One entry is one run of the action; a second would be a second approval.
+  if (p.authEntries.length > 1 || !entryMatchesAction(p.authEntries[0], p.action, c.ctx)) {
+    throw new Error("What the relayer asked you to sign does not match this proposal. Nothing was signed.");
   }
   if (!Number.isInteger(p.validUntilLedger) || p.validUntilLedger <= 0) throw new Error("The proposal has no valid expiry");
   if (c.latestLedger !== undefined && p.validUntilLedger - c.latestLedger > MAX_VALIDITY_AHEAD) {

@@ -1,4 +1,4 @@
-import { fromStroops } from "@kikko/sdk";
+import { fromStroops, isLostReply } from "@kikko/sdk";
 
 export function shortAddress(address: string, head = 6, tail = 6): string {
   if (address.length <= head + tail + 1) return address;
@@ -80,11 +80,7 @@ export function normalizeAmount(input: string): string {
  * True when a failed submit may still have reached the network (connection lost,
  * gateway error, timeout). Signing again could then send the same action twice.
  */
-export function isAmbiguousSubmitError(e: unknown): boolean {
-  if (isNetworkError(e)) return true;
-  const m = e instanceof Error ? e.message : typeof e === "string" ? e : "";
-  return /\b(502|503|504)\b|bad gateway|service unavailable|gateway time-?out|timed? ?out|timeout|aborted/i.test(m);
-}
+export const isAmbiguousSubmitError = isLostReply;
 
 /** "3 minutes ago", "yesterday", or a date for anything older than a week. */
 export function relativeTime(iso: string, now = Date.now()): string {

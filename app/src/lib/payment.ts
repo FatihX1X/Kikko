@@ -65,10 +65,15 @@ export function parsePayHash(hash: string): PayRoute | null {
   if (!h.startsWith(PAY_PREFIX)) return null;
   const rest = h.slice(PAY_PREFIX.length);
   const [path, query = ""] = rest.split("?", 2);
-  const to = decodeURIComponent(path).trim().replace(/\/$/, "");
   const q = new URLSearchParams(query);
   const token = (q.get("token") ?? "XLM").toUpperCase() as TokenSymbol;
   const bad: PayRoute = { request: null, invalid: true };
+  let to: string;
+  try {
+    to = decodeURIComponent(path).trim().replace(/\/$/, "");
+  } catch {
+    return bad; // a stray "%"
+  }
   if (!isAddress(to) || !TOKENS.includes(token)) return bad;
   let amount: string | null = null;
   const rawAmount = q.get("amount");

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { keypairFromSeed, type Action, type RelayerInfo } from "@kikko/sdk";
-import { assertEntriesMatch, SentUnsure, signOwnerAction, type ActionRelayer } from "./signing";
+import { assertEntriesMatch, keypairFromSeed, type Action, type RelayerInfo } from "@kikko/sdk";
+import { SentUnsure, signOwnerAction, type ActionRelayer } from "./signing";
 import { CTX, entryFor, PASSPHRASE, TOKENS, VAULT } from "./entries.testutil";
 
 const info = {
@@ -24,6 +24,8 @@ describe("assertEntriesMatch", () => {
     expect(() => assertEntriesMatch([entryFor(other)], revoke, CTX)).toThrow(/does not match/);
     expect(() => assertEntriesMatch([entryFor(revoke, CTX, true)], revoke, CTX)).toThrow(/does not match/);
     expect(() => assertEntriesMatch([], revoke, CTX)).toThrow(/nothing to sign/);
+    // The same action twice is two approvals.
+    expect(() => assertEntriesMatch([entryFor(revoke), entryFor(revoke)], revoke, CTX)).toThrow(/more than one/);
   });
 });
 

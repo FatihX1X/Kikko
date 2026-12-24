@@ -56,8 +56,10 @@ export function pinInfo(i: RelayerInfo): RelayerInfo {
     usdcIssuer: PINNED.usdcIssuer,
     issuers: { ...PINNED.issuers },
     explorer: PINNED.explorer,
-    // The pool receives what you swap: never take its address from the relayer.
+    // The pool receives what you swap, and the registry is what you sign for:
+    // never take their addresses from the relayer.
     swap: PINNED.swap,
+    records: PINNED.records,
   };
 }
 

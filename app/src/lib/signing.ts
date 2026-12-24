@@ -1,6 +1,6 @@
-import { StrKey, xdr } from "@stellar/stellar-sdk";
+import { StrKey } from "@stellar/stellar-sdk";
 import {
-  entryMatchesAction,
+  assertEntriesMatch,
   prepareSignatures,
   type Action,
   type ActionContext,
@@ -29,23 +29,6 @@ const EXPIRED = /expir|stale/i;
 /** The contract ids the wallet checks actions against: always the pinned ones. */
 export function actionContext(info: RelayerInfo): ActionContext {
   return { tokens: info.tokens, records: info.records, swap: info.swap };
-}
-
-/**
- * Throws unless every entry is exactly the action's call for the right signer
- * with no nested calls beyond the action's own. Run this on anything a relayer hands over before signing.
- */
-export function assertEntriesMatch(
-  entries: (string | xdr.SorobanAuthorizationEntry)[],
-  action: Action,
-  ctx: ActionContext,
-): void {
-  if (entries.length === 0) throw new Error("The relayer returned nothing to sign");
-  for (const e of entries) {
-    if (!entryMatchesAction(e, action, ctx)) {
-      throw new Error("What the relayer asked you to sign does not match your request. Nothing was signed.");
-    }
-  }
 }
 
 export interface OwnerActionOptions {

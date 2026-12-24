@@ -21,11 +21,17 @@ function loadKit(): Promise<Kit> {
         modules: defaultModules({ filterBy: (m) => !walletUnsupported(m.productId, network) }),
         network,
         theme: {
-          ...types.SwkAppDarkTheme,
-          background: "#0e131b",
-          "background-secondary": "#131a24",
-          primary: "#6ef3c5",
-          "primary-foreground": "#04110c",
+          ...types.SwkAppLightTheme,
+          background: "#fbfcfa",
+          "background-secondary": "#f3f5f1",
+          "foreground-strong": "#1f2622",
+          foreground: "#1f2622",
+          "foreground-secondary": "#3a443e",
+          primary: "#1a6340",
+          "primary-foreground": "#f7faf7",
+          border: "#dde2db",
+          "border-radius": "6px",
+          "font-family": '"Zen Kaku Gothic New", system-ui, sans-serif',
         },
       });
       return StellarWalletsKit;

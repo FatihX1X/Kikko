@@ -22,6 +22,7 @@ import { useMounted } from "../lib/useMounted";
 import { RELAYER_URL } from "../lib/config";
 import { AgentKeys } from "./AgentKeys";
 import { useContacts, type Contact } from "../lib/contacts";
+import { IDLE_LOCK_MS } from "../lib/idle";
 
 type View = "main" | "phrase" | "rotate" | "agents" | "contacts" | "device" | "about";
 
@@ -240,12 +241,12 @@ function Contacts({ onBack }: { onBack: () => void }) {
 }
 
 function Device({ onBack }: { onBack: () => void }) {
-  const { lock, forget, session } = useApp();
+  const { lock, forget, session, vault } = useApp();
   const [confirmForget, setConfirmForget] = useState(false);
   return (
     <SubPage
       title="This device"
-      text="Locking clears your key from memory. You will need your password to unlock again."
+      text={`Locking clears your key from memory, and Kikko locks by itself after ${IDLE_LOCK_MS / 60_000} minutes without use. You will need your ${vault?.passkeyOnly ? "passkey" : "password"} to unlock again.`}
       onBack={onBack}
     >
       {session && (
@@ -267,8 +268,10 @@ function Device({ onBack }: { onBack: () => void }) {
       {confirmForget && (
         <div className="stack confirm-box">
           <Alert kind="warn" title="Remove the vault from this browser?">
-            The encrypted phrase is deleted from this device. Your funds remain on Stellar, and you can only
-            get back in with your 24-word recovery phrase.
+            The encrypted phrase is deleted from this device. Your funds remain on Stellar.{" "}
+            {vault?.passkeyOnly
+              ? "This vault was made with a passkey: you can only get back in with that passkey and the sealed copy on Stellar (see Security), with your trusted people, or with the 24 words if you wrote them down under Settings. Make sure you have one of these first."
+              : "You can only get back in with your 24-word recovery phrase, a passkey backup, or your trusted people."}
           </Alert>
           <div className="row">
             <Button variant="ghost" onClick={() => setConfirmForget(false)}>

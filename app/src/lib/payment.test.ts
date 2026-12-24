@@ -25,6 +25,8 @@ describe("payment links", () => {
     for (const bad of [
       "#/pay/",
       "#/pay/GABC?token=XLM",
+      "#/pay/%E0%A4%A",
+      `#/pay/${VAULT}%`,
       `#/pay/${VAULT}?token=BTC`,
       `#/pay/${VAULT}?amount=0`,
       `#/pay/${VAULT}?amount=-1`,

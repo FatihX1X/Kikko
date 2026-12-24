@@ -171,6 +171,53 @@ export async function verifyVaultOnChain(
   }
 }
 
+/** A treasury's rule and signers (hex ids), as its contract has them. */
+export interface TreasuryRule {
+  threshold: number;
+  signers: string[];
+}
+
+/**
+ * Reads a treasury's rule straight from the network and throws unless it is a
+ * Kikko treasury from our factory. With `expected`, its signers and rule must
+ * be exactly those: money sent to any other treasury would be someone else's.
+ */
+export async function verifyTreasuryOnChain(info: ChainTarget & Pick<RelayerInfo, "factory">, address: string, expected?: TreasuryRule): Promise<TreasuryRule> {
+  // A treasury made a moment ago can take a ledger to show up.
+  const read = async <T,>(fn: () => Promise<T>): Promise<T> => {
+    for (let i = 0; ; i++) {
+      try {
+        return await fn();
+      } catch (e) {
+        if (i >= 3) throw e;
+        await sleep(1500);
+      }
+    }
+  };
+  let known = false;
+  for (let i = 0; i < 4 && !known; i++) {
+    if (i > 0) await sleep(1500);
+    known = (await read(() => readContract(info, info.factory, "is_treasury", nativeToScVal(address, { type: "address" })))) === true;
+  }
+  if (!known) throw new Error("This address is not a Kikko treasury. Do not send anything to it.");
+  const [threshold, ids] = await Promise.all([
+    read(() => readContract(info, address, "threshold")),
+    read(() => readContract(info, address, "signers")),
+  ]);
+  if (!Array.isArray(ids)) throw new Error("The treasury sent an unexpected reply");
+  const rule = { threshold: Number(threshold), signers: ids.map((s) => toHex(new Uint8Array(s as Uint8Array))) };
+  if (expected && !sameRule(rule, expected)) {
+    throw new Error("The treasury that was made does not have the signers you asked for. Do not send anything to it.");
+  }
+  return rule;
+}
+
+/** The same threshold and the same signers, in any order. */
+export function sameRule(a: TreasuryRule, b: TreasuryRule): boolean {
+  const set = new Set(b.signers.map((s) => s.toLowerCase()));
+  return a.threshold === b.threshold && a.signers.length === b.signers.length && a.signers.every((s) => set.has(s.toLowerCase()));
+}
+
 /** Hex sha256 of the vault's current owner key, read directly from the network. */
 export async function readOnChainKeyHash(info: RelayerInfo, address: string): Promise<string> {
   const onChain = await readContract(info, address, "public_key");

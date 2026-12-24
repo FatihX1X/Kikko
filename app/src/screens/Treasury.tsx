@@ -27,6 +27,7 @@ import {
 import { displayAmount, errorMessage, nextPaint, relativeTime } from "../lib/format";
 import { describeAction, formatId } from "../lib/describe";
 import { relayer } from "../lib/config";
+import { verifyTreasuryOnChain } from "../lib/chainRead";
 import { useMounted } from "../lib/useMounted";
 import { actionContext } from "../lib/signing";
 import {
@@ -156,7 +157,7 @@ export function Treasury() {
 /* ------------------------------------------------------------------ */
 
 function CreateTreasury({ onCancel, onCreated }: { onCancel: () => void; onCreated: (address: string) => void }) {
-  const { session, offline, networkMismatch } = useApp();
+  const { session, info, offline, networkMismatch } = useApp();
   const mounted = useMounted();
   const [text, setText] = useState("");
   const [threshold, setThreshold] = useState(1);
@@ -169,12 +170,17 @@ function CreateTreasury({ onCancel, onCreated }: { onCancel: () => void; onCreat
   const effective = Math.min(Math.max(threshold, 1), total);
 
   async function create() {
-    if (inflight.current || parsed.error) return;
+    if (inflight.current || parsed.error || !info) return;
     inflight.current = true;
     setBusy(true);
     setError(null);
     try {
       const res = await relayer.deployTreasury(parsed.keys, effective);
+      // Never trust the service's answer: the treasury must exist on-chain with exactly these signers.
+      await verifyTreasuryOnChain(info, res.address, {
+        threshold: effective,
+        signers: parsed.keys.map((k) => toHex(keyHash(k))),
+      });
       if (mounted.current) onCreated(res.address);
     } catch (e) {
       if (mounted.current) setError(errorMessage(e));
@@ -269,6 +275,7 @@ function TreasuryView({ address, onBack }: { address: string; onBack: () => void
   const [actionError, setActionError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [workingId, setWorkingId] = useState<string | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
   const inflight = useRef(false);
   const busyAction = useRef(false);
 
@@ -295,6 +302,21 @@ function TreasuryView({ address, onBack }: { address: string; onBack: () => void
     }, POLL_MS);
     return () => window.clearInterval(id);
   }, [refresh]);
+
+  // The list comes from the service: check on Stellar that this is a Kikko treasury this key is part of.
+  useEffect(() => {
+    if (!info) return;
+    let cancelled = false;
+    verifyTreasuryOnChain(info, address)
+      .then((rule) => {
+        if (cancelled) return;
+        setCheckError(rule.signers.includes(myId) ? null : "Your key is not a signer of this treasury on Stellar. Do not send anything to it.");
+      })
+      .catch((e) => !cancelled && setCheckError(errorMessage(e)));
+    return () => {
+      cancelled = true;
+    };
+  }, [info, address, myId]);
 
   const signers = tr?.signers ?? [];
   const isSigner = signers.some((s) => s.toLowerCase() === myId);
@@ -358,9 +380,13 @@ function TreasuryView({ address, onBack }: { address: string; onBack: () => void
             <AddressChip address={address} />
             {info && <ExplorerLink href={`${info.explorer}/contract/${address}`}>Explorer</ExplorerLink>}
           </div>
-          <p className="muted small">
-            To add funds, send XLM, USDC or EURC to this address, for example from your vault's Send screen.
-          </p>
+          {checkError ? (
+            <Alert kind="error">{checkError}</Alert>
+          ) : (
+            <p className="muted small">
+              To add funds, send XLM, USDC or EURC to this address, for example from your vault's Send screen.
+            </p>
+          )}
           {!tr && !error && <Spinner size={18} />}
           {error && <Alert kind="error">{error}</Alert>}
           {tr && (
@@ -399,7 +425,7 @@ function TreasuryView({ address, onBack }: { address: string; onBack: () => void
                 </li>
               ))}
             </ul>
-            {!isSigner && <Alert kind="warn">Your key is not a signer of this treasury, so you can only look.</Alert>}
+            {!isSigner && !checkError && <Alert kind="warn">Your key is not a signer of this treasury, so you can only look.</Alert>}
           </section>
         )}
 
