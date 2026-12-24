@@ -152,7 +152,7 @@ function ReceiveCard({ address }: { address: string }) {
       <div className="receive-qr">{qr ? <img src={qr} width={104} height={104} alt="QR code of your vault address" /> : <Skeleton width={104} height={104} />}</div>
       <div className="receive-body">
         <strong>Get paid</strong>
-        <span className="muted small">Scan to send XLM or USDC to this vault.</span>
+        <span className="muted small">Scan to send XLM, USDC or EURC to this vault.</span>
         <div className="receive-actions">
           <CopyButton text={address} label="Copy address" />
           <button type="button" className="text-btn" onClick={() => go("receive")}>

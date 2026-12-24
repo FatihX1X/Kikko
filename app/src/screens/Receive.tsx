@@ -143,7 +143,7 @@ export function Receive() {
         </div>
         <div className="panel-head">
           <h2>Receive</h2>
-          <p className="muted">Share this address to receive XLM or USDC in your vault.</p>
+          <p className="muted">Share this address to receive XLM, USDC or EURC in your vault.</p>
         </div>
 
         <div className="qr-frame">

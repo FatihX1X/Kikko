@@ -276,7 +276,7 @@ const STATS: { to: number; suffix?: string; label: string }[] = [
 ];
 
 /* ------------------------------------------------------------------ */
-/* Below the fold: what a vault does, Claude, and why it is safe       */
+/* Below the fold: what a vault does, Claude, x402, theft, and trust   */
 /* ------------------------------------------------------------------ */
 
 /** Adds `in` to the element once it scrolls into view, for a soft rise. */
@@ -316,14 +316,32 @@ function Reveal({ as: Tag = "div", className = "", children, delay = 0 }: { as?:
 }
 
 const FEATURES: { icon: IconName; title: string; text: string; tag?: string }[] = [
-  { icon: "key", title: "Quick start with a passkey", text: "Your fingerprint or face opens the vault. The words are sealed for you and stored on your vault.", tag: "New" },
-  { icon: "swap", title: "Swap at the market price", text: "XLM and USDC at Chainlink's price, minus 0.3%. Balances, EURC included, are valued at it too." },
-  { icon: "clock", title: "Repeating payments", text: "Rent, allowance, a subscription: sign once and it pays on schedule, within your daily limit.", tag: "New" },
-  { icon: "refresh", title: "Price orders", text: "Sell XLM when it reaches your price. The funds stay in your vault until it does.", tag: "New" },
-  { icon: "globe", title: "Pay for a web page", text: "With x402 a page can ask for a few cents. Your vault signs that exact price and the page opens.", tag: "x402" },
-  { icon: "lock", title: "Waiting period", text: "Choose how much can leave in a day. Anything bigger waits, and you can cancel it." },
-  { icon: "users", title: "Trusted people and teams", text: "Friends can hand your vault to a new key if yours is lost or stolen. Teams share an N-of-M treasury." },
-  { icon: "wallet", title: "Works even if we don't", text: "Kikko pays your fees. If it ever goes down, withdraw by paying the fee yourself.", tag: "New" },
+  { icon: "key", title: "Quick start with a passkey", text: "Your fingerprint or face opens the vault. The 24 words are sealed for you and kept on the vault itself." },
+  { icon: "swap", title: "Swap at the market price", text: "XLM and USDC at Chainlink's price, minus 0.3%. Your balance, EURC included, is valued at it too." },
+  { icon: "receive", title: "Earn from the pool", text: "Add XLM and USDC and collect the swap fees. Your share counts in your balance; take it out any time.", tag: "New" },
+  { icon: "clock", title: "Repeating payments", text: "Rent, an allowance, a subscription: sign once and it pays on schedule, within your daily limit." },
+  { icon: "refresh", title: "Price orders", text: "Sell XLM when it reaches your price. The funds stay in your vault until it does." },
+  { icon: "link", title: "Get paid with a link", text: "Send a link or a QR code with the amount filled in. Save the people you pay by name." },
+  { icon: "lock", title: "A daily limit that waits", text: "Choose how much can leave in a day. Anything bigger waits, for example 24 hours, and you can cancel it." },
+  { icon: "users", title: "Team treasury", text: "A shared account where, say, any 2 of 3 people must approve. Each signs with their own Kikko key." },
+  { icon: "spark", title: "Keys for apps and agents", text: "Hand a program its own key with a spending limit, an end date and a list of who it may pay." },
+  { icon: "doc", title: "Signed records", text: "Sign a file from your vault. Anyone can check who signed it and when, without a wallet." },
+  { icon: "move", title: "Move in with everything", text: "Bring a regular Stellar account in one step, or an earlier vault with its pool share and daily limit.", tag: "New" },
+  { icon: "wallet", title: "Works even if we don't", text: "Kikko pays your fees. If it ever goes down, withdraw by paying the small fee yourself." },
+];
+
+/** What happens to a stolen key, in order. */
+const STOLEN: [icon: IconName, title: string, text: string][] = [
+  ["lock", "Your limit holds", "A thief with your key can take at most what you let out in a day. Raising that limit has to wait too."],
+  ["users", "Your people lock the vault", "Two or more people you trust agree on a new key from their own vaults. From then on the old key can do nothing, not even stop them."],
+  ["key", "You are back in", "After the waiting time your new key takes over. Same address, same funds, and every agent key is gone."],
+];
+
+/** What it takes to change the code vaults run on. */
+const UPDATE_RULES: [value: string, label: string][] = [
+  ["2 of 3", "post-quantum keys must agree on new vault code, and none of them is on a server."],
+  ["24 hours", "of public notice on Stellar before it can be offered. Nobody can shorten it."],
+  ["Your signature", "is still needed. A vault changes only when its owner signs for that exact version."],
 ];
 
 function Inside() {
@@ -372,7 +390,7 @@ function Inside() {
             <h2 id="claude-title">Talk to your vault. It still keeps the rules.</h2>
             <p>
               Paste one link into Claude, choose a daily limit in Kikko and press Allow. Then just ask: pay a friend,
-              swap, set up a weekly payment, sell when the price is right. Your vault checks every request on Stellar,
+              swap, set up a weekly payment, sell when the price is right, open a paid page. Your vault checks every request on Stellar,
               so Claude can never go past what you allowed.
             </p>
             <ul className="landing-claude-points">
@@ -381,6 +399,9 @@ function Inside() {
               </li>
               <li>
                 <Icon name="check" size={15} /> One link, nothing to install
+              </li>
+              <li>
+                <Icon name="check" size={15} /> Your limit, your list of people, your end date
               </li>
               <li>
                 <Icon name="check" size={15} /> Remove it with one click
@@ -398,41 +419,83 @@ function Inside() {
         </div>
       </section>
 
-      <section className="landing-section" aria-labelledby="x402-title">
-        <Reveal className="landing-cta">
-          <div>
-            <strong id="x402-title">x402: the web page asks, your vault pays, it opens.</strong>
-            <span className="muted"> See a real page answer “402 Payment Required” and pay it with a post-quantum signature.</span>
-          </div>
+      <section className="landing-section landing-split" aria-labelledby="x402-title">
+        <Reveal className="stack">
+          <span className="landing-kicker">03 · Pay the web</span>
+          <h2 id="x402-title">The page asks. Your vault pays. It opens.</h2>
+          <p className="muted">
+            With x402 a web page can ask for a few cents instead of a card or an account. Your vault signs that exact
+            price, once, and the signature lapses after about a minute. Claude can pay the same way, inside its limit.
+          </p>
           <div className="row">
             <Button onClick={() => go("x402")}>
-              <Icon name="globe" size={16} /> Try x402
+              <Icon name="globe" size={16} /> Try it on a real page
             </Button>
           </div>
         </Reveal>
+        <Reveal delay={120}>
+          <ol className="exchange" aria-label="How a page is paid with x402">
+            <li>
+              <span>GET /report</span>
+              <b className="exchange-ask">402 Payment Required</b>
+            </li>
+            <li>
+              <span>transfer(vault, page, 0.01 USDC)</span>
+              <b>ML-DSA-65</b>
+            </li>
+            <li>
+              <span>Stellar runs the vault's check</span>
+              <b>fee 0</b>
+            </li>
+            <li className="exchange-open">
+              <span>GET /report</span>
+              <b>200 OK</b>
+            </li>
+          </ol>
+        </Reveal>
       </section>
 
-      <section className="landing-section" aria-labelledby="safe-title">
+      <section className="landing-section landing-follow" aria-labelledby="stolen-title">
         <Reveal className="landing-head">
-          <span className="landing-kicker">03 · Why it is safe</span>
-          <h2 id="safe-title">You sign. Stellar checks. We only pay the fee.</h2>
+          <span className="landing-kicker">04 · If a key is stolen</span>
+          <h2 id="stolen-title">Someone has your key. They still don't get your vault.</h2>
+          <p className="muted">
+            In most wallets a leaked key is the end. Here the people you chose outrank it: turn on a daily limit, name
+            two or more trusted people, and a stolen key becomes a bad day instead of a lost account.
+          </p>
         </Reveal>
         <ol className="landing-steps">
-          {[
-            ["key", "Your browser signs", "Every action is signed with ML-DSA-65 (FIPS 204) on your device. The key never leaves it."],
-            ["shield", "Your vault verifies", "Stellar runs the vault's own check on chain. No signature, no movement, whoever asks."],
-            ["spark", "Kikko pays the fee", "Our service adds the network fee and sends it. It cannot change, fake or replay what you signed."],
-          ].map(([icon, title, text], i) => (
+          {STOLEN.map(([icon, title, text], i) => (
             <Reveal as="li" key={title} delay={i * 90}>
               <span className="landing-step-n">{i + 1}</span>
               <span className="landing-feature-icon">
-                <Icon name={icon as IconName} size={18} />
+                <Icon name={icon} size={18} />
               </span>
               <strong>{title}</strong>
               <p>{text}</p>
             </Reveal>
           ))}
         </ol>
+      </section>
+
+      <section className="landing-section landing-follow" aria-labelledby="safe-title">
+        <Reveal className="landing-head">
+          <span className="landing-kicker">05 · Why it is safe</span>
+          <h2 id="safe-title">You sign. Stellar checks. We only pay the fee.</h2>
+          <p className="muted">
+            Every action is signed on your device with ML-DSA-65 (FIPS 204), and the key never leaves it. Your vault
+            verifies that signature on chain, whoever sends it. Our service adds the network fee; it cannot change, fake
+            or replay what you signed.
+          </p>
+        </Reveal>
+        <dl className="landing-rules">
+          {UPDATE_RULES.map(([value, label], i) => (
+            <Reveal key={value} delay={i * 80}>
+              <dt>{value}</dt>
+              <dd>{label}</dd>
+            </Reveal>
+          ))}
+        </dl>
         <Reveal className="landing-cta">
           <div>
             <strong>Try it on the Stellar test network.</strong>

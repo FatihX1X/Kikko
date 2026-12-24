@@ -414,8 +414,8 @@ function Detailed() {
             your password into an <b>AES-256-GCM</b> key, all with the browser's WebCrypto.
           </li>
           <li>
-            The secret key exists only in memory while the vault is unlocked. Locking the vault, or closing the
-            tab, drops it.
+            The secret key exists only in memory while the vault is unlocked. Locking the vault, closing the tab,
+            or leaving it alone for 15 minutes drops it.
           </li>
           <li>
             Signing runs in the browser with an open-source JavaScript ML-DSA library. No server ever sees the
@@ -448,7 +448,7 @@ function Detailed() {
             The factory keeps an index <code>sha256(public key) → vault</code>, which is how a recovery phrase
             finds its vault again.
           </li>
-          <li>Vaults hold any Stellar asset contract; the app shows XLM and USDC.</li>
+          <li>Vaults hold any Stellar asset contract; the app shows XLM, USDC and EURC.</li>
         </ul>
       </Section>
 
