@@ -43,5 +43,9 @@
     "tsx": "^4.23.15",
     "typescript": "~5.9.3",
     "@types/node": "^22.10.0"
+  },
+  "overrides": {
+    "axios": "^1.23.0",
+    "es-toolkit": "^1.54.0"
   }
 }
