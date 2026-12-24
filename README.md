@@ -25,12 +25,15 @@ Every Stellar account today is protected by an Ed25519 key, and a large enough q
 | **Use it from Claude (MCP)** | Paste one link into Claude, press **Allow** in Kikko, done. 18 tools: balances, prices, history, send, payment links, swap, liquidity, repeating payments, price orders and x402 payments, all through an agent key with the limits you pick. A local MCP server is there too. |
 | **Pay for a web page (x402)** | A page answers `402 Payment Required` with a price, the vault signs that exact transfer with ML-DSA-65, and the page opens. Anyone can try it at `#/x402`; Claude does the same within its limits. The relayer includes the x402 facilitator, so any server can charge Kikko vaults. |
 | **Agent keys** | Separate ML-DSA keys with per-token limits per period, an allowed-recipient list, an expiry and revocation. They may transfer, swap, use the pool and run their own plans; every token that leaves is charged to the limit. |
-| **Swap at the Chainlink price** | `pq-swap`, an XLM/USDC pool priced by the Chainlink feed on Stellar (not by its reserves), 0.3% fee to liquidity providers. Balances (XLM, USDC, EURC) are valued at the same feed. |
+| **Swap at the Chainlink price** | `pq-swap`, an XLM/USDC pool priced by the Chainlink feed on Stellar (not by its reserves). Balances (XLM, USDC, EURC) are valued at the same feed. |
+| **Earn** | Add XLM and USDC to the pool and collect its 0.3% swap fee. Your share shows as **Earn** in the vault's balance and can be taken out any time. |
 | **Repeating payments and price orders** | Stored in the vault; signed once by the owner; anyone (the relayer's keeper) may trigger them when due, and the vault pays only what was signed. |
 | **Address book, payment links** | Pay saved contacts by name; share `#/pay/<vault>?token=USDC&amount=…` links. |
-| **Waiting period and recovery** | Daily limits with delayed, cancellable larger sends; trusted guardians can move the vault to a new key after a delay. Where two or more must agree, their agreement outranks a stolen owner key: the vault locks until the recovery ends, and replacing or removing guardians waits, so they have time to act. Key rotation keeps the same address. |
+| **Daily limit and waiting period** | Choose how much can leave in a day. A larger send waits, for example 24 hours, and can be cancelled until then. Raising the limit waits too. |
+| **Recovery that outranks a stolen key** | Trusted guardians can move the vault to a new key after a delay. Where two or more must agree, the vault locks as soon as they do and the old key can do nothing, not even stop them. Replacing or removing guardians waits, so they have time to act. Key rotation keeps the same address. |
 | **N-of-M treasury, signed records** | A shared account where any N of M ML-DSA keys approve; document hashes signed on chain and verifiable by anyone without a wallet. |
-| **Move an old account, withdraw without Kikko** | Move a classic `G…` account into a vault in one approval; if the Kikko service is ever down, withdraw by paying the fee from any Stellar account. |
+| **Move in with everything** | Move a classic `G…` account into a vault in one approval, or a vault from an earlier deployment together with its pool share and daily limit. |
+| **Withdraw without Kikko** | If the Kikko service is ever down, withdraw by paying the fee from any Stellar account. |
 
 The app explains all of this in plain words and in technical detail under **How it works** (`#/how`), and **Use with Claude** (`#/claude`) walks through the Claude setup.
 
@@ -57,6 +60,16 @@ From a terminal: `curl -i https://kikko-relayer.vercel.app/x402/demo` shows the 
 - An existing vault changes only when its owner signs **`upgrade(wasm_hash)`**, which names one exact version. The wallet also checks that hash against the ones it was built with, for updates and for new vaults.
 - **The relayer's key only pays fees.** Whoever stole it would get the XLM set aside for fees. Claude's tokens are sealed with a separate random secret (`CLAUDE_TOKEN_SECRET`).
 
+### What the parts check about each other
+
+No part has to trust the one before it:
+
+- **The wallet does not trust the relayer.** Before it signs, it checks that the transaction it was handed holds exactly one authorization, for exactly the action on screen, on the vault and contracts it was built with. A treasury is read from Stellar itself, not from the relayer's answer, before the wallet calls it one.
+- **The agent does not either.** Claude's connector and the local MCP server run the same check before the agent key signs.
+- **An answer that got lost is not called a failure.** If a signed payment was sent and no answer came back, the wallet and Claude say it may have gone through, so nobody pays twice.
+- **The relayer only pays for Kikko.** It takes a fixed list of actions, caps the fee it will pay, limits requests per address, and settles an x402 payment once. Addresses it is asked to fetch must be public ones, and it connects to the address it checked.
+- **The wallet locks itself** after 15 minutes without use, and the site is served with a strict content security policy that cannot be framed by other pages.
+
 ## Architecture
 
 ```
@@ -80,6 +93,7 @@ From a terminal: `curl -i https://kikko-relayer.vercel.app/x402/demo` shows the 
 | `examples/agent` | A small program that pays for tasks on its own with an agent key. |
 | `scripts/` | Deploy, release new vault code, the local demo and end-to-end checks against testnet. |
 | `deployments/testnet.json` | Contract IDs and settings the relayer and app read. |
+| `vercel.json` | The security headers the wallet is served with. |
 
 ## On Stellar testnet
 
@@ -190,6 +204,21 @@ npm run e2e:connect  # testnet: the one-link sign-in as Claude does it, then pay
 ```
 
 The `e2e` scripts need a relayer running (`npm run relayer` in another terminal). Contract tests need Rust with the `wasm32v1-none` target; building contracts needs the Stellar CLI (`npm run build:contracts`). To deploy your own copy: `npm run deploy:testnet`, then `npm run deploy:swap`; `npm run house:vault` makes the vault that x402 payments go to and that owns the pool's starting liquidity. New vault code: `npm run release -- propose`, wait a day, `npm run release -- finish` (`-- status` shows what is waiting). Deploying makes three admin key files in `.keys/`: keep each in a different place.
+
+## Development history
+
+Taken from the commits in this repository; the dates are commit dates.
+
+| Date | What was committed |
+|---|---|
+| 15 Dec 2026 | The post-quantum vault: contracts, SDK, relayer and wallet, running on Vercel. Agent keys. Treasuries, signed records, file verification and the how-it-works guide. The paper-and-ink design. |
+| 16 Dec 2026 | XLM/USDC swaps inside the vault, payment request links, choosing how much to move from an old account. |
+| 17 Dec 2026 | Swaps priced from an on-chain price feed, and a pool anyone can join. |
+| 18 Dec 2026 | Waiting period for large sends, recovery by trusted people, passkey unlock. New home, settings and welcome screens. |
+| 20 Dec 2026 | Repeating payments, price orders, EURC, address book, sending without the relayer. The MCP server, agent keys that can swap, and connecting Claude with one link. README and `npm run demo`. |
+| 21 Dec 2026 | Shared Postgres storage for the relayer. x402 payments, for people and for Claude. |
+| 23 Dec 2026 | Guardians outrank a stolen key. Vault code behind 2 of 3 post-quantum keys and a day's wait; the relayer key loses its last rights. The x402 page. Pool share shown as Earn, and moving it and the daily limit to a new vault. |
+| 24 Dec 2026 | A security review of every part and its fixes (see [What the parts check about each other](#what-the-parts-check-about-each-other)), auto-lock, security headers, and a landing page with all of the above. |
 
 ## What is unfinished or limited
 
