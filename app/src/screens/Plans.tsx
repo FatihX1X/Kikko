@@ -46,11 +46,15 @@ export function Plans() {
   }, [address, mounted]);
 
   useEffect(() => {
-    // Nudges the service to carry out anything that is due, then reads the list.
+    // Shows the list at once, and nudges the service to carry out anything that is due;
+    // that can take a while, so the list is read again only once something was done.
+    void load();
     relayer
       .runKeeper()
-      .catch(() => undefined)
-      .finally(() => void load());
+      .then(({ ran }) => {
+        if (ran > 0 && mounted.current) void load();
+      })
+      .catch(() => undefined);
     const id = window.setInterval(() => setTick((t) => t + 1), 30_000);
     return () => window.clearInterval(id);
   }, [load]);
