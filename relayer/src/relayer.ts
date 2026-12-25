@@ -138,8 +138,8 @@ export function localStores(factory: string, activityFile: string | null = null,
 /**
  * Sponsors Kikko account transactions. A relayer account is the transaction
  * source and pays the fees; it never signs anything on behalf of a vault.
- * Every request is checked against a small allowlist so the sponsor keys can
- * only be used for Kikko wallet actions.
+ * Every request is checked against a small allowlist, so the sponsor keys only
+ * pay for Kikko's own actions and for calls a Kikko vault has signed (apps.ts).
  */
 export class Relayer {
   readonly chain: Chain;
