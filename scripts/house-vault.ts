@@ -2,7 +2,8 @@
 // vault that the x402 demo is paid to and that holds the swap pools' first
 // liquidity. With SWAP_ADMIN_SECRET set, moves that liquidity, and any EURC,
 // over from the classic account that bought it, and puts the EURC in the two
-// EURC pools. Its recovery phrase is kept in
+// EURC pools. Moves the vault to the current vault code, as **Update vault** in
+// the wallet does. Its recovery phrase is kept in
 // relayer/.env.merchant (X402_MERCHANT_MNEMONIC), which git ignores.
 // Needs a relayer running (RELAYER_URL). Run it again after a redeploy.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -52,6 +53,12 @@ async function main() {
   console.log(`house vault ${vault}${created ? " (new)" : ""}`);
 
   const run = (action: Action) => client.execute(action, vault, owner, d.networkPassphrase);
+  const chain = new Chain(d.rpcUrl, d.networkPassphrase);
+  const code = await chain.contractWasmHash(vault);
+  if (code !== d.accountWasmHash) {
+    await run({ type: "upgradeVault", account: vault, wasmHash: d.accountWasmHash });
+    console.log(`updated its code from ${code.slice(0, 8)}… to ${(await chain.contractWasmHash(vault)).slice(0, 8)}…`);
+  }
   const holds = async () => {
     const { balances } = await client.account(vault);
     return (t: TokenSymbol) => BigInt(balances[t] ?? "0");
@@ -65,7 +72,6 @@ async function main() {
 
   const secret = process.env.SWAP_ADMIN_SECRET;
   if (secret && d.pools) {
-    const chain = new Chain(d.rpcUrl, d.networkPassphrase);
     const classic = Keypair.fromSecret(secret);
     const me = classic.publicKey();
     const move = async (token: TokenSymbol, amount: bigint) => {
