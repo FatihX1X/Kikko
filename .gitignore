@@ -9,4 +9,5 @@ target/
 .DS_Store
 contracts/**/test_snapshots/
 relayer/data/
+relayer/public/dapp/
 .keys/

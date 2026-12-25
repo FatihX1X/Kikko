@@ -3,8 +3,8 @@
 // Uses the contracts already deployed (deployments/testnet.json), so nothing is
 // compiled or deployed. On the first run it creates a fee-paying key in
 // relayer/.env (testnet only; friendbot funds it), then starts the relayer on
-// :8787 and the wallet on :5173 (the next free port if one is taken), pointed
-// at each other, and says when both can be used.
+// :8787, the wallet on :5173 and the example app on :5180 (the next free port
+// if one is taken), pointed at each other, and says when they can be used.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -73,6 +73,7 @@ const page = await fetch("http://localhost:5173/", { signal: AbortSignal.timeout
 if (page.includes("<title>Kikko")) quit("Kikko already runs: open http://localhost:5173, or stop it first to start it again.");
 const relayerUrl = `http://localhost:${await freePort(8787, "relayer")}`;
 const walletUrl = `http://localhost:${await freePort(5173, "wallet")}`;
+const dappUrl = `http://localhost:${await freePort(5180, "example app")}/dapp/`;
 
 const children = [];
 let stopping = false;
@@ -110,7 +111,9 @@ start("relayer", "relayer", ["--env-file-if-exists=.env", "--import", "tsx", "sr
   PORT: new URL(relayerUrl).port,
   KIKKO_APP_URL: walletUrl,
 });
-start("wallet", "app", [vite, "--port", new URL(walletUrl).port, "--strictPort", "--logLevel", "warn"], { VITE_RELAYER_URL: relayerUrl });
+const serve = (url) => [vite, "--port", new URL(url).port, "--strictPort", "--logLevel", "warn"];
+start("wallet", "app", serve(walletUrl), { VITE_RELAYER_URL: relayerUrl, VITE_DEMO_APP_URL: dappUrl });
+start("example", "examples/dapp", serve(dappUrl), { VITE_WALLET_URL: walletUrl });
 
 console.log(`[demo] starting…${firstRun ? " The first start funds the fee payers and takes up to a minute." : ""}`);
 const answers = (url) => fetch(url, { signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false);
@@ -118,6 +121,6 @@ const slow = setTimeout(
   () => console.log("[demo] still starting: Stellar's testnet (soroban-testnet.stellar.org, friendbot.stellar.org) is slow or out of reach"),
   90_000,
 );
-while (!stopping && !((await answers(`${relayerUrl}/api/info`)) && (await answers(walletUrl)))) await new Promise((r) => setTimeout(r, 500));
+while (!stopping && !((await answers(`${relayerUrl}/api/info`)) && (await answers(walletUrl)) && (await answers(dappUrl)))) await new Promise((r) => setTimeout(r, 500));
 clearTimeout(slow);
-if (!stopping) console.log(`\n[demo] Kikko is ready: open ${walletUrl}\n[demo] relayer: ${relayerUrl}  ·  Ctrl+C stops both\n`);
+if (!stopping) console.log(`\n[demo] Kikko is ready: open ${walletUrl}\n[demo] example app: ${dappUrl}\n[demo] relayer: ${relayerUrl}  ·  Ctrl+C stops all\n`);

@@ -1,0 +1,154 @@
+/* A page of its own, on purpose: nothing here comes from the wallet. */
+:root {
+  color-scheme: light;
+  --ink: #17191c;
+  --soft: #5c6167;
+  --rule: #17191c;
+  --mark: #ffd84a;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #fff;
+  color: var(--ink);
+  font: 16px/1.6 "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+main {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 56px 24px 40px;
+}
+.where {
+  margin: 0 0 20px;
+  color: var(--soft);
+  font-size: 14px;
+}
+h1 {
+  margin: 0 0 14px;
+  max-width: 18ch;
+  font-size: 32px;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+h2 {
+  margin: 0;
+  font-size: 17px;
+}
+p {
+  margin: 0;
+  max-width: 60ch;
+}
+code {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.9em;
+}
+.account {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  margin-top: 26px;
+}
+button {
+  min-width: 148px;
+  padding: 11px 16px;
+  border: 1.5px solid var(--rule);
+  border-radius: 0;
+  background: var(--mark);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+button:hover:not(:disabled) {
+  background: var(--ink);
+  color: #fff;
+}
+button:focus-visible {
+  outline: 3px solid var(--mark);
+  outline-offset: 2px;
+}
+button:disabled {
+  border-color: #c9ccd0;
+  background: #f2f3f4;
+  color: #7a7f85;
+  cursor: default;
+}
+button.plain {
+  min-width: 0;
+  padding: 4px 8px;
+  border: 0;
+  background: none;
+  font-weight: 400;
+  text-decoration: underline;
+}
+button.plain:hover {
+  background: none;
+  color: var(--soft);
+}
+.notice {
+  margin-top: 14px;
+  padding-left: 12px;
+  border-left: 4px solid var(--mark);
+}
+ol {
+  margin: 44px 0 0;
+  padding: 0;
+  list-style: none;
+  border-bottom: 1.5px solid var(--rule);
+}
+ol li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 22px 0;
+  border-top: 1.5px solid var(--rule);
+}
+ol li p {
+  color: var(--soft);
+}
+ol button {
+  flex: none;
+}
+section {
+  margin-top: 40px;
+}
+#log {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+#log li {
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+#log li + li {
+  border-top: 1px solid #e2e4e6;
+}
+#log .empty,
+#log time {
+  color: var(--soft);
+}
+#log time {
+  margin-right: 10px;
+  font-variant-numeric: tabular-nums;
+}
+a {
+  color: inherit;
+}
+footer {
+  margin-top: 48px;
+  font-size: 14px;
+}
+@media (max-width: 560px) {
+  main {
+    padding-top: 32px;
+  }
+  ol li {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+}

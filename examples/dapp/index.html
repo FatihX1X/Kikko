@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Example app for Kikko</title>
+    <meta name="description" content="A separate site that uses a Kikko vault through connect.js." />
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <p class="where">Example app · Stellar testnet</p>
+        <h1>A site that knows nothing about your keys</h1>
+        <p>
+          This is not Kikko. It is another site that builds ordinary contract calls and asks your Kikko vault to approve
+          them. Everything it needs from Kikko is one file, <code>connect.js</code>.
+        </p>
+        <div class="account">
+          <button id="connect" type="button" disabled>Connect Kikko</button>
+          <span id="who" hidden><code id="address"></code> <button id="leave" type="button" class="plain">Disconnect</button></span>
+        </div>
+        <p id="notice" class="notice" hidden></p>
+      </header>
+
+      <ol id="tries">
+        <li>
+          <div>
+            <h2>Send a tip</h2>
+            <p>One transfer of 1 test XLM. The simplest thing a vault can approve.</p>
+          </div>
+          <button type="button" data-try="tip" disabled>Tip 1 XLM</button>
+        </li>
+        <li>
+          <div>
+            <h2>Swap in a pool</h2>
+            <p>
+              A call to a pool contract, which takes 10 XLM from the vault and pays USDC back. The vault approves both calls
+              together, or neither.
+            </p>
+          </div>
+          <button type="button" data-try="swap" disabled>Swap 10 XLM</button>
+        </li>
+        <li>
+          <div>
+            <h2>Try to take over the vault</h2>
+            <p>A site that turned bad asks for a key of its own on your vault. Kikko should not even offer to sign it.</p>
+          </div>
+          <button type="button" data-try="takeover" disabled>Ask for a key</button>
+        </li>
+      </ol>
+
+      <section aria-labelledby="log-title">
+        <h2 id="log-title">What the site got back</h2>
+        <ul id="log" aria-live="polite">
+          <li class="empty">Nothing yet.</li>
+        </ul>
+      </section>
+
+      <footer>
+        <a href="https://github.com/FatihX1X/Kikko/tree/main/examples/dapp">Source of this page</a>
+      </footer>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
