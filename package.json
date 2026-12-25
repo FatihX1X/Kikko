@@ -2,6 +2,9 @@
   "name": "kikko",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.9"
+  },
   "workspaces": [
     "packages/sdk",
     "relayer",
@@ -12,10 +15,10 @@
     "build:contracts": "cd contracts && stellar contract build --optimize=false",
     "build:moving": "node scripts/build-moving.mjs",
     "legacy:code": "node --env-file=relayer/.env --import tsx scripts/legacy-code.ts",
-    "test:contracts": "cd contracts && cargo test && cargo test -p pq-account --features moving --target-dir target/moving",
+    "test:contracts": "node scripts/test-contracts.mjs",
     "test:sdk": "npm test -w @kikko/sdk",
     "test:relayer": "npm test -w @kikko/relayer",
-    "test": "npm run test:sdk && npm run test:relayer && npm run test:app && npm run test:agent && npm run test:mcp && npm run test:contracts",
+    "test": "npm run test:sdk && npm run test:relayer && npm run test:app && npm run test:agent && npm run test:mcp && npm run test:contracts -- --if-rust",
     "deploy:testnet": "node --env-file-if-exists=relayer/.env --import tsx scripts/deploy-testnet.ts",
     "deploy:swap": "node --env-file-if-exists=relayer/.env --import tsx scripts/deploy-swap.ts",
     "e2e": "node --import tsx scripts/e2e-testnet.ts",
