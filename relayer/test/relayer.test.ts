@@ -154,23 +154,30 @@ describe("Chain.simulate", () => {
       .addOperation(Operation.bumpSequence({ bumpTo: "0" }))
       .setTimeout(60)
       .build();
-  function answering(...answers: object[]) {
+  /** An RPC that gives these answers in turn; a thrown one is a JSON-RPC error, as the SDK passes it on. */
+  function answering(...answers: { thrown?: unknown; error?: string; minResourceFee?: string; transactionData?: object }[]) {
     const chain = new Chain("https://example.invalid", passphrase);
     let asked = 0;
-    Object.assign(chain, { server: { simulateTransaction: async () => answers[Math.min(asked++, answers.length - 1)] } });
+    const simulateTransaction = async () => {
+      const a = answers[Math.min(asked++, answers.length - 1)];
+      if (a.thrown) throw a.thrown;
+      return a;
+    };
+    Object.assign(chain, { server: { simulateTransaction } });
     return { chain, asked: () => asked };
   }
   const crowded = { error: "preflight queue full; retry later" };
+  const crowdedThrown = { thrown: { code: -32603, message: "preflight queue full; retry later" } };
 
   it("asks again when the RPC is crowded", async () => {
     const good = { transactionData: {}, minResourceFee: "1" };
-    const { chain, asked } = answering(crowded, crowded, good);
+    const { chain, asked } = answering(crowded, crowdedThrown, { thrown: new Error(crowded.error) }, good);
     await expect(chain.simulate(tx())).resolves.toBe(good);
-    expect(asked()).toBe(3);
+    expect(asked()).toBe(4);
   });
 
   it("says the network is busy when it stays crowded, not that the action was refused", async () => {
-    const { chain } = answering(crowded);
+    const { chain } = answering(crowdedThrown);
     const e = await chain.simulate(tx()).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(RetryableError);
     expect((e as Error).message).toMatch(/busy/);
@@ -180,6 +187,9 @@ describe("Chain.simulate", () => {
     const { chain, asked } = answering({ error: "HostError: Error(Contract, #10)" });
     await expect(chain.simulate(tx())).rejects.toThrow("Insufficient balance");
     expect(asked()).toBe(1);
+    const down = answering({ thrown: new Error("certificate has expired") });
+    await expect(down.chain.simulate(tx())).rejects.toThrow("certificate has expired");
+    expect(down.asked()).toBe(1);
   });
 });
 

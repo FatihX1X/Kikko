@@ -12,6 +12,7 @@ import {
   xdr,
   type Transaction,
 } from "@stellar/stellar-sdk";
+import { RPC_CROWDED, simulateTransaction } from "@kikko/sdk";
 
 // Upper bound on what the relayer pays for one transaction: 3 XLM. A Kikko
 // send costs about 0.002 XLM; creating a treasury, the most expensive action,
@@ -79,19 +80,17 @@ export class Chain {
   }
 
   async simulate(tx: Transaction) {
-    for (let attempt = 0; ; attempt++) {
-      let sim: rpc.Api.SimulateTransactionResponse;
-      try {
-        sim = await this.server.simulateTransaction(tx);
-      } catch (e) {
-        throw rpcError(e);
-      }
-      if (!rpc.Api.isSimulationError(sim)) return sim as rpc.Api.SimulateTransactionSuccessResponse;
-      // A crowded RPC answers like this too: it says nothing about the transaction.
-      if (!/queue full/i.test(sim.error)) throw new RejectedError(simulationMessage(sim.error, sim.events));
-      if (attempt >= 3) throw new RetryableError(NETWORK_BUSY);
-      await sleep(400 * 2 ** attempt);
+    let sim: rpc.Api.SimulateTransactionResponse;
+    try {
+      sim = await simulateTransaction(this.server, tx);
+    } catch (e) {
+      throw rpcError(e);
     }
+    if (rpc.Api.isSimulationError(sim)) {
+      if (RPC_CROWDED.test(sim.error)) throw new RetryableError(NETWORK_BUSY);
+      throw new RejectedError(simulationMessage(sim.error, sim.events));
+    }
+    return sim as rpc.Api.SimulateTransactionSuccessResponse;
   }
 
   /**
@@ -307,7 +306,7 @@ export class PayerError extends Error {}
 
 function rpcError(e: unknown): Error {
   const message = e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e);
-  if (/processing limit|429|50[234]|timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up|network error/i.test(message)) {
+  if (RPC_CROWDED.test(message) || /429|50[234]|timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up|network error/i.test(message)) {
     return new RetryableError(NETWORK_BUSY);
   }
   return e instanceof Error ? e : new Error(message);

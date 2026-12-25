@@ -8,7 +8,7 @@ import {
   scValToNative,
   type xdr,
 } from "@stellar/stellar-sdk";
-import { keyHash, toHex } from "@kikko/sdk";
+import { keyHash, simulateTransaction, toHex } from "@kikko/sdk";
 import type { VaultLimit } from "./legacy";
 import { PINNED } from "./config";
 import { sleep } from "./format";
@@ -33,7 +33,7 @@ export async function readTokenBalance(
     .addOperation(new Contract(tokenContract).call("balance", nativeToScVal(holder, { type: "address" })))
     .setTimeout(30)
     .build();
-  const sim = await server.simulateTransaction(tx);
+  const sim = await simulateTransaction(server, tx);
   if (rpc.Api.isSimulationError(sim)) throw new Error(`Could not read the balance: ${sim.error}`);
   const retval = sim.result?.retval;
   if (!retval) throw new Error("Could not read the balance");
@@ -68,7 +68,7 @@ export async function readContract(
     .addOperation(new Contract(contract).call(fn, ...args))
     .setTimeout(30)
     .build();
-  const sim = await server.simulateTransaction(tx);
+  const sim = await simulateTransaction(server, tx);
   if (rpc.Api.isSimulationError(sim)) throw new Error(`Could not read ${fn}: ${sim.error}`);
   const retval = sim.result?.retval;
   if (!retval) throw new Error(`Could not read ${fn}`);

@@ -11,6 +11,7 @@ import type { Action } from "./api.js";
 import { actionCall, actionSigner, callHostFunction, entryMatchesAction, type ActionContext } from "./actions.js";
 import { entrySigner, signAuthEntry, SIGNATURE_TTL_LEDGERS } from "./auth.js";
 import type { PqKeypair } from "./keys.js";
+import { simulateTransaction } from "./rpc.js";
 import { Buffer } from "buffer";
 
 /**
@@ -119,7 +120,7 @@ async function simulate(
 ): Promise<{ tx: Transaction; sim: rpc.Api.SimulateTransactionSuccessResponse }> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const tx = build(await s.getAccount(opts.feePayer), opts.networkPassphrase, op);
-    const sim = await s.simulateTransaction(tx);
+    const sim = await simulateTransaction(s, tx);
     if (rpc.Api.isSimulationError(sim)) throw simError(sim);
     if (!rpc.Api.isSimulationRestore(sim)) return { tx, sim };
     opts.onStage?.("restore");
@@ -183,7 +184,7 @@ export async function estimateDirectFee(action: Action, opts: Omit<DirectOptions
   const s = server(opts.rpcUrl);
   const func = callHostFunction(actionCall(action, opts.ctx));
   const tx = build(await s.getAccount(opts.feePayer), opts.networkPassphrase, Operation.invokeHostFunction({ func, auth: [] }));
-  const sim = await s.simulateTransaction(tx);
+  const sim = await simulateTransaction(s, tx);
   if (rpc.Api.isSimulationError(sim)) throw simError(sim);
   // Checking the ML-DSA signature is not in this first simulation: allow for it.
   return BigInt(rpc.Api.isSimulationRestore(sim) ? sim.restorePreamble.minResourceFee : sim.minResourceFee) * 3n + 10_000n;
