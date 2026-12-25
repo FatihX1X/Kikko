@@ -210,13 +210,14 @@ npm test             # SDK, relayer, wallet, agent example, MCP server and contr
 npm run e2e          # testnet: create, migrate, send, rotate, recover, agents, treasury, records, swaps in all three pairs, security
 npm run e2e:plans    # testnet: EURC, repeating payment by the keeper, price orders, withdraw without the relayer
 npm run e2e:agent    # testnet: everything an agent key can do, through the MCP tools as Claude calls them
+npm run agent:setup  # testnet: makes a vault with some XLM and an agent key for it (examples/agent/.env), for the next line
 npm run e2e:mcp      # starts the MCP server like Claude does and calls its tools
 npm run e2e:x402     # testnet: pay for a page with x402 as owner and as agent; double and over-limit payments refused
 npm run e2e:release  # testnet: who can change the vault code, on a throwaway factory it deploys itself (no relayer needed)
 npm run e2e:connect  # testnet: the one-link sign-in as Claude does it, then pays within and over the limit
 ```
 
-`npm test` runs 278 tests in TypeScript and 109 contract tests. The `e2e` scripts need a relayer running (`npm run relayer` in another terminal). The contract tests need only [Rust](https://rustup.rs) 1.92 or newer; building the contracts also needs its `wasm32v1-none` target and the Stellar CLI (`npm run build:contracts`). To deploy your own copy: `npm run deploy:testnet`, then `npm run deploy:swap` (one pool for each pair); `npm run house:vault` makes the vault that x402 payments go to and that owns the pools' starting liquidity. New vault code: `npm run release -- propose`, wait a day, `npm run release -- finish` (`-- status` shows what is waiting). Deploying makes three admin key files in `.keys/`: keep each in a different place.
+`npm test` runs 281 tests in TypeScript and 109 contract tests. The `e2e` scripts use real testnet transactions and need `npm run demo` running in another terminal; run them one at a time (the main one takes about ten minutes). The contract tests need only [Rust](https://rustup.rs) 1.92 or newer; the compiled contracts they load are in `contracts/wasm`, the same ones as on testnet. Building the contracts yourself also needs the `wasm32v1-none` target and the Stellar CLI 30 or newer (`npm run build:contracts`). To deploy your own copy: `npm run deploy:testnet`, then `npm run deploy:swap` (one pool for each pair); `npm run house:vault` makes the vault that x402 payments go to and that owns the pools' starting liquidity. New vault code: `npm run release -- propose`, wait a day, `npm run release -- finish` (`-- status` shows what is waiting). Deploying makes three admin key files in `.keys/`: keep each in a different place.
 
 ## Development history
 
