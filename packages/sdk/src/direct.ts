@@ -98,11 +98,13 @@ async function sendAndWait(s: rpc.Server, tx: Transaction): Promise<DirectResult
   throw new Error(`Sent, but not confirmed yet. Look up ${sent.hash} in an explorer before trying again`);
 }
 
-/** A failed simulation's first line, which names the reason. */
-function simError(sim: rpc.Api.SimulateTransactionErrorResponse): Error {
+export const NOT_ENOUGH = "Not enough balance";
+
+/** Why a simulated call failed, in words where the reason is a known one. */
+export function simulationError(sim: rpc.Api.SimulateTransactionErrorResponse): Error {
   const first = sim.error.split("\n")[0];
   const code = /Error\(Contract, #(\d+)\)/.exec(sim.error)?.[1];
-  if (code === "10") return new Error("Not enough balance");
+  if (code === "10") return new Error(NOT_ENOUGH);
   if (code === "13") return new Error("The recipient has no trustline for this asset");
   if (code === "112") return new Error("This goes over the vault's daily limit. Send less, or wait for the limit to reset");
   return new Error(code ? `${first} (contract error ${code})` : first);
@@ -121,7 +123,7 @@ async function simulate(
   for (let attempt = 0; attempt < 3; attempt++) {
     const tx = build(await s.getAccount(opts.feePayer), opts.networkPassphrase, op);
     const sim = await simulateTransaction(s, tx);
-    if (rpc.Api.isSimulationError(sim)) throw simError(sim);
+    if (rpc.Api.isSimulationError(sim)) throw simulationError(sim);
     if (!rpc.Api.isSimulationRestore(sim)) return { tx, sim };
     opts.onStage?.("restore");
     const restore = new TransactionBuilder(await s.getAccount(opts.feePayer), {
@@ -185,7 +187,7 @@ export async function estimateDirectFee(action: Action, opts: Omit<DirectOptions
   const func = callHostFunction(actionCall(action, opts.ctx));
   const tx = build(await s.getAccount(opts.feePayer), opts.networkPassphrase, Operation.invokeHostFunction({ func, auth: [] }));
   const sim = await simulateTransaction(s, tx);
-  if (rpc.Api.isSimulationError(sim)) throw simError(sim);
+  if (rpc.Api.isSimulationError(sim)) throw simulationError(sim);
   // Checking the ML-DSA signature is not in this first simulation: allow for it.
   return BigInt(rpc.Api.isSimulationRestore(sim) ? sim.restorePreamble.minResourceFee : sim.minResourceFee) * 3n + 10_000n;
 }

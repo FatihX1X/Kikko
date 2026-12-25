@@ -264,6 +264,14 @@ export class RelayerClient {
     return this.request<BackupResponse>(`/api/vault/${encodeURIComponent(vault)}/backup`);
   }
 
+  /**
+   * Sends a contract call that a vault approved in another app: the call's
+   * `HostFunction` and the signed entries, all base64 XDR. The relayer pays the fee.
+   */
+  submitAppCall(func: string, authEntries: string[]) {
+    return this.request<SubmitResponse>("/api/apps/submit", { func, authEntries });
+  }
+
   /** Runs a vault call that needs no signature (a send whose wait is over, a finished recovery). */
   runOpen(call: OpenCall) {
     return this.request<SubmitResponse>("/api/vault/run", { call });

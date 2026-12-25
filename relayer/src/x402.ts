@@ -124,6 +124,15 @@ const addressOf = (v: xdr.ScVal): string | null => {
   }
 };
 
+/** The token transfer an event reports, or null for any other event. */
+export function readTransfer(event: xdr.ContractEvent): { asset: string; from: string; to: string; amount: bigint } | null {
+  if (event.type.name !== "contract") return null;
+  const { topics, data } = event.body.v0;
+  if (topics.length < 3 || topics[0].type !== "scvSymbol" || String(topics[0].sym) !== "transfer") return null;
+  const [asset, from, to, amount] = [eventContract(event.contractId), addressOf(topics[1]), addressOf(topics[2]), eventAmount(data)];
+  return asset && from && to && amount !== null ? { asset, from, to, amount } : null;
+}
+
 /**
  * Checks the events a simulated payment emits: exactly one contract event,
  * the asset's transfer from the payer to the payee of exactly the amount.
@@ -152,8 +161,8 @@ export function checkTransferEvents(
   return null;
 }
 
-/** The expiry ledger a signed address credential carries, or null. */
-function credentialsOf(entry: xdr.SorobanAuthorizationEntry) {
+/** The address credentials an entry is signed with: signature and expiry ledger. Null for any other kind. */
+export function credentialsOf(entry: xdr.SorobanAuthorizationEntry) {
   const c = entry.credentials;
   if (c.type === "sorobanCredentialsAddress") return c.address;
   if (c.type === "sorobanCredentialsAddressV2") return c.addressV2;

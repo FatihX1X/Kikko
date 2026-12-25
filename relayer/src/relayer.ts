@@ -50,6 +50,8 @@ import {
   type TreasuryDeployResponse,
   type TreasuryResponse,
 } from "@kikko/sdk";
+import { AppCalls } from "./apps.js";
+import { BadRequest } from "./errors.js";
 import { activityId, ActivityStore, FactoryFollower, FileActivity, OLDEST_LEDGER } from "./activity.js";
 import { featuresOf, type Deployment } from "./config.js";
 import { PayerPool } from "./payers.js";
@@ -66,7 +68,7 @@ import {
   type Stores,
 } from "./store.js";
 
-export class BadRequest extends Error {}
+export { BadRequest };
 
 const TOKENS: readonly TokenSymbol[] = TOKEN_SYMBOLS;
 /** Vault plan limits, as set in the account contract. */
@@ -149,6 +151,8 @@ export class Relayer {
   readonly features: RelayerFeatures;
   /** The x402 facilitator, for payments from Kikko vaults. */
   readonly x402: Facilitator;
+  /** Calls vaults approved in other web apps. */
+  readonly apps: AppCalls;
   private readonly follower: FactoryFollower;
   private timers: NodeJS.Timeout[] = [];
   private priceCache: { at: number; value: PricesResponse } | null = null;
@@ -177,6 +181,7 @@ export class Relayer {
     this.features = featuresOf(deployment);
     this.follower = new FactoryFollower(this.chain, this.activityStore, this.shared, deployment.factory, deployment.tokens);
     this.x402 = new Facilitator(this, { maxFeeStroops: opts.x402MaxFeeStroops });
+    this.apps = new AppCalls(this);
   }
 
   /** Funds the payers and starts the background jobs. */

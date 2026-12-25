@@ -21,6 +21,8 @@ export function createApp(relayer: Relayer, opts: { mcp?: McpOptions } = {}) {
   const readLimit = limit(relayer, "read", [120, MINUTE]);
   // Anyone may ask for due payments to be made; it only does what vaults already allow.
   const keeperLimit = limit(relayer, "keeper", [2, MINUTE], [120, HOUR]);
+  // Calls to any contract, so they can cost more than Kikko's own actions.
+  const appLimit = limit(relayer, "apps", [10, MINUTE], [300, HOUR]);
   // x402 checks only simulate; settling spends fees like a submit.
   const verifyLimit = limit(relayer, "x402-verify", [60, MINUTE], [6_000, HOUR]);
   app.use((req, res, next) => {
@@ -114,6 +116,8 @@ export function createApp(relayer: Relayer, opts: { mcp?: McpOptions } = {}) {
     submitLimit,
     handle((req) => relayer.submit(req.body?.action, req.body?.authEntries)),
   );
+  // A call a vault approved in another web app.
+  app.post("/api/apps/submit", appLimit, handle((req) => relayer.apps.submit(req.body?.func, req.body?.authEntries)));
   // x402: a facilitator for payments from Kikko vaults, and a paid demo resource.
   app.get("/x402/supported", readLimit, handle(() => relayer.x402.supported()));
   app.post("/x402/verify", verifyLimit, handle((req) => relayer.x402.verify(req.body)));
