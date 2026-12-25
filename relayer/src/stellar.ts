@@ -22,6 +22,7 @@ const DROP_GRACE_SECONDS = 4;
 // Inclusion fee per attempt; raised when the network is congested.
 const INCLUSION_FEES = ["1000", "10000", "100000", "100000"];
 const MAX_RESTORES = 2;
+const NETWORK_BUSY = "Stellar network is busy, try again in a moment";
 
 /** An error worth retrying with a fresh sequence number or after a pause. */
 export class RetryableError extends Error {}
@@ -78,14 +79,19 @@ export class Chain {
   }
 
   async simulate(tx: Transaction) {
-    let sim: rpc.Api.SimulateTransactionResponse;
-    try {
-      sim = await this.server.simulateTransaction(tx);
-    } catch (e) {
-      throw rpcError(e);
+    for (let attempt = 0; ; attempt++) {
+      let sim: rpc.Api.SimulateTransactionResponse;
+      try {
+        sim = await this.server.simulateTransaction(tx);
+      } catch (e) {
+        throw rpcError(e);
+      }
+      if (!rpc.Api.isSimulationError(sim)) return sim as rpc.Api.SimulateTransactionSuccessResponse;
+      // A crowded RPC answers like this too: it says nothing about the transaction.
+      if (!/queue full/i.test(sim.error)) throw new RejectedError(simulationMessage(sim.error, sim.events));
+      if (attempt >= 3) throw new RetryableError(NETWORK_BUSY);
+      await sleep(400 * 2 ** attempt);
     }
-    if (rpc.Api.isSimulationError(sim)) throw new RejectedError(simulationMessage(sim.error, sim.events));
-    return sim as rpc.Api.SimulateTransactionSuccessResponse;
   }
 
   /**
@@ -302,7 +308,7 @@ export class PayerError extends Error {}
 function rpcError(e: unknown): Error {
   const message = e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e);
   if (/processing limit|429|50[234]|timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up|network error/i.test(message)) {
-    return new RetryableError("Stellar network is busy, try again in a moment");
+    return new RetryableError(NETWORK_BUSY);
   }
   return e instanceof Error ? e : new Error(message);
 }

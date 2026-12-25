@@ -146,6 +146,43 @@ describe("simulation errors", () => {
   });
 });
 
+describe("Chain.simulate", () => {
+  const passphrase = "Test SDF Network ; September 2015";
+  const payer = Keypair.random();
+  const tx = () =>
+    new TransactionBuilder(new Account(payer.publicKey(), "1"), { fee: "100", networkPassphrase: passphrase })
+      .addOperation(Operation.bumpSequence({ bumpTo: "0" }))
+      .setTimeout(60)
+      .build();
+  function answering(...answers: object[]) {
+    const chain = new Chain("https://example.invalid", passphrase);
+    let asked = 0;
+    Object.assign(chain, { server: { simulateTransaction: async () => answers[Math.min(asked++, answers.length - 1)] } });
+    return { chain, asked: () => asked };
+  }
+  const crowded = { error: "preflight queue full; retry later" };
+
+  it("asks again when the RPC is crowded", async () => {
+    const good = { transactionData: {}, minResourceFee: "1" };
+    const { chain, asked } = answering(crowded, crowded, good);
+    await expect(chain.simulate(tx())).resolves.toBe(good);
+    expect(asked()).toBe(3);
+  });
+
+  it("says the network is busy when it stays crowded, not that the action was refused", async () => {
+    const { chain } = answering(crowded);
+    const e = await chain.simulate(tx()).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(RetryableError);
+    expect((e as Error).message).toMatch(/busy/);
+  }, 10_000);
+
+  it("does not ask again about a refused action", async () => {
+    const { chain, asked } = answering({ error: "HostError: Error(Contract, #10)" });
+    await expect(chain.simulate(tx())).rejects.toThrow("Insufficient balance");
+    expect(asked()).toBe(1);
+  });
+});
+
 describe("Chain.send", () => {
   const passphrase = "Test SDF Network ; September 2015";
 
