@@ -5,6 +5,8 @@ import {
   actionSigner,
   authorizedInvocation,
   entryMatchesAction,
+  isLowOnLiquidity,
+  mostSwappable,
   openCall,
   pairOf,
   pairTokens,
@@ -281,6 +283,30 @@ describe("swap checks", () => {
     expect(entryMatchesAction(entry(authorizedInvocation(call)), out, ctx)).toBe(true);
     const sneaky = { ...call, sub: actionCall(swap, ctx).sub };
     expect(entryMatchesAction(entry(authorizedInvocation(sneaky)), out, ctx)).toBe(false);
+  });
+});
+
+describe("small pools", () => {
+  const usd = (cents: bigint) => (cents * 10n ** 16n).toString();
+  // 11.95 EURC at $1.07 and 2,040 XLM at $0.12
+  const small = { pair: "EURC/XLM" as const, reserves: ["119500000", "20400000000"] as [string, string], prices: [usd(107n), usd(12n)] as [string, string], feePerMille: 3 };
+
+  it("are called low on liquidity until both sides are worth $500", () => {
+    expect(isLowOnLiquidity(small)).toBe(true);
+    expect(isLowOnLiquidity({ ...small, reserves: ["6000000000", "20400000000"] })).toBe(true);
+    expect(isLowOnLiquidity({ ...small, reserves: ["6000000000", "50000000000"] })).toBe(false);
+  });
+
+  it("can swap no more than what they can pay out", () => {
+    const out = (amountIn: bigint, priceIn: string, priceOut: string) => (amountIn * BigInt(priceIn) * 997n) / (BigInt(priceOut) * 1000n);
+    const xlm = mostSwappable(small, "XLM");
+    const paid = out(xlm, small.prices[1], small.prices[0]);
+    expect(paid <= 119_500_000n && paid >= 118_000_000n).toBe(true);
+    const eurc = mostSwappable(small, "EURC");
+    const got = out(eurc, small.prices[0], small.prices[1]);
+    expect(got <= 20_400_000_000n && got >= 20_100_000_000n).toBe(true);
+    expect(mostSwappable(small, "USDC")).toBe(0n);
+    expect(mostSwappable({ ...small, prices: ["0", "0"] }, "XLM")).toBe(0n);
   });
 });
 

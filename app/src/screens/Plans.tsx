@@ -4,6 +4,7 @@ import { fromStroops, pairOf, pairTokens, toStroops, type Action, type PlansResp
 import { useApp } from "../state";
 import { Alert, BackLink, BusyPanel, Button, ExplorerLink, Field, Icon, Page, Spinner } from "../components/ui";
 import { CoinLogo } from "../components/CoinLogo";
+import { LowLiquidity } from "../components/LowLiquidity";
 import { RecipientField } from "../components/RecipientField";
 import { offeredVaultCode } from "../lib/chainRead";
 import { relayer } from "../lib/config";
@@ -16,6 +17,7 @@ import { tokensOf } from "../lib/tokens";
 import { useAccount } from "../lib/useAccount";
 import { useMounted } from "../lib/useMounted";
 import { useOwnerAction } from "../lib/useOwnerAction";
+import { usePool } from "../lib/usePool";
 
 const priceFmt = (n: number) => (n > 0 ? n.toFixed(n < 1 ? 4 : 3) : "–");
 
@@ -400,6 +402,7 @@ function OrderForm({
     };
   }, [base, quoted]);
 
+  const pool = usePool(pair);
   const balance = data?.balances[tokenIn];
   const calc = useMemo(() => {
     try {
@@ -467,6 +470,7 @@ function OrderForm({
           Pool price now: {market === null ? "…" : `${priceFmt(market)} ${quoted} per ${base}`} · In your vault:{" "}
           {balance === undefined ? "…" : `${displayAmount(balance)} ${tokenIn}`}
         </span>
+        <LowLiquidity pool={pool} tokenIn={tokenIn} />
       </div>
       <div className="grid-2">
         <Field label={`Amount of ${tokenIn} to spend`}>

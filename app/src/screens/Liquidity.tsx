@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { pairTokens, toStroops, type SwapPair, type SwapPoolResponse, type TokenSymbol } from "@kikko/sdk";
 import { CoinLogo } from "../components/CoinLogo";
+import { LowLiquidity } from "../components/LowLiquidity";
 import { useApp } from "../state";
 import { Alert, BackLink, BusyPanel, Button, ExplorerLink, Field, Icon, Page, Spinner } from "../components/ui";
 import { relayer } from "../lib/config";
@@ -250,7 +251,9 @@ export function Liquidity({ onTab }: { onTab: (t: Tab) => void }) {
                 </div>
                 <div className="kv">
                   <span>Worth</span>
-                  <strong>{formatUsd(value(pool.reserves))}</strong>
+                  <span>
+                    <LowLiquidity pool={pool} /> <strong>{formatUsd(value(pool.reserves))}</strong>
+                  </span>
                 </div>
                 <div className="kv">
                   <span>Market price</span>

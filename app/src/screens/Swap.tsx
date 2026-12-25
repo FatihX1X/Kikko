@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { fromStroops, pairOf, pairTokens, TOKEN_SYMBOLS, toStroops, type SwapQuoteResponse, type TokenSymbol } from "@kikko/sdk";
+import { LowLiquidity } from "../components/LowLiquidity";
 import { TokenPick } from "../components/TokenPick";
 import { useApp } from "../state";
 import { Alert, BackLink, BusyPanel, Button, ExplorerLink, Field, Icon, Page, Spinner } from "../components/ui";
@@ -10,6 +11,7 @@ import { Liquidity, PoolTabs } from "./Liquidity";
 import { useAccount } from "../lib/useAccount";
 import { useMounted } from "../lib/useMounted";
 import { useOwnerAction } from "../lib/useOwnerAction";
+import { usePool } from "../lib/usePool";
 
 /** A quote older than this is fetched again before signing. */
 const QUOTE_FRESH_MS = 20_000;
@@ -39,6 +41,7 @@ export function Swap() {
   /** The balances on screen were read after the swap. */
   const [settled, setSettled] = useState(false);
   const mounted = useMounted();
+  const pool = usePool(pairOf(tokenIn, tokenOut) ?? pairs[0], done?.hash);
 
   const balance = data?.balances[tokenIn];
 
@@ -256,6 +259,7 @@ export function Swap() {
                 </div>
                 {quote && <span className="muted small">{rateText(quote)}</span>}
               </div>
+              <LowLiquidity pool={pool} tokenIn={tokenIn} />
               {quote && <PriceSource quote={quote} />}
 
               {quoteError && <Alert kind="error">{quoteError}</Alert>}

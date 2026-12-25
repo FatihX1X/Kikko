@@ -1295,6 +1295,16 @@ textarea {
   color: var(--pine);
   border-color: rgba(36, 135, 90, 0.45);
 }
+.tag-warn {
+  color: var(--warn);
+  border-color: currentColor;
+}
+.low-liquidity {
+  line-height: 1.6;
+}
+.low-liquidity .tag {
+  margin-right: 4px;
+}
 .tag-bad {
   color: var(--shu);
   border-color: rgba(178, 58, 48, 0.4);

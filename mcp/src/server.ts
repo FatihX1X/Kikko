@@ -13,6 +13,8 @@ import {
   TOKEN_SYMBOLS,
   SWAP_PAIRS,
   pairOf,
+  isLowOnLiquidity,
+  mostSwappable,
   pairTokens,
   X402_HEADERS,
   X402_VERSION,
@@ -504,10 +506,13 @@ export function createServer(o: ServerOptions): McpServer {
             .map((p) => {
               const [a, b] = pairTokens(p.pair);
               const mine = p.account;
+              const low = isLowOnLiquidity(p)
+                ? ` Low liquidity: it can swap at most about ${money(mostSwappable(p, a), a)} or ${money(mostSwappable(p, b), b)} at a time.`
+                : "";
               const holds = `${p.pair}: holds ${money(p.reserves[0], a)} and ${money(p.reserves[1], b)}.`;
               return mine && BigInt(mine.shares) > 0n
-                ? `${holds} The vault has ${mine.shares} of ${p.totalShares} shares, worth ${money(mine.withdraw[0], a)} and ${money(mine.withdraw[1], b)} if taken out now.`
-                : `${holds} The vault has no liquidity in it.`;
+                ? `${holds} The vault has ${mine.shares} of ${p.totalShares} shares, worth ${money(mine.withdraw[0], a)} and ${money(mine.withdraw[1], b)} if taken out now.${low}`
+                : `${holds} The vault has no liquidity in it.${low}`;
             })
             .join("\n"),
         );

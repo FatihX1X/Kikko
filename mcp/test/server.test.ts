@@ -71,7 +71,10 @@ function fakeApi(over: Partial<AgentsResponse["agents"][number]> = {}) {
     swapPool: async (pair) =>
       ({
         pair,
+        // The XLM/USDC pool is a big one ($5 and $6 a token here), the EURC one is not.
         reserves: [X(1000), X(100)],
+        prices: pair === "XLM/USDC" ? ["5000000000000000000", "6000000000000000000"] : ["1070000000000000000", "120000000000000000"],
+        feePerMille: 3,
         totalShares: "1000",
         account: { address: VAULT, shares: pair === "XLM/USDC" ? "200" : "0", withdraw: [X(20), X(2)] },
       }) as never,
@@ -221,8 +224,8 @@ describe("Kikko MCP server", () => {
 
   it("shows every pool and the vault's part of it", async () => {
     const r = await (await connect(fakeApi().api)).call("kikko_pool");
-    expect(r.text).toContain("XLM/USDC: holds 1000 XLM and 100 USDC. The vault has 200 of 1000 shares, worth 20 XLM and 2 USDC");
-    expect(r.text).toContain("EURC/XLM: holds 1000 EURC and 100 XLM. The vault has no liquidity in it.");
+    expect(r.text).toContain("XLM/USDC: holds 1000 XLM and 100 USDC. The vault has 200 of 1000 shares, worth 20 XLM and 2 USDC if taken out now.\n");
+    expect(r.text).toContain("EURC/XLM: holds 1000 EURC and 100 XLM. The vault has no liquidity in it. Low liquidity: it can swap at most about ");
     expect(r.text).not.toContain("EURC/USDC");
   });
 
