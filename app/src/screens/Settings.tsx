@@ -17,14 +17,15 @@ import {
   AddressChip,
   type IconName,
 } from "../components/ui";
-import { errorMessage } from "../lib/format";
+import { errorMessage, relativeTime } from "../lib/format";
 import { useMounted } from "../lib/useMounted";
 import { RELAYER_URL } from "../lib/config";
 import { AgentKeys } from "./AgentKeys";
+import { connectedApps, disconnectApp } from "../lib/apps";
 import { useContacts, type Contact } from "../lib/contacts";
 import { IDLE_LOCK_MS } from "../lib/idle";
 
-type View = "main" | "phrase" | "rotate" | "agents" | "contacts" | "device" | "about";
+type View = "main" | "phrase" | "rotate" | "agents" | "apps" | "contacts" | "device" | "about";
 
 export function Settings() {
   const [view, setView] = useState<View>("main");
@@ -44,6 +45,7 @@ export function Settings() {
           <AgentKeys onBack={back} />
         </Page>
       )}
+      {view === "apps" && <ConnectedApps onBack={back} />}
       {view === "contacts" && <Contacts onBack={back} />}
       {view === "device" && <Device onBack={back} />}
       {view === "about" && <About onBack={back} />}
@@ -100,6 +102,7 @@ function Menu({ onOpen }: { onOpen: (v: View) => void }) {
               <MenuRow icon="spark" title="Use with Claude" text="Pay, swap and plan by asking Claude" onClick={() => go("claude")} />
             </>
           )}
+          <MenuRow icon="link" title="Connected apps" text="Sites that may ask your vault for approval" onClick={() => onOpen("apps")} />
           <MenuRow icon="book" title="Address book" text="Save the people you send to by name" onClick={() => onOpen("contacts")} />
           {info?.features?.plans === true && (
             <MenuRow icon="move" title="Move account" text="Bring funds over from a normal Stellar wallet" onClick={() => go("migrate")} />
@@ -125,6 +128,47 @@ function SubPage({ title, text, onBack, children }: { title: string; text?: stri
         {children}
       </div>
     </Page>
+  );
+}
+
+function ConnectedApps({ onBack }: { onBack: () => void }) {
+  const { go, session } = useApp();
+  const mine = () => connectedApps().filter((a) => a.vault === session?.address);
+  const [apps, setApps] = useState(mine);
+  return (
+    <SubPage
+      title="Connected apps"
+      text="These sites know your vault's address and may ask you to approve something. They cannot move anything on their own. The list stays in this browser only."
+      onBack={onBack}
+    >
+      {apps.length === 0 ? (
+        <p className="muted">No apps connected yet.</p>
+      ) : (
+        <ul className="contact-list">
+          {apps.map((a) => (
+            <li key={a.origin} className="contact-row">
+              <span className="contact-body">
+                <strong>{new URL(a.origin).host}</strong>
+                <span className="muted small">Connected {relativeTime(new Date(a.at).toISOString())}</span>
+              </span>
+              <button
+                type="button"
+                className="chip-btn"
+                onClick={() => {
+                  disconnectApp(a.origin, a.vault);
+                  setApps(mine());
+                }}
+              >
+                Disconnect
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Button variant="ghost" onClick={() => go("apps")}>
+        How connecting apps works
+      </Button>
+    </SubPage>
   );
 }
 

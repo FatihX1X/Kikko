@@ -33,6 +33,7 @@ import { parsePayHash, type PayRequest, type PayRoute } from "./lib/payment";
 import { parseRecoverHash, type RecoverRoute } from "./lib/security";
 import { createPasskey, passkeySecret, passwordFromSecret, PasskeyError, type PasskeyUnlock } from "./lib/passkey";
 import { watchIdle } from "./lib/idle";
+import { forgetApps, waitingApp } from "./lib/apps";
 import { errorMessage, isAmbiguousSubmitError, isNetworkError, nextPaint, sleep, withRetry } from "./lib/format";
 import {
   clearVault,
@@ -63,6 +64,8 @@ export type Screen =
   | "claude"
   /** Public page: pay for a web page with x402. Opened by `#/x402`. */
   | "x402"
+  /** Another web app asks for something, in the window it opened; on its own, a page about it. Opened by `#/apps`. */
+  | "apps"
   /** Claude asks to connect: the Allow screen, opened by `#/connect?req=…` from the sign-in. */
   | "connect"
   /** Public page: check who signed a file. Opened by `#/verify` or `#/verify/<hash>`. */
@@ -145,14 +148,17 @@ function takeReturn(): Screen | null {
 }
 
 /** Public pages with their own address. */
-const PAGE_HASHES: Partial<Record<Screen, string>> = { how: "#/how", claude: "#/claude", x402: "#/x402" };
+const PAGE_HASHES: Partial<Record<Screen, string>> = { how: "#/how", claude: "#/claude", x402: "#/x402", apps: "#/apps" };
+
+/** The address bar's page, without what follows a `?`. */
+const hashPage = () => window.location.hash.split("?")[0];
 
 /** The page a link opens, from the address bar. */
 function linkedScreen(): Screen | null {
   if (onVerifyHash()) return "verify";
   if (connectRequest()) return "connect";
   if (typeof window !== "undefined") {
-    const page = (Object.entries(PAGE_HASHES) as [Screen, string][]).find(([, h]) => h === window.location.hash);
+    const page = (Object.entries(PAGE_HASHES) as [Screen, string][]).find(([, h]) => h === hashPage());
     if (page) return page[0];
   }
   if (payRoute()) return "pay";
@@ -442,9 +448,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [screen]);
 
-  // A Claude sign-in that waited for a vault to be made or unlocked comes back.
+  // Another app's request, or a Claude sign-in, that waited for a vault to be made or unlocked comes back.
   useEffect(() => {
     if (!session || screen !== "home") return;
+    if (waitingApp()) {
+      go("apps");
+      return;
+    }
     const req = pendingConnect();
     if (!req || connectRequest()) {
       const back = takeReturn();
@@ -467,7 +477,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     // Give the verification page its own address, so it can be shared and the back button works.
     if (s === "verify" && !onVerifyHash()) window.history.pushState(window.history.state, "", VERIFY_HASH);
     const page = PAGE_HASHES[s];
-    if (page && window.location.hash !== page) window.history.pushState(window.history.state, "", page);
+    if (page && hashPage() !== page) window.history.pushState(window.history.state, "", page);
     setScreen(s);
     window.scrollTo({ top: 0 });
   }, []);
@@ -577,6 +587,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const forget = useCallback(() => {
     clearVault();
+    forgetApps();
     setVault(null);
     setSession(null);
     setScreen("home");

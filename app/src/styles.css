@@ -4481,6 +4481,124 @@ input[type="file"] {
   font-size: 0.92rem;
 }
 
+/* ==========================================================================
+   Connected apps: another site asks, the person approves
+   ========================================================================== */
+
+.app-site {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 5px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: #fff;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+}
+.app-site span {
+  overflow-wrap: anywhere;
+}
+.app-site .icon {
+  flex: none;
+  color: var(--pine);
+}
+.app-moves {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.app-moves > p {
+  padding: 14px 0;
+}
+.app-facts {
+  margin-top: -8px;
+}
+.app-facts .kv:first-child {
+  border-top: 0;
+}
+.app-done {
+  padding-top: 40px;
+}
+a.btn {
+  text-decoration: none;
+}
+.app-move {
+  display: grid;
+  grid-template-columns: 30px 1fr;
+  column-gap: 14px;
+  align-items: center;
+  padding: 16px 0;
+}
+.app-move + .app-move {
+  border-top: 1px dashed var(--line);
+}
+.app-move > :first-child {
+  grid-row: 1 / span 2;
+}
+.app-move-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--line-2);
+  color: var(--muted);
+}
+.app-move-label {
+  line-height: 1.4;
+}
+.app-move-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  min-width: 0;
+}
+.app-move-body strong {
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: 1.5rem;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  color: var(--pine-deep);
+}
+.app-move.out .app-move-body strong {
+  color: var(--ink);
+}
+.app-actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 10px;
+}
+.app-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.app-details .tech {
+  margin-top: 10px;
+}
+.app-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.app-steps li {
+  display: grid;
+  grid-template-columns: 32px 1fr;
+  gap: 16px;
+  padding: 18px 0;
+}
+.app-steps li + li {
+  border-top: 1px solid var(--line);
+}
+
 /* Shown when a screen breaks (ErrorBoundary). */
 .crash {
   max-width: 460px;

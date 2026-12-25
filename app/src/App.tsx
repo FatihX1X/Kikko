@@ -18,6 +18,8 @@ import { Verify } from "./screens/Verify";
 import { HowItWorks } from "./screens/HowItWorks";
 import { Claude } from "./screens/Claude";
 import { WebPay } from "./screens/WebPay";
+import { Apps } from "./screens/Apps";
+import { openedByApp } from "./lib/apps";
 import { Connect } from "./screens/Connect";
 import { Swap } from "./screens/Swap";
 import { pairsOf } from "./lib/swap";
@@ -132,7 +134,7 @@ function Header() {
 function StatusBanners() {
   const { info, offline, health, reloadInfo, networkMismatch, screen, session, go } = useApp();
   // The verification page reads Stellar directly; notices about sending and sponsoring do not apply there.
-  if (!info || screen === "verify" || screen === "how" || screen === "claude" || screen === "x402" || screen === "connect") return null;
+  if (!info || screen === "verify" || screen === "how" || screen === "claude" || screen === "x402" || screen === "connect" || screen === "apps") return null;
   return (
     <div className="banners">
       {networkMismatch && (
@@ -219,6 +221,8 @@ function Screens() {
 
   // Flows that work with or without a vault on this device.
   if (screen === "x402") return <WebPay />;
+  // Another web app's request, or the page about connecting apps.
+  if (screen === "apps") return <Apps />;
   if (screen === "create") return <Create />;
   if (screen === "quick") return <QuickCreate />;
   if (screen === "restore") return <Restore />;
@@ -284,6 +288,8 @@ export function App() {
         <StatusBanners />
         <Body />
       </main>
+      {/* The small window another app opened has no room for links that lead away. */}
+      {!openedByApp() && (
       <footer className="footer">
         <span>
           Kikko ·{" "}
@@ -297,10 +303,15 @@ export function App() {
           ·{" "}
           <button type="button" className="text-btn footer-link" onClick={() => go("x402")}>
             Try x402
+          </button>{" "}
+          ·{" "}
+          <button type="button" className="text-btn footer-link" onClick={() => go("apps")}>
+            Connect apps
           </button>
         </span>
         <span>Testnet only. Do not use funds you cannot lose.</span>
       </footer>
+      )}
     </div>
   );
 }
