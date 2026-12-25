@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useApp } from "../state";
-import { Button, Icon, Page, type IconName } from "../components/ui";
+import { Button, ExplorerLink, Icon, Page, type IconName } from "../components/ui";
 import { HexField } from "../components/HexField";
 import { loadRecovery } from "../lib/storage";
 import { ClaudeChat } from "./Claude";
@@ -429,7 +429,8 @@ function Inside() {
           </p>
           <p className="muted">
             Other Stellar apps can ask your vault too. You read what would leave it before anything is signed, and a
-            request to change the vault itself is never signed.
+            request to change the vault itself is never signed. It works with contracts we did not write too.{" "}
+            <ExplorerLink href="https://stellar.expert/explorer/testnet/tx/1b840da6e52aa0c71ac8f58b4fd2547af19a83058022113ade75000ad86c79ec">See a swap on a public exchange</ExplorerLink>
           </p>
           <div className="row">
             <Button onClick={() => go("x402")}>

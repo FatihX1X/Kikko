@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useApp } from "../state";
-import { BackLink, Button, Icon, Page, type IconName } from "../components/ui";
+import { BackLink, Button, ExplorerLink, Icon, Page, type IconName } from "../components/ui";
 
 type Mode = "simple" | "detailed";
 
@@ -664,6 +664,10 @@ function Detailed() {
             The relayer pays the fee, up to 1 XLM a call, for calls approved by a Kikko vault that succeed in a
             simulation. An app can also ask for the signed transaction and send it itself.
           </li>
+          <li>
+            It is not tied to Kikko&apos;s own contracts: a vault has bought EURC on a public testnet exchange that we did not
+            write. <ExplorerLink href="https://stellar.expert/explorer/testnet/tx/1b840da6e52aa0c71ac8f58b4fd2547af19a83058022113ade75000ad86c79ec">See it on Stellar</ExplorerLink>
+          </li>
         </ul>
         <div className="row">
           <Button variant="ghost" onClick={() => go("apps")}>
@@ -682,6 +686,10 @@ function Detailed() {
           <li>
             Anyone can add one or both of a pair's tokens and receive pool shares; withdrawing returns their part of the reserves,
             fees included.
+          </li>
+          <li>
+            A pool pays out only what it holds. Test EURC is scarce, so the two EURC pools are small: the wallet marks
+            them <b>Low liquidity</b> and says how much you can swap at once.
           </li>
           <li>
             The wallet values balances at the same feed (XLM, USDC and EURC), so a swap never makes your total look

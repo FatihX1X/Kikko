@@ -149,6 +149,7 @@ Some transactions from the end-to-end runs:
 | A vault swaps 50 XLM for EURC at the Chainlink price | [`c7820beae1fba26ad58187989d1186a5118fa6221ba8c921232fb91d944be4e9`](https://stellar.expert/explorer/testnet/tx/c7820beae1fba26ad58187989d1186a5118fa6221ba8c921232fb91d944be4e9) |
 | A vault swaps EURC for USDC at the Chainlink price | [`ceeca604bf37c297b0b1b6991f5fbf2df0bcf1f944529650ea42a7062e551d1d`](https://stellar.expert/explorer/testnet/tx/ceeca604bf37c297b0b1b6991f5fbf2df0bcf1f944529650ea42a7062e551d1d) |
 | A vault swaps in a pool from the example app, approved in Kikko's window | [`4cb4d8894e893f5a1602bb91b09bf009b0e0e46daa8a084afc10699634f78082`](https://stellar.expert/explorer/testnet/tx/4cb4d8894e893f5a1602bb91b09bf009b0e0e46daa8a084afc10699634f78082) |
+| A vault buys EURC on a public testnet exchange that Kikko did not write | [`1b840da6e52aa0c71ac8f58b4fd2547af19a83058022113ade75000ad86c79ec`](https://stellar.expert/explorer/testnet/tx/1b840da6e52aa0c71ac8f58b4fd2547af19a83058022113ade75000ad86c79ec) |
 | The owner updates the vault to new account code | [`0ba36df5d29c0c595e61155db7a20dd40029e7726e342545320f863754631c1c`](https://stellar.expert/explorer/testnet/tx/0ba36df5d29c0c595e61155db7a20dd40029e7726e342545320f863754631c1c) |
 
 ## How to run
@@ -260,7 +261,7 @@ npm run e2e:connect  # testnet: the one-link sign-in as Claude does it, then pay
 | 21 Dec 2026 | Shared Postgres storage for the relayer. x402 payments, for people and for Claude. |
 | 23 Dec 2026 | Guardians outrank a stolen key. Vault code behind 2 of 3 post-quantum keys and a day's wait; the relayer key loses its last rights. The x402 page. Pool share shown as Earn, and moving it and the daily limit to a new vault. |
 | 24 Dec 2026 | A security review of every part and its fixes (see [What the parts check about each other](#what-the-parts-check-about-each-other)), auto-lock, security headers, plans checked every minute, and a landing page with all of the above. EURC/USDC and EURC/XLM pools, for swaps, liquidity, price orders and Claude. |
-| 25 Dec 2026 | The vault code that keeps the daily limit's count, in use for every new vault. Small pools marked **Low liquidity**. `npm run demo` and `npm test` made ready for a fresh clone. Using a vault in other apps: `connect.js`, the approval window and an example app. |
+| 25 Dec 2026 | The vault code that keeps the daily limit's count, in use for every new vault. Small pools marked **Low liquidity**. `npm run demo` and `npm test` made ready for a fresh clone. Using a vault in other apps: `connect.js`, the approval window and an example app. More EURC in both EURC pools. |
 
 ## What is unfinished or limited
 
@@ -268,7 +269,7 @@ Being honest about the edges:
 
 - **Testnet only.** Nothing has been audited. Contract IDs above can change after a testnet reset.
 - **Repeating payments and price orders run within about a minute of being due**, not to the second. The database wakes the relayer's keeper every minute; if Kikko is down they wait, and anyone may trigger a due plan.
-- **The pools' liquidity is small** and comes from Kikko's own vault. A pool cannot pay out more than it holds, so a larger swap is refused; the wallet marks a small pool **Low liquidity** and says how much it can swap at once. **We could not find enough EURC liquidity on testnet:** test EURC is scarce there, so the two EURC pools started with only about 16 EURC each. When trying EURC swaps, keep to a few EURC at a time; XLM/USDC has far more room. Prices come from the Chainlink feed on testnet and trading stops if it is older than 25 hours.
+- **The pools' liquidity is small** and comes from Kikko's own vault. A pool cannot pay out more than it holds, so a larger swap is refused; the wallet marks a small pool **Low liquidity** and says how much it can swap at once. **Test EURC is scarce on testnet:** we collected what we could, and each of the two EURC pools held about 42 EURC on 25 December 2026. When trying EURC swaps, keep to about ten EURC at a time so that the next person has some too; XLM/USDC has far more room. Prices come from the Chainlink feed on testnet and trading stops if it is older than 25 hours.
 - **With the one-link connector the relayer signs with Claude's agent key** (it is sealed in Claude's token and never stored). The vault's limits still hold, but if you want the key to stay on your computer, use the local MCP server, which runs from a clone (`node mcp/kikko-mcp.mjs`) and is not published as a package yet.
 - **An app has to add Kikko, and accept `C…` accounts.** Sites that only know regular `G…` accounts cannot use a vault. Only contract calls can be approved, not Stellar's classic operations, and the browser must allow the Kikko window to open.
 - **Not everything is post-quantum.** Stellar itself still needs an Ed25519 account to pay for each transaction, and Kikko relies on validators, issuers and a price feed that use classical keys. See [What is post-quantum, and what is not](#what-is-post-quantum-and-what-is-not).
