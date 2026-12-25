@@ -6,7 +6,7 @@
 // owner signed for.
 // Build the contracts first (`npm run build:contracts`), then:
 //        npm run e2e:release
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Account, Address, hash, Keypair, nativeToScVal, Operation, xdr } from "@stellar/stellar-sdk";
 import {
@@ -51,7 +51,9 @@ async function refused(run: () => Promise<unknown>, reason: RegExp, msg: string)
 }
 
 async function upload(file: string): Promise<Uint8Array> {
-  const wasm = readFileSync(fileURLToPath(new URL(`../contracts/target/wasm32v1-none/release/${file}`, import.meta.url)));
+  // The build made here, or the compiled contracts that come with the repository.
+  const [built, shipped] = ["target/wasm32v1-none/release", "wasm"].map((dir) => fileURLToPath(new URL(`../contracts/${dir}/${file}`, import.meta.url)));
+  const wasm = readFileSync(existsSync(built) ? built : shipped);
   await chain.submit(Operation.uploadContractWasm({ wasm }), payer);
   return Uint8Array.from(hash(wasm));
 }

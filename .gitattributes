@@ -2,3 +2,4 @@
 app/public/samples/** -text
 # npm turns a command's line endings into LF when it installs; keep the checkout the same.
 mcp/kikko-mcp.mjs text eol=lf
+*.wasm binary
