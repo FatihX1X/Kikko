@@ -130,7 +130,7 @@ Some transactions from the end-to-end runs:
 
 **Easiest:** open https://kikko-xi.vercel.app and choose **Quick start with a passkey** (or **Create a vault**). To get test coins, open **x402 pay** and choose **Get free test XLM**, or open **Deposit** and move a normal testnet account in with one approval.
 
-**Locally, one command.** You need [Node.js 22](https://nodejs.org) or newer and git.
+**Locally, one command.** You need git and [Node.js](https://nodejs.org) 22.9 or newer; nothing else, and no account or key.
 
 ```bash
 git clone https://github.com/FatihX1X/Kikko.git
@@ -139,7 +139,17 @@ npm install
 npm run demo
 ```
 
-`npm run demo` uses the contracts already deployed on testnet, so nothing is compiled or deployed. On the first run it creates a testnet fee-paying key in `relayer/.env` (funded by friendbot; the file is git-ignored), then starts the relayer on http://localhost:8787 and the wallet on http://localhost:5173. Open the wallet and create a vault. Ctrl+C stops both.
+Wait for `Kikko is ready` (up to a minute the first time), then open http://localhost:5173. If a port is taken the demo uses the next free one and says so. Ctrl+C stops everything.
+
+The demo uses the contracts already deployed on testnet, so nothing is compiled or deployed. On the first run it creates a testnet fee-paying key in `relayer/.env` (funded by friendbot; the file is git-ignored) and starts the relayer on http://localhost:8787 next to the wallet.
+
+**What to try first**, here or on the live site:
+
+1. **Create a vault**, or **Quick start with a passkey**. It takes about 20 seconds.
+2. **x402 pay → Get free test XLM** puts 10,000 test XLM in the vault. Pay for the page there with 0.1 XLM and it opens.
+3. **Swap** some XLM for USDC or EURC. The EURC pools are small: they are marked **Low liquidity** and show how much they can swap at once.
+4. **Send** a little to another address, or set a repeating payment under **Plans**. Each one shows its transaction on the explorer.
+5. **Claude** connects Claude to the vault with a limit you choose. The one-link way needs a public address, so on a local copy take **Advanced: run the Kikko MCP server on your own computer** on that page.
 
 ### Settings
 
@@ -196,7 +206,7 @@ The **Use with Claude** page in the app (`#/claude`) shows both ways and fills i
 ### Tests and checks
 
 ```bash
-npm test             # contracts (cargo), SDK, relayer, wallet, agent example and MCP server
+npm test             # SDK, relayer, wallet, agent example, MCP server and contracts (these need Rust; skipped without it)
 npm run e2e          # testnet: create, migrate, send, rotate, recover, agents, treasury, records, swaps in all three pairs, security
 npm run e2e:plans    # testnet: EURC, repeating payment by the keeper, price orders, withdraw without the relayer
 npm run e2e:agent    # testnet: everything an agent key can do, through the MCP tools as Claude calls them
@@ -206,7 +216,7 @@ npm run e2e:release  # testnet: who can change the vault code, on a throwaway fa
 npm run e2e:connect  # testnet: the one-link sign-in as Claude does it, then pays within and over the limit
 ```
 
-`npm test` runs 109 contract tests and 276 more in TypeScript. The `e2e` scripts need a relayer running (`npm run relayer` in another terminal). Contract tests need Rust with the `wasm32v1-none` target; building contracts needs the Stellar CLI (`npm run build:contracts`). To deploy your own copy: `npm run deploy:testnet`, then `npm run deploy:swap` (one pool for each pair); `npm run house:vault` makes the vault that x402 payments go to and that owns the pools' starting liquidity. New vault code: `npm run release -- propose`, wait a day, `npm run release -- finish` (`-- status` shows what is waiting). Deploying makes three admin key files in `.keys/`: keep each in a different place.
+`npm test` runs 278 tests in TypeScript and 109 contract tests. The `e2e` scripts need a relayer running (`npm run relayer` in another terminal). The contract tests need only [Rust](https://rustup.rs) 1.92 or newer; building the contracts also needs its `wasm32v1-none` target and the Stellar CLI (`npm run build:contracts`). To deploy your own copy: `npm run deploy:testnet`, then `npm run deploy:swap` (one pool for each pair); `npm run house:vault` makes the vault that x402 payments go to and that owns the pools' starting liquidity. New vault code: `npm run release -- propose`, wait a day, `npm run release -- finish` (`-- status` shows what is waiting). Deploying makes three admin key files in `.keys/`: keep each in a different place.
 
 ## Development history
 
@@ -220,6 +230,7 @@ npm run e2e:connect  # testnet: the one-link sign-in as Claude does it, then pay
 | 21 Dec 2026 | Shared Postgres storage for the relayer. x402 payments, for people and for Claude. |
 | 23 Dec 2026 | Guardians outrank a stolen key. Vault code behind 2 of 3 post-quantum keys and a day's wait; the relayer key loses its last rights. The x402 page. Pool share shown as Earn, and moving it and the daily limit to a new vault. |
 | 24 Dec 2026 | A security review of every part and its fixes (see [What the parts check about each other](#what-the-parts-check-about-each-other)), auto-lock, security headers, plans checked every minute, and a landing page with all of the above. EURC/USDC and EURC/XLM pools, for swaps, liquidity, price orders and Claude. |
+| 25 Dec 2026 | The vault code that keeps the daily limit's count, in use for every new vault. Small pools marked **Low liquidity**. `npm run demo` and `npm test` made ready for a fresh clone. |
 
 ## What is unfinished or limited
 
@@ -227,11 +238,12 @@ Being honest about the edges:
 
 - **Testnet only.** Nothing has been audited. Contract IDs above can change after a testnet reset.
 - **Repeating payments and price orders run within about a minute of being due**, not to the second. The database wakes the relayer's keeper every minute; if Kikko is down they wait, and anyone may trigger a due plan.
-- **The pools' liquidity is small** and comes from Kikko's own vault, so large swaps fail on slippage. **We could not find enough EURC liquidity on testnet:** test EURC is scarce there, so the two EURC pools started with only about 16 EURC each. When trying EURC swaps, keep to a few EURC at a time; XLM/USDC has far more room. Prices come from the Chainlink feed on testnet and trading stops if it is older than 25 hours.
+- **The pools' liquidity is small** and comes from Kikko's own vault. A pool cannot pay out more than it holds, so a larger swap is refused; the wallet marks a small pool **Low liquidity** and says how much it can swap at once. **We could not find enough EURC liquidity on testnet:** test EURC is scarce there, so the two EURC pools started with only about 16 EURC each. When trying EURC swaps, keep to a few EURC at a time; XLM/USDC has far more room. Prices come from the Chainlink feed on testnet and trading stops if it is older than 25 hours.
 - **With the one-link connector the relayer signs with Claude's agent key** (it is sealed in Claude's token and never stored). The vault's limits still hold, but if you want the key to stay on your computer, use the local MCP server, which runs from a clone (`node mcp/kikko-mcp.mjs`) and is not published as a package yet.
 - **Not everything is post-quantum.** Stellar itself still needs an Ed25519 account to pay for each transaction, and Kikko relies on validators, issuers and a price feed that use classical keys. See [What is post-quantum, and what is not](#what-is-post-quantum-and-what-is-not).
 - **The three admin keys start on one computer**, the one that deploys. They only protect what they should once each is kept in a different place.
 - **The daily limit's count could be reset in older vaults.** In vault code `26019c8a…`, setting the same limit again cleared what was already counted that day, so a stolen key could send the allowance more than once. Fixed in `c09377c5…`, which every new vault gets since 25 December 2026, 12:08 UTC; vaults opened before then need one tap on **Update vault**.
+- **`npm install` reports known issues** in packages below the library that connects a regular Stellar wallet (used to move an old account in). The SDK, the relayer and the MCP server have none, by `npm audit` on 25 December 2026.
 - **Vaults from an earlier deployment** stay on Stellar with their old rules. The wallet opens a new vault for the same key and offers to move the funds, including a share of the swap pool; a daily limit does not hold the move back but comes along to the new vault, which gets the same limit first; agents and guardians have to be set up again.
 - **Vaults made before an update keep their old code** until the owner taps **Update vault**; new agent powers need the current code.
 - **A stolen owner key is only shut out by guardians.** The daily limit slows a thief down; two or more guardians who agree lock the vault and replace the key. Without guardians, or with a threshold of 1, whoever holds the key can keep using it. Enough guardians acting together can take the vault, so choose them with care. Guardians have to act before a removal the thief asked for takes effect.
