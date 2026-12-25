@@ -172,6 +172,10 @@ function Simple({ onDetailed }: { onDetailed: () => void }) {
             Some pages ask for a few cents instead of a card or an account (x402). Your vault pays the exact price and the
             page opens.
           </Feature>
+          <Feature icon="external" title="Use it in other apps">
+            A Stellar app can ask your vault for something. Kikko shows what would leave the vault, and you approve it or
+            refuse.
+          </Feature>
           <Feature icon="key" title="Agent keys">
             Give a program or a helper a separate key with a spending limit, an end date and, if you want, a
             list of who it may pay.
@@ -301,6 +305,7 @@ const TOC = [
   ["agents", "Agent keys"],
   ["claude", "Claude (MCP)"],
   ["x402", "x402 payments"],
+  ["apps", "Other apps"],
   ["swap", "Prices and the swap pools"],
   ["plans", "Repeating payments and orders"],
   ["treasury", "N-of-M treasury"],
@@ -507,7 +512,7 @@ function Detailed() {
         </div>
         <p className="muted">
           Your signature covers the whole contract call, so the relayer is a fee payer and a courier, not a
-          custodian. Its keys are only used for an allowlist of Kikko wallet actions, and it spreads load over
+          custodian. Its keys only pay for Kikko&apos;s own actions and for calls a Kikko vault has approved, and it spreads load over
           several funded payer accounts. Whoever stole those keys would get the XLM set aside for fees, and nothing else:
           no contract gives them a right. It also keeps the shared contracts alive on chain and reads the factory&apos;s
           and the vault&apos;s events to show activity.
@@ -631,7 +636,43 @@ function Detailed() {
         </div>
       </Section>
 
-      <Section id="swap" n="10" title="Prices and the swap pools">
+      <Section id="apps" n="10" title="Using a vault in other apps">
+        <Flow
+          items={[
+            { label: "App opens Kikko", sub: "a window of its own" },
+            { label: "Request", sub: "postMessage, checked origin" },
+            { label: "Wallet reads it", sub: "simulated on Stellar" },
+            { label: "You approve", sub: "ML-DSA-65 on that call" },
+            { label: "Relayer sends", sub: "vault checks, hash goes back" },
+          ]}
+        />
+        <ul className="hiw-list">
+          <li>
+            An app loads one file, <code>connect.js</code>, with the methods of <b>SEP-43</b>. It gets your vault&apos;s
+            address and answers to its requests, never a key.
+          </li>
+          <li>
+            <b>What you see is what you sign.</b> The wallet lists every transfer, allowance and nested call from the
+            authorization itself, not from what the app says about it. What you should get back comes from a simulation.
+          </li>
+          <li>
+            Calls on the vault itself, on the factory or in someone else&apos;s recovery are <b>never signed for an app</b>.
+            The daily limit holds here too: for the coins you set it on, it counts transfers and allowances, nested ones
+            as well.
+          </li>
+          <li>
+            The relayer pays the fee, up to 1 XLM a call, for calls approved by a Kikko vault that succeed in a
+            simulation. An app can also ask for the signed transaction and send it itself.
+          </li>
+        </ul>
+        <div className="row">
+          <Button variant="ghost" onClick={() => go("apps")}>
+            <Icon name="link" size={16} /> Connect apps
+          </Button>
+        </div>
+      </Section>
+
+      <Section id="swap" n="11" title="Prices and the swap pools">
         <ul className="hiw-list">
           <li>
             <code>pq-swap</code> is a pool for one pair of tokens; Kikko runs three: XLM/USDC, EURC/USDC and EURC/XLM. It
@@ -649,7 +690,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="plans" n="11" title="Repeating payments and price orders">
+      <Section id="plans" n="12" title="Repeating payments and price orders">
         <ul className="hiw-list">
           <li>
             <b>Repeating payments</b> live in the vault: token, recipient, amount, interval and how many times. The
@@ -667,7 +708,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="treasury" n="12" title="N-of-M treasury">
+      <Section id="treasury" n="13" title="N-of-M treasury">
         <ul className="hiw-list">
           <li>A separate account contract controlled by M ML-DSA-65 keys (up to 10), of which any N must approve.</li>
           <li>
@@ -683,7 +724,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="records" n="13" title="Signed records and public verification">
+      <Section id="records" n="14" title="Signed records and public verification">
         <Flow
           items={[
             { label: "Your file", sub: "stays on your device" },
@@ -706,7 +747,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="migrate" n="14" title="Migration and key rotation">
+      <Section id="migrate" n="15" title="Migration and key rotation">
         <ul className="hiw-list">
           <li>
             <b>Migration:</b> the factory's <code>migrate</code> moves several token balances from a classic{" "}
@@ -721,7 +762,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="security" n="15" title="Waiting period and recovery">
+      <Section id="security" n="16" title="Waiting period and recovery">
         <ul className="hiw-list">
           <li>
             <b>Daily limit:</b> the vault checks every signature it accepts, the owner's and its agents', against a
@@ -760,7 +801,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="passkey" n="16" title="Passkeys">
+      <Section id="passkey" n="17" title="Passkeys">
         <ul className="hiw-list">
           <li>
             A passkey never signs for the vault: the vault only accepts ML-DSA. Kikko uses the passkey's PRF
@@ -777,7 +818,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="direct" n="17" title="Without the Kikko service">
+      <Section id="direct" n="18" title="Without the Kikko service">
         <ul className="hiw-list">
           <li>
             Any Stellar account can submit a vault transaction; the relayer is just a convenient one. The{" "}
@@ -791,7 +832,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="updates" n="18" title="Who can change the code">
+      <Section id="updates" n="19" title="Who can change the code">
         <ul className="hiw-list">
           <li>
             The factory's admin is a <code>pq-treasury</code> multisig that the factory created itself: 2 of 3 ML-DSA-65
@@ -812,7 +853,7 @@ function Detailed() {
         </ul>
       </Section>
 
-      <Section id="quantum" n="19" title="What is post-quantum, and what is not">
+      <Section id="quantum" n="20" title="What is post-quantum, and what is not">
         <div className="hiw-two">
           <div className="hiw-trust hiw-trust-can">
             <strong>
@@ -839,7 +880,7 @@ function Detailed() {
         </div>
       </Section>
 
-      <Section id="sizes" n="20" title="Sizes and costs">
+      <Section id="sizes" n="21" title="Sizes and costs">
         <div className="hiw-table" role="table">
           <div className="hiw-tr hiw-th" role="row">
             <span role="columnheader" />
